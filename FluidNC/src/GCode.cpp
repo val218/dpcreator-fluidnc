@@ -22,6 +22,7 @@
 #include "Job.h"                  // Job::active() and Job::channel()
 
 #include "Machine/MachineConfig.h"
+#include "string_util.h"
 #include "Parameters.h"
 #include "Flowcontrol.h"
 #include "Modbus/ModbusBus.h"  // Modbus analog values (M66 E, M67 / M68 E)
@@ -91,26 +92,23 @@ void gc_sync_position() {
     steps_to_mpos(gc_state.position, get_steps());
 }
 
-static bool decode_format_string(const char* comment, size_t& index, size_t len, const char*& format) {
+static bool decode_format_string(const char* comment, size_t& index, size_t len, int& decimals) {
     // comment[index] is '%'
     const char* f   = comment + index;
     size_t      rem = len - index;
     if (rem > 1 && f[1] == 'd') {
         ++index;
-        format = "%.0f";
+        decimals = 0;
         return true;
     }
     if (rem > 2 && f[1] == 'f') {
         ++index;
-        format = "%.4f";
+        decimals = 4;
         return true;
     }
     if (rem > 3 && f[1] == '.' && f[2] >= '0' && f[2] <= '9' && f[3] == 'f') {
-        static char fmt[5];
-        memcpy(fmt, f, 4);
-        fmt[4] = '\0';
         index += 3;
-        format = fmt;
+        decimals = f[2] - '0';
         return true;
     }
     return false;
@@ -132,7 +130,7 @@ static void gcode_comment_msg(const char* comment) {
     offset       = strlen("PRINT,");  // Same length as DEBUG,
     bool isdebug = strncasecmp(comment, "DEBUG,", offset) == 0;
     if (isdebug || strncasecmp(comment, "PRINT,", offset) == 0) {
-        const char* format   = "%lf";
+        int         decimals = 6;  // printf "%lf"
         size_t      msgindex = 0;
         size_t      len      = strlen(comment);
         // Truncate to fit msg; the last byte is reserved for the terminator
@@ -146,17 +144,14 @@ static void gcode_comment_msg(const char* comment) {
         for (index = offset; index < len; ++index) {
             char c = comment[index];
             if (c == '%') {
-                if (!decode_format_string(comment, index, len, format)) {
+                if (!decode_format_string(comment, index, len, decimals)) {
                     put(c);
                 }
             } else if (c == '#') {
                 float number;
                 if (read_number(comment, index, number)) {
-                    // snprintf returns the length it wanted, not what it wrote
-                    int n = snprintf(&msg[msgindex], msglen - msgindex, format, number);
-                    if (n > 0) {
-                        msgindex = std::min(msgindex + size_t(n), msglen - 1);
-                    }
+                    // bounded: returns what it wrote (never past msglen - 1)
+                    msgindex += string_util::format_fixed(&msg[msgindex], msglen - msgindex, number, decimals);
                 } else {
                     put(c);
                 }
