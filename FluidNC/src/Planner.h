@@ -103,6 +103,14 @@ plan_block_t* plan_get_system_motion_block();
 plan_block_t* plan_get_current_block();
 int           plan_blocks_queued();  // blocks queued incl. the executing one
 
+// Handwheel rewind in Hold: a second block buffer, so the rewind's moves are
+// planned like a job's (one after the other without stopping), while the held
+// job's blocks and planner position stay untouched. begin = switch to it
+// (empty, starting where the motors are), end = back to the job's.
+void  plan_rewind_begin();
+void  plan_rewind_end();
+float plan_queued_mm();  // the length still to run of the queued blocks
+
 // Called by step segment buffer when computing executing block velocity profile.
 float plan_get_exec_block_exit_speed_sqr();
 bool  plan_next_block_starts_decel();  // S-curve: the next block begins with a deceleration

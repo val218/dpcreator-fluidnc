@@ -32,6 +32,13 @@ namespace Stepper {
 
     // Changes the run state of the step segment buffer to execute the special parking motion.
     void parking_setup_buffer();
+    // Handwheel rewind: keep the held job's partial block (prep state and its
+    // stepper block) while other blocks run, and put it back afterwards.
+    // Only with the segment buffer empty (Hold complete, nothing moving).
+    void rewind_save();
+    void rewind_restore();
+    void rewind_forget();  // a reset: nothing to put back
+    bool running();  // the step interrupt is running segments
 
     // Restores the step segment buffer to the normal run state after a parking motion.
     void parking_restore_buffer();

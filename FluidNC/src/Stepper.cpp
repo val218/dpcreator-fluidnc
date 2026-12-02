@@ -404,6 +404,45 @@ void Stepper::parking_restore_buffer() {
     pl_block = NULL;  // Set to reload next block.
 }
 
+// Handwheel rewind (Stepper.h). The rewind's blocks go through the whole
+// stepper block ring, so the held block's entry is kept too.
+static st_prep_t  rewind_prep;
+static st_block_t rewind_st_block;
+static bool       rewind_saved = false;
+
+void Stepper::rewind_save() {
+    rewind_prep     = prep;
+    rewind_st_block = *(st_block_t*)&st_block_buffer[prep.st_block_index];
+    rewind_saved    = true;
+    // The next block is loaded fresh, from rest
+    prep.recalculate_flag = {};
+    pl_block              = NULL;
+}
+
+void Stepper::rewind_restore() {
+    if (!rewind_saved) {
+        return;
+    }
+    rewind_saved = false;
+    prep         = rewind_prep;
+    *(st_block_t*)&st_block_buffer[prep.st_block_index] = rewind_st_block;
+    st.exec_block_index = 0xff;  // the interrupt reloads the block and its counters
+    if (prep.recalculate_flag.holdPartialBlock) {
+        prep.recalculate_flag.recalculate = 1;  // its rest of the block, from rest
+    } else {
+        prep.recalculate_flag = {};
+    }
+    pl_block = NULL;  // reload the job's block
+}
+
+void Stepper::rewind_forget() {
+    rewind_saved = false;
+}
+
+bool Stepper::running() {
+    return awake;
+}
+
 // Increments the step segment buffer block data ring buffer.
 static uint8_t next_block_index(uint8_t block_index) {
     block_index++;

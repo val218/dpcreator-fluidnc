@@ -265,6 +265,9 @@ jobs:
       - name: RS485 check ($VFD/State, $Modbus/Read, Write, Raw, Scan against a simulated YL620)
         run: python3 tools/vfd_check.py .pio/build/linux_x86_64/program
 
+      - name: Rewind check (handwheel rewind moves smoothly, Continue, reset while rewinding)
+        run: python3 tools/rewind_test.py .pio/build/linux_x86_64/program rewind
+
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:

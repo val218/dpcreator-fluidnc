@@ -1,0 +1,146 @@
+#!/usr/bin/env python3
+# Handwheel rewind on the host build (CI): smooth motion, Continue, reset.
+#
+#   python3 tools/rewind_test.py .pio/build/linux_x86_64/program <empty dir>
+#
+# 1. A job of arcs and lines, held; $Rewind/Move as the pendant sends it (every
+#    150 ms): the tool keeps moving (no stop between the requests), follows the
+#    wheel exactly, and stops soon after the wheel stops.
+# 2. Z +0.1, Continue: the job re-cuts to the hold point and ends where it
+#    should, 0.1 mm higher.
+# 3. Reset while the rewind moves: ALARM:3 (position may be lost), and the next
+#    job runs normally.
+import os, re, subprocess, sys, threading, time
+
+prog, d = os.path.abspath(sys.argv[1]), sys.argv[2]
+os.makedirs(d + "/native_localfs", exist_ok=True)
+os.makedirs(d + "/native_sd", exist_ok=True)
+axis = """  {a}:
+    steps_per_mm: 80
+    max_rate_mm_per_min: 6000
+    acceleration_mm_per_sec2: 500
+    max_travel_mm: 1000
+    motor0:
+      null_motor:
+"""
+open(d + "/native_localfs/config.yaml", "w").write("name: rewind\nboard: host\naxes:\n" + "".join(axis.format(a=a) for a in "xyz"))
+g = ["G21 G90", "G0 X0 Y0", "G1 X10 Y0 F1200"] + ["G2 X10 Y0 I-10 J0"] * 2 + ["G1 X30 Y0", "G1 X30 Y20", "G1 X0 Y20", "G1 X0 Y0", "G0 Z5", "M2"]
+open(d + "/native_sd/rw.nc", "w").write("\n".join(g) + "\n")
+
+fails = []
+def check(ok, what):
+    print(("ok   " if ok else "FAIL ") + what)
+    if not ok:
+        fails.append(what)
+
+p = subprocess.Popen([prog, "-"], cwd=d, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, bufsize=0)
+lines = []
+def rd():
+    b = b""
+    while True:
+        c = p.stdout.read(1)
+        if not c:
+            return
+        b += c
+        if c == b"\n":
+            lines.append((time.time(), b.decode(errors="replace").strip()))
+            b = b""
+threading.Thread(target=rd, daemon=True).start()
+def send(s):
+    p.stdin.write(s if isinstance(s, bytes) else s.encode())
+    p.stdin.flush()
+def status():
+    n = len(lines)
+    send("?")
+    time.sleep(0.12)
+    st = [l for t, l in lines[n:] if l.startswith("<")]
+    return st[-1] if st else ""
+def wait_state(state, maxs):
+    t = time.time()
+    while time.time() - t < maxs:
+        s = status()
+        if s.startswith("<" + state):
+            return s
+        time.sleep(0.2)
+    return status()
+def mpos(s):
+    m = re.search(r"MPos:([-\d.]+),([-\d.]+),([-\d.]+)", s)
+    return tuple(float(v) for v in m.groups()) if m else None
+
+time.sleep(2.5)
+try:
+    # 1. Smooth rewind
+    send("$SD/Run=/rw.nc\n")
+    time.sleep(4.0)
+    send("!")
+    wait_state("Hold:0", 5)
+    send("$Rewind/Start\n")
+    time.sleep(0.3)
+    polling = [True]
+    def poll():
+        while polling[0]:
+            send("?")
+            time.sleep(0.01)
+    t0 = time.time()
+    threading.Thread(target=poll, daemon=True).start()
+    for i in range(16):  # 2 mm per 150 ms = 13 mm/s, slower than the path feed (20 mm/s)
+        send("$Rewind/Move=-2\n")
+        time.sleep(0.15)
+    wheel_stop = time.time()
+    time.sleep(1.5)
+    polling[0] = False
+    time.sleep(0.2)
+    pos = []
+    for t, l in lines:
+        m = mpos(l)
+        if m and t >= t0 and l.startswith("<"):
+            pos.append((t, m))
+    sp = []
+    for i in range(3, len(pos)):
+        (t, a), (t1, b) = pos[i], pos[i - 3]
+        if t > t1:
+            sp.append((t, ((a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2) ** 0.5 / (t - t1)))
+    moving = [x for x in sp if x[1] > 0.5]
+    a, b = moving[0][0], moving[-1][0]
+    mid = [v for t, v in sp if a + 0.6 <= t <= b - 0.3]  # after the wheel's pace is known, before it ends
+    peak = max(mid)
+    slow = sum(1 for v in mid if v < 0.5 * peak) / len(mid)  # stop-and-go spends much of its time slow
+    check(slow < 0.1, "rewind by hand keeps moving between the wheel's requests (%.0f %% of the time below half speed)" % (slow * 100))
+    rw = [l for t, l in lines if l.startswith("[MSG:Rewind:active")]
+    s_back = float(rw[-1].split(":")[3]) if rw else -1
+    check(abs(s_back - 32.0) < 0.01, "follows the wheel: 32 mm back (%.3f)" % s_back)
+    check(b - wheel_stop < 0.5, "stops %.2f s after the wheel" % (b - wheel_stop))
+
+    # 2. Z +0.1, Continue: the job ends 0.1 mm higher
+    send("$Rewind/Z=+0.1\n")
+    time.sleep(0.8)
+    send("$Rewind/Continue\n")
+    end = wait_state("Idle", 60)
+    m = mpos(end)
+    check(m is not None and abs(m[0]) < 0.01 and abs(m[1]) < 0.01 and abs(m[2] - 5.1) < 0.01, "Continue: job ends at 0,0,5.1 (%s)" % (m,))
+    errs = [l for t, l in lines if "RewindErr" in l or "ALARM" in l or l.startswith("error")]
+    check(not errs, "no errors (%s)" % errs)
+
+    # 3. Reset while the rewind moves
+    send("$SD/Run=/rw.nc\n")
+    time.sleep(4.0)
+    send("!")
+    wait_state("Hold:0", 5)
+    send("$Rewind/Start\n")
+    time.sleep(0.3)
+    for i in range(4):
+        send("$Rewind/Move=-3\n")
+        time.sleep(0.15)
+    send(b"\x18")
+    time.sleep(1.5)
+    check(any("ALARM:3" in l for t, l in lines), "reset while rewinding: ALARM:3")
+    send("$X\n")
+    time.sleep(0.5)
+    send("$SD/Run=/rw.nc\n")
+    time.sleep(1.0)
+    end = wait_state("Idle", 60)
+    m = mpos(end)
+    check(m is not None and abs(m[0]) < 0.01 and abs(m[1]) < 0.01 and abs(m[2] - 5.0) < 0.01, "next job runs normally (%s)" % (m,))
+finally:
+    p.kill()
+sys.exit(1 if fails else 0)
