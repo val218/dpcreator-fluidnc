@@ -10,6 +10,9 @@
 #    should, 0.1 mm higher.
 # 3. Reset while the rewind moves: ALARM:3 (position may be lost), and the next
 #    job runs normally.
+# 4. Safety door opened while rewound, closed, cycle start: back to Hold with
+#    the rewind still on (the job does not resume from the rewound position);
+#    Continue then ends the job where it should.
 import os, re, subprocess, sys, threading, time
 
 prog, d = os.path.abspath(sys.argv[1]), sys.argv[2]
@@ -23,7 +26,11 @@ axis = """  {a}:
     motor0:
       null_motor:
 """
-open(d + "/native_localfs/config.yaml", "w").write("name: rewind\nboard: host\naxes:\n" + "".join(axis.format(a=a) for a in "xyz"))
+os.makedirs(d + "/native_gpio", exist_ok=True)
+door = d + "/native_gpio/5"  # the safety door input: file there = high = closed
+open(door, "w").close()
+open(d + "/native_localfs/config.yaml", "w").write("name: rewind\nboard: host\ncontrol:\n  safety_door_pin: gpio.5:low\naxes:\n" +
+                                                   "".join(axis.format(a=a) for a in "xyz"))
 g = ["G21 G90", "G0 X0 Y0", "G1 X10 Y0 F1200"] + ["G2 X10 Y0 I-10 J0"] * 2 + ["G1 X30 Y0", "G1 X30 Y20", "G1 X0 Y20", "G1 X0 Y0", "G0 Z5", "M2"]
 open(d + "/native_sd/rw.nc", "w").write("\n".join(g) + "\n")
 
@@ -141,6 +148,38 @@ try:
     end = wait_state("Idle", 60)
     m = mpos(end)
     check(m is not None and abs(m[0]) < 0.01 and abs(m[1]) < 0.01 and abs(m[2] - 5.0) < 0.01, "next job runs normally (%s)" % (m,))
+
+    # 4. Safety door while rewound
+    send("$SD/Run=/rw.nc\n")
+    time.sleep(4.0)
+    send("!")
+    wait_state("Hold:0", 5)
+    send("$Rewind/Start\n")
+    time.sleep(0.3)
+    for i in range(5):
+        send("$Rewind/Move=-2\n")
+        time.sleep(0.15)
+    time.sleep(1.0)
+    before = mpos(status())
+    os.remove(door)
+    s = wait_state("Door", 5)
+    check(s.startswith("<Door"), "door opened: Door (%s)" % s)
+    time.sleep(0.5)
+    open(door, "w").close()
+    time.sleep(0.5)
+    send("~")
+    time.sleep(1.5)
+    s = status()
+    check(s.startswith("<Hold") and mpos(s) == before, "door closed, cycle start: Hold where it was rewound to (%s)" % s)
+    n = len(lines)
+    send("$Rewind\n")
+    time.sleep(0.3)
+    check(any("Rewind:active" in l for t, l in lines[n:]), "rewind still on")
+    send("$Rewind/Continue\n")
+    time.sleep(1.0)
+    end = wait_state("Idle", 60)
+    m = mpos(end)
+    check(m is not None and abs(m[0]) < 0.01 and abs(m[1]) < 0.01 and abs(m[2] - 5.0) < 0.01, "then Continue: job ends at 0,0,5 (%s)" % (m,))
 finally:
     p.kill()
 sys.exit(1 if fails else 0)
