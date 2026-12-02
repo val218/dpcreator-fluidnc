@@ -37,3 +37,4 @@ bool rewind_cycle_start();                                   // cycle start in H
 void rewind_reset();                                         // reset / abort
 bool rewind_command(const char* line, Channel& channel);     // $Rewind...; false = not ours
 bool rewind_active();
+bool rewind_moving();  // the rewind's own moves are running (a reset then loses position)

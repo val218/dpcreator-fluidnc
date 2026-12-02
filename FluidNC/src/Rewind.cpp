@@ -2,6 +2,7 @@
 #include "Rewind.h"
 #include "RewindPath.h"
 #include "ZAdjust.h"
+#include "WdTrace.h"
 
 #include "Planner.h"
 #include "Protocol.h"
@@ -48,11 +49,23 @@ namespace {
     constexpr float REWIND_MAX_FEED = 1500.0f;  // mm/min while going back / forward by hand
     constexpr float RAPID_FEED      = 1000.0f;  // rapids are retraced at this feed
     constexpr float Z_FEED          = 200.0f;   // Z height changes
-    constexpr float CHUNK           = 1.0f;     // mm per move while turning the wheel
-    // How far the wheel's target may run ahead of the tool (each move above is
-    // done before the next): turning faster than the machine can follow does
-    // not pile up, and the tool stops within this when the wheel stops
-    constexpr float MAX_LEAD = 2.0f;
+    // While turning the wheel the moves are planned like a job's (one after the
+    // other, without stopping at each one). The wheel's target may run ahead
+    // of the tool by this much time of travel at the path's feed (at least
+    // MIN_LEAD): enough to stay in motion between the pendant's messages
+    // (150 ms), and the tool stops this soon after the wheel stops when it is
+    // turned faster than the machine can follow.
+    constexpr float LEAD_S   = 0.25f;
+    constexpr float MIN_LEAD = 1.0f;
+    volatile float  _sToolPub = 0.0f;      // where the tool is along the path (for the wheel and reports)
+    volatile float  _leadPub  = MIN_LEAD;  // how far the target may be from it
+    bool            _streaming = false;    // rewind moves in the planner: not recorded
+    // How fast the wheel is turned (mm/min, from the last /Move requests). By
+    // hand the tool goes at this pace (never above the path's feed), a little
+    // behind the wheel (WHEEL_GAP_S of its travel), so it keeps moving between
+    // the requests instead of racing to each new target and waiting there.
+    volatile float  _wheelFeed = REWIND_MAX_FEED;
+    constexpr float WHEEL_GAP_S = 0.2f;
 
     const char* state_name() {
         if (!_active) return "off";
@@ -65,8 +78,9 @@ namespace {
         if (!force && millis() - _lastRepMs < 150) return;
         _lastRepMs = millis();
         char m[112];
-        snprintf(m, sizeof(m), "[MSG:Rewind:%s:%.3f:%+.3f:%d:%.3f]\r\n", state_name(), _active ? _sCur : 0.0f,
-                 _active ? _zCur : 0.0f, (int)(_active ? _path.lineAt(_sCur) : 0), _active ? _path.length() : 0.0f);
+        float sTool = _sToolPub;
+        snprintf(m, sizeof(m), "[MSG:Rewind:%s:%.3f:%+.3f:%d:%.3f]\r\n", state_name(), _active ? sTool : 0.0f,
+                 _active ? _zCur : 0.0f, (int)(_active ? _path.lineAt(sTool) : 0), _active ? _path.length() : 0.0f);
         allChannels.print(m);
     }
     void report_err(const char* t) {
@@ -117,6 +131,149 @@ namespace {
         }
     }
 
+    // By hand: the wheel's pace, a little faster or slower to keep the tool
+    // WHEEL_GAP_S behind the wheel's target
+    float hand_feed(float target) {
+        float vw  = std::max(0.5f, _wheelFeed / 60.0f);  // mm/s
+        float gap = std::fabs(target - _sToolPub);
+        float g   = std::max(0.5f, vw * WHEEL_GAP_S);
+        float k   = std::max(0.6f, std::min(1.6f, 1.0f + (gap - g) / (vw * 0.3f)));
+        return std::max(30.0f, vw * k * 60.0f);
+    }
+
+    float path_feed(float a, float b, float hand) {
+        float feed = _path.feedAt((a + b) * 0.5f);
+        if (feed <= 0.0f) feed = RAPID_FEED;
+        if (!_continuing) feed = std::min(feed, REWIND_MAX_FEED);  // by hand: never faster than this
+        if (!_continuing && !_cancelling) feed = std::min(feed, hand);
+        return feed;
+    }
+
+    float lead_at(float s) {
+        float feed = _path.feedAt(s);
+        if (feed <= 0.0f) feed = RAPID_FEED;
+        feed = std::min(feed, REWIND_MAX_FEED);
+        return std::max(MIN_LEAD, feed / 60.0f * LEAD_S);
+    }
+
+    void set_tool(float s) {
+        _sToolPub = s;
+        _leadPub  = lead_at(s);
+    }
+
+    // The point of the path nearest to the motors, between a and b
+    float nearest_s(float a, float b) {
+        float now[MAX_N_AXIS];
+        motor_now(now);
+        if (a > b) std::swap(a, b);
+        auto  dist = [&](float s) {
+            float p[4];
+            _path.at(s, p);
+            float d = 0.0f;
+            for (int i = 0; i < 2; ++i) d += (p[i] - now[i]) * (p[i] - now[i]);
+            return d;
+        };
+        int   n     = std::max(1, std::min(400, (int)((b - a) / 0.02f)));
+        float best  = a, bestD = dist(a);
+        for (int i = 1; i <= n; ++i) {
+            float s = a + (b - a) * i / n;
+            float d = dist(s);
+            if (d < bestD) { bestD = d; best = s; }
+        }
+        return best;
+    }
+
+    // Along the path toward _sTarget with the moves planned in a row (like a
+    // job's: no stop at each move, corners at the junction speed), on a planner
+    // buffer of its own so the held job's blocks stay as they are. Takes new
+    // wheel targets while moving; returns once the tool has stopped (target
+    // reached, or Z / Continue / Cancel asked for).
+    void stream() {
+        plan_block_t* jb = plan_get_current_block();  // the held job's block: keep its spindle / coolant
+        memset(&_pd, 0, sizeof(_pd));
+        _pd.motion.noFeedOverride = 1;
+        _pd.spindle               = jb ? jb->spindle : gc_state.modal.spindle;
+        _pd.spindle_speed         = jb ? jb->spindle_speed : gc_state.spindle_speed;
+        _pd.coolant               = jb ? jb->coolant : gc_state.modal.coolant;
+
+        float target[MAX_N_AXIS];
+        motor_now(target);  // axes past A stay where they are
+
+        _streaming = true;
+        Stepper::rewind_save();
+        plan_rewind_begin();
+        sys.step_control.endMotion = false;  // run although the feed hold is on
+
+        float sStart = _sCur, sQ = _sCur;
+        int   dir    = 0;
+        bool  broken = false;
+        int32_t line = _path.lineAt(_sCur);
+        for (;;) {
+            bool  more = state_is(State::Hold) && Job::active() && !_cancelReq && !_contReq &&
+                        std::fabs(_zTarget - _zCur) <= 1e-4f;
+            float st   = std::max(0.0f, std::min((float)_sTarget, _path.length()));
+            if (more) {
+                float hand = hand_feed(st);
+                while (std::fabs(st - sQ) > 1e-5f && !plan_check_full_buffer()) {
+                    float next = _path.nextStop(sQ, st);  // the next corner, or the target
+                    float p[4];
+                    _path.at(next, p);
+                    p[2] += _zCur;
+                    auto n = std::min<int>(Axes::_numberAxis, 4);
+                    for (int i = 0; i < n; ++i) target[i] = p[i];
+                    _pd.feed_rate = std::max(10.0f, path_feed(sQ, next, hand));
+                    plan_buffer_line(target, &_pd);  // false: less than a step, nothing to run
+                    dir = next > sQ ? 1 : -1;
+                    sQ  = next;
+                }
+            }
+            if (plan_get_current_block() && !Stepper::running()) {
+                if (sys.step_control.endMotion) {  // stopped by something else (not expected in Hold)
+                    broken = true;
+                    break;
+                }
+                Stepper::prep_buffer();
+                Stepper::wake_up();
+            }
+            wd_mark(WD_PROTO, "rewind: moving");
+            protocol_exec_rt_system();  // fills the segment buffer (Hold)
+            if (sys.abort()) break;
+
+            float s = sQ - dir * plan_queued_mm();
+            set_tool(std::max(0.0f, std::min(s, _path.length())));
+            int32_t ln = _path.lineAt(_sToolPub);
+            report(ln != line);
+            line = ln;
+
+            bool waiting = more && std::fabs(st - sQ) > 1e-5f;
+            if (!plan_get_current_block() && !Stepper::running() && !waiting) {
+                protocol_exec_rt_system();  // its cycle stop, while still on the rewind planner
+                break;
+            }
+        }
+        if (broken) {
+            Stepper::go_idle();
+        }
+        _streaming = false;
+        if (sys.abort()) return;  // rewind_reset() put the planner back; the reset clears the rest
+        Stepper::rewind_restore();
+        plan_rewind_end();
+        sys.step_control.endMotion = true;  // nothing of the job is prepared while it is held
+        if (broken) {
+            // Back onto the path where the tool stopped
+            sys.step_control.executeHold = false;
+            sQ = nearest_s(sStart, sQ);
+            float p[4];
+            _path.at(sQ, p);
+            p[2] += _zCur;
+            move_to(p, Z_FEED);
+        }
+        _sCur = sQ;
+        set_tool(_sCur);
+        report();
+        _lastLine = _path.lineAt(_sCur);
+    }
+
     void stop(bool resume) {
         _active = _activePub = false;
         _continuing = _cancelling = false;
@@ -146,6 +303,7 @@ namespace {
         _sCur = 0.0f; _zCur = 0.0f;
         _sTarget = 0.0f; _zTarget = 0.0f;
         _len = _path.length();
+        set_tool(0.0f);
         _continuing = _cancelling = false;
         _active = _activePub = true;
         _lastLine = 0;
@@ -192,7 +350,7 @@ void rewind_job_start() {
 }
 
 void rewind_record(const float* target, const plan_line_data_t* pl) {
-    if (pl->motion.systemMotion || pl->is_jog) return;
+    if (pl->motion.systemMotion || pl->is_jog || _streaming) return;
     if (!Job::active()) {  // MDI moves are not part of a job's path
         _recReset = true;
         return;
@@ -250,25 +408,7 @@ void rewind_suspend_poll() {
         return;
     }
     if (std::fabs(st - _sCur) > 1e-5f) {
-        float stop = _path.nextStop(_sCur, st);  // corners: one move per path segment
-        float next;
-        if (_continuing || _cancelling) {
-            next = stop;  // re-cut / return: whole segments
-        } else {
-            next = st > _sCur ? std::min(stop, _sCur + CHUNK) : std::max(stop, _sCur - CHUNK);
-        }
-        float mid  = (next + _sCur) * 0.5f;
-        float feed = _path.feedAt(mid);
-        if (feed <= 0.0f) feed = RAPID_FEED;
-        if (!_continuing) feed = std::min(feed, REWIND_MAX_FEED);  // by hand: never faster than this
-        float p[4];
-        _path.at(next, p);
-        p[2] += _zCur;
-        move_to(p, feed);
-        _sCur = next;
-        int32_t ln = _path.lineAt(_sCur);
-        report(ln != _lastLine);
-        _lastLine = ln;
+        stream();
         return;
     }
     if ((_continuing || _cancelling) && _sCur <= 1e-5f && std::fabs(_zCur - zt) <= 1e-4f) {
@@ -283,6 +423,9 @@ bool rewind_cycle_start() {
 }
 
 void rewind_reset() {
+    plan_rewind_end();  // a reset while the rewind's moves ran
+    Stepper::rewind_forget();
+    _streaming = false;
     if (_active) {
         _active = _activePub = false;
         _continuing = _cancelling = false;
@@ -292,8 +435,33 @@ void rewind_reset() {
 }
 
 bool rewind_active() { return _activePub; }
+bool rewind_moving() { return _streaming; }
 
 // ── Commands (any task) ──────────────────────────────────────────────────────
+// The wheel's pace from the /Move requests of the last ~0.5 s (polling task)
+static void wheel_rate(float mm) {
+    static uint32_t t[4] = {};  // newest first
+    static float    d[4] = {};
+    static int      n    = 0;
+    uint32_t        now  = millis();
+    if (n > 0 && now - t[0] > 500) n = 0;  // the wheel was still: starting again
+    for (int i = 3; i > 0; --i) { t[i] = t[i - 1]; d[i] = d[i - 1]; }
+    t[0] = now;
+    d[0] = mm;
+    n    = std::min(n + 1, 4);
+    int      k   = n;
+    float    sum = 0.0f;  // the requests after the oldest one, over the time since it
+    for (int i = 0; i < k - 1; ++i) sum += d[i];
+    uint32_t t0  = t[k - 1];
+    float feed;
+    if (k < 2 || now - t0 < 20) {
+        feed = mm / 0.15f * 60.0f;  // the first request: as if one came every 150 ms (the pendant)
+    } else {
+        feed = sum / ((now - t0) / 1000.0f) * 60.0f;
+    }
+    _wheelFeed = std::max(30.0f, std::min(feed, REWIND_MAX_FEED));
+}
+
 bool rewind_command(const char* line, Channel& channel) {
     if (strncasecmp(line, "$Rewind", 7) != 0) return false;
     const char* c = line + 7;
@@ -322,11 +490,13 @@ bool rewind_command(const char* line, Channel& channel) {
             report_err("bad distance");
             return true;
         }
-        // - = back along the path (larger "back" distance), at most MAX_LEAD
+        // - = back along the path (larger "back" distance), at most the lead
         // ahead of where the tool is
-        float cur = _sCur;
-        float s   = _sTarget - mm;
-        s         = std::max(cur - MAX_LEAD, std::min(s, cur + MAX_LEAD));
+        wheel_rate(std::fabs(mm));
+        float cur  = _sToolPub;
+        float lead = _leadPub;
+        float s    = _sTarget - mm;
+        s          = std::max(cur - lead, std::min(s, cur + lead));
         _sTarget  = std::max(0.0f, std::min(s, (float)_len));
         return true;
     }

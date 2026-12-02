@@ -1075,6 +1075,25 @@ static void protocol_initiate_homing_cycle() {
     Stepper::wake_up();
 }
 
+// The safety door closed and the spindle / position are restored. With the
+// handwheel rewind on, the tool is not at the hold point (it is somewhere back
+// along the path), so the job must not resume from here: back to Hold with the
+// rewind still on - Continue re-cuts to the hold point and resumes, Cancel
+// returns to it.
+static void protocol_door_resume() {
+    if (rewind_active()) {
+        auto suspend             = sys.suspend();
+        suspend.value            = 0;
+        suspend.bit.holdComplete = true;
+        sys.set_suspend(suspend);
+        set_state(State::Hold);
+        log_info("Safety door closed. Rewind still on: Continue or Cancel it");
+        return;
+    }
+    set_state(State::Idle);
+    protocol_do_initiate_cycle();
+}
+
 static void protocol_do_cycle_start() {
     // log_debug("protocol_do_cycle_start " << state_name());
     // Execute a cycle start by starting the stepper interrupt to begin executing the blocks in queue.
@@ -1084,8 +1103,7 @@ static void protocol_do_cycle_start() {
         case State::SafetyDoor:
             if (!sys.suspend().bit.safetyDoorAjar) {
                 if (sys.suspend().bit.restoreComplete) {
-                    set_state(State::Idle);
-                    protocol_do_initiate_cycle();
+                    protocol_door_resume();
                 } else if (sys.suspend().bit.retractComplete) {
                     auto suspend                = sys.suspend();
                     suspend.bit.initiateRestore = true;
@@ -1396,8 +1414,12 @@ static void protocol_exec_rt_suspend() {
                         config->_parking->unpark(sys.suspend().bit.restartRetract);
 
                         if (!sys.suspend().bit.restartRetract && state_is(State::SafetyDoor) && !sys.suspend().bit.safetyDoorAjar) {
-                            set_state(State::Idle);
-                            protocol_send_event(&cycleStartEvent);  // Resume program.
+                            if (rewind_active()) {
+                                protocol_door_resume();  // rewound: back to Hold, not the job
+                            } else {
+                                set_state(State::Idle);
+                                protocol_send_event(&cycleStartEvent);  // Resume program.
+                            }
                         }
                     }
                 }
@@ -1524,7 +1546,8 @@ static void protocol_do_fault_pin(void* arg) {
 void protocol_do_rt_reset() {
     if (state_is(State::Homing)) {
         Machine::Homing::fail(ExecAlarm::HomingFailReset);
-    } else if (state_is(State::Cycle) || state_is(State::Jog) || sys.step_control.executeHold || sys.step_control.executeSysMotion) {
+    } else if (state_is(State::Cycle) || state_is(State::Jog) || sys.step_control.executeHold || sys.step_control.executeSysMotion ||
+               rewind_moving()) {
         // Stepper::reset() puts the step ISR to sleep and empties the segment
         // buffer.  stop_stepping() only ended the current pulse: the ISR kept
         // draining up to _segments more segments (about 10 ms each) while

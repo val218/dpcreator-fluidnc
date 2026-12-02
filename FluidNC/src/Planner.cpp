@@ -200,6 +200,52 @@ void plan_reset() {
     plan_reset_buffer();
 }
 
+// Handwheel rewind (see Planner.h)
+static plan_block_t* rewind_buffer = nullptr;
+static struct {
+    plan_block_t* buffer;
+    uint8_t       tail, head, next_head, planned;
+    planner_t     pl;
+    bool          on;
+} job_saved = {};
+
+void plan_rewind_begin() {
+    if (job_saved.on) {
+        return;
+    }
+    if (!rewind_buffer) {
+        rewind_buffer = new plan_block_t[config->_planner_blocks];
+    }
+    job_saved = { block_buffer, block_buffer_tail, block_buffer_head, next_buffer_head, block_buffer_planned, pl, true };
+    block_buffer = rewind_buffer;
+    plan_reset_buffer();
+    memset(&pl, 0, sizeof(planner_t));
+    plan_sync_position();
+}
+
+void plan_rewind_end() {
+    if (!job_saved.on) {
+        return;
+    }
+    block_buffer         = job_saved.buffer;
+    block_buffer_tail    = job_saved.tail;
+    block_buffer_head    = job_saved.head;
+    next_buffer_head     = job_saved.next_head;
+    block_buffer_planned = job_saved.planned;
+    pl                   = job_saved.pl;
+    job_saved.on         = false;
+}
+
+float plan_queued_mm() {
+    float   mm = 0.0f;
+    uint8_t i  = block_buffer_tail;
+    while (i != block_buffer_head) {
+        mm += block_buffer[i].millimeters;
+        i = plan_next_block_index(i);
+    }
+    return mm;
+}
+
 // Blocks queued, including the one being executed (handwheel rewind)
 int plan_blocks_queued() {
     int n = int(block_buffer_head) - int(block_buffer_tail);

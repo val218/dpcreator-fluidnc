@@ -4,6 +4,7 @@
 // Use of this source code is governed by a GPLv3 license that can be found in the LICENSE file.
 
 #include "MotionControl.h"
+#include "Rewind.h"  // rewind_moving()
 
 #include "Machine/MachineConfig.h"
 #include "Machine/Homing.h"  // run_cycles
@@ -448,7 +449,7 @@ void mc_override_ctrl_update(Override override_state) {
 // lost, since there was an abrupt uncontrolled deceleration. Called at an interrupt level by
 // realtime abort command and hard limits. So, keep to a minimum.
 void mc_critical(ExecAlarm alarm) {
-    if (inMotionState() || sys.step_control.executeHold || sys.step_control.executeSysMotion) {
+    if (inMotionState() || sys.step_control.executeHold || sys.step_control.executeSysMotion || rewind_moving()) {
         Stepper::reset();  // Stop stepping immediately, possibly losing position
         //        Stepper::stop_stepping();  // Stop stepping immediately, possibly losing position
     }
