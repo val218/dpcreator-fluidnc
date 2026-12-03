@@ -1,5 +1,6 @@
 // DpcAuth.cpp - see DpcAuth.h
 #include "DpcAuth.h"
+#include <atomic>
 
 #include "Channel.h"
 #include "Logging.h"
@@ -28,6 +29,8 @@ namespace {
     bool                 have   = false;
     uint8_t              salt[16], hash[32], secret[32];
     std::string          basicOk;  // last Authorization header that matched (WebDAV sends it on every request)
+    std::atomic<uint32_t> rev { 1 };  // see revision()
+    uint32_t             pwGen = 1;  // a new password (or none): logins made with the old one end
 
     // Sessions: kept on the board (NVS), so logging out ends the key itself
     // (not just the browser's copy) and every key expires SESSION_MIN after
@@ -250,6 +253,8 @@ namespace DpcAuth {
         have = true;
         memset(sess, 0, sizeof(sess));  // every session ends
         store_sessions();
+        ++pwGen;
+        ++rev;
         return true;
     }
 
@@ -302,6 +307,8 @@ namespace DpcAuth {
         have   = false;
         memset(sess, 0, sizeof(sess));
         basicOk.clear();
+        ++pwGen;
+        ++rev;
         return true;
     }
 
@@ -337,6 +344,7 @@ namespace DpcAuth {
                     if (now_min() - sess[i].issued < sess[i].life) return i;
                     sess[i] = {};  // expired
                     store_sessions();
+                    ++rev;
                     return -1;
                 }
             }
@@ -363,6 +371,7 @@ namespace DpcAuth {
         if (i >= 0) {
             sess[i] = {};
             store_sessions();
+            ++rev;  // its WebSocket closes (WSChannels::closeUnauthorized)
         }
     }
 
@@ -389,6 +398,23 @@ namespace DpcAuth {
         }
         return false;
     }
+
+    std::string credential(AsyncWebServerRequest* r) {
+        std::string k = request_key(r);
+        if (!k.empty() && key_ok(k)) return "K" + k;
+        return password_credential();  // let in with HTTP Basic
+    }
+    std::string password_credential() {
+        std::lock_guard<std::recursive_mutex> l(mtx);
+        return "P" + std::to_string(pwGen);
+    }
+    bool credential_ok(const std::string& c) {
+        if (c.empty() || !is_set()) return false;
+        if (c[0] == 'K') return key_ok(c.substr(1));
+        std::lock_guard<std::recursive_mutex> l(mtx);
+        return c == "P" + std::to_string(pwGen);
+    }
+    uint32_t revision() { return rev.load(); }
 
     bool is_public(AsyncWebServerRequest* r) {
         std::string url = r->url().c_str();

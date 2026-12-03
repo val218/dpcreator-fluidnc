@@ -11,6 +11,13 @@
 // out, 12 h after the login (30 days with "stay logged in"), and all of them
 // when the password changes.
 // Wrong passwords lock out only the address they come from.
+// Live connections end with their login: a WebSocket closes (code 4001) when
+// its key is logged out or expires, and every WebSocket and telnet login ends
+// when the password changes or is cleared (WSChannels::closeUnauthorized,
+// TelnetClient::loginStep).
+// Telnet is off by default ($Telnet/Enable); when on it listens on every
+// interface (Wi-Fi and the W5500 Ethernet) and asks for the password, which
+// then crosses the network unencrypted.
 // Every HTTP route, the WebSocket, WebDAV and telnet need a key or the
 // password (WebUIServer.cpp middleware); only the pages themselves and the
 // login routes are open, so the login page can load.
@@ -41,6 +48,15 @@ namespace DpcAuth {
     bool request_ok(AsyncWebServerRequest* request);
     // Pages and login routes that load without a login.
     bool is_public(AsyncWebServerRequest* request);
+
+    // Live connections (WebSocket, telnet) are checked again whenever a login
+    // ends: the credential they were let in with, kept by the connection.
+    //   a session key       -> valid while key_ok()
+    //   the password (HTTP Basic, telnet) -> valid until the password changes
+    std::string credential(AsyncWebServerRequest* request);  // what let this request in
+    std::string password_credential();                       // for a telnet login
+    bool        credential_ok(const std::string& cred);
+    uint32_t    revision();  // changes on every logout, password change / clear and expired key
 
     // $Auth/... commands; true = it was one (handled).
     bool command(const char* line, Channel& out);

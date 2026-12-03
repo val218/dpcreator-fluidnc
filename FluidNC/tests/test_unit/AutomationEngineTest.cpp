@@ -51,6 +51,21 @@ namespace {
             t += ms;
             return true;
         }
+        // buttons
+        bool                     fresh = true;
+        std::vector<std::string> buttons;
+        std::string              refuse;  // jogStart / button answer
+        int                      jogs = 0, jogStops = 0;
+        bool inputFresh(const Src& s, uint32_t) override { return input(s) >= 0 && fresh; }
+        std::string button(Btn b, float speed) override {
+            if (refuse.empty()) buttons.push_back(std::to_string(int(b)) + ":" + std::to_string(int(speed)));
+            return refuse;
+        }
+        std::string jogStart(int axis, int dir, float feed) override {
+            if (refuse.empty()) ++jogs;
+            return refuse;
+        }
+        void jogStop() override { ++jogStops; }
         void run(Engine& e, uint32_t ms, uint32_t step = 10) {
             for (uint32_t i = 0; i < ms; i += step) {
                 t += step;
@@ -231,4 +246,133 @@ TEST(Automation, MCodeInline) {
     env.in[2] = 1;
     EXPECT_TRUE(Engine::runInline(env, e.mcodeActions(110)));
     EXPECT_EQ(env.holds.size(), 1u);
+}
+
+TEST(Automation, ButtonLoad) {
+    Engine      e;
+    std::string err;
+    EXPECT_TRUE(e.load(R"({"version":1,"rules":[{"type":"button","button":"jog","axis":"x","dir":-1,"feed":800,"input":{"exp":2,"in":3}}]})", err)) << err;
+    EXPECT_FALSE(e.load(R"({"version":1,"rules":[{"type":"button","button":"jog","axis":"q","dir":1,"input":{"exp":2,"in":3}}]})", err));
+    EXPECT_FALSE(e.load(R"({"version":1,"rules":[{"type":"button","button":"jog","axis":"x","dir":2,"input":{"exp":2,"in":3}}]})", err));
+    EXPECT_FALSE(e.load(R"({"version":1,"rules":[{"type":"button","button":"spindle","input":{"exp":2,"in":3}}]})", err));
+    EXPECT_FALSE(e.load(R"({"version":1,"rules":[{"type":"button","button":"fly","input":{"exp":2,"in":3}}]})", err));
+    EXPECT_FALSE(e.load(R"({"version":1,"rules":[{"type":"button","button":"hold"}]})", err));
+}
+
+TEST(Automation, ButtonPressDebounced) {
+    auto    e = load(R"({"version":1,"rules":[{"type":"button","button":"start","input":{"exp":2,"in":1}}]})");
+    FakeEnv env;
+    env.run(e, 50);
+    env.exp[1] = 1;  // 20 ms bounce: nothing
+    env.run(e, 20);
+    env.exp[1] = 0;
+    env.run(e, 50);
+    EXPECT_TRUE(env.buttons.empty());
+    env.exp[1] = 1;  // held: once
+    env.run(e, 200);
+    ASSERT_EQ(env.buttons.size(), 1u);
+    EXPECT_EQ(env.buttons[0], std::to_string(int(Btn::Start)) + ":0");
+    env.exp[1] = 0;
+    env.run(e, 100);
+    EXPECT_EQ(env.buttons.size(), 1u);  // releasing does nothing
+}
+
+TEST(Automation, ButtonHeldAtStartOrLinkBackDoesNothing) {
+    auto    e = load(R"({"version":1,"rules":[{"type":"button","button":"home","input":{"exp":2,"in":1}}]})");
+    FakeEnv env;
+    env.exp[1] = 1;  // held at power-up
+    env.run(e, 200);
+    EXPECT_TRUE(env.buttons.empty());
+    env.exp[1]     = 0;
+    env.run(e, 100);
+    env.exp_online = false;  // link lost, the button is held meanwhile
+    env.exp[1]     = 1;
+    env.run(e, 100);
+    env.exp_online = true;
+    env.run(e, 200);
+    EXPECT_TRUE(env.buttons.empty());
+}
+
+TEST(Automation, ButtonRefusedSaysWhy) {
+    auto    e = load(R"({"version":1,"rules":[{"name":"Start","type":"button","button":"start","input":{"exp":2,"in":1}}]})");
+    FakeEnv env;
+    env.refuse = "no job loaded";
+    env.run(e, 50);
+    env.exp[1] = 1;
+    env.run(e, 100);
+    ASSERT_EQ(env.msgs.size(), 1u);
+    EXPECT_EQ(env.msgs[0], "Start: no job loaded");
+}
+
+TEST(Automation, JogStopsOnReleaseAtOnce) {
+    auto    e = load(R"({"version":1,"rules":[{"type":"button","button":"jog","axis":"x","dir":1,"input":{"exp":2,"in":4}}]})");
+    FakeEnv env;
+    env.run(e, 50);
+    env.exp[4] = 1;
+    env.run(e, 100);
+    EXPECT_EQ(env.jogs, 1);
+    EXPECT_EQ(env.jogStops, 0);
+    EXPECT_TRUE(e.jogging());
+    env.exp[4] = 0;  // released: stopped in the next poll, no debounce
+    env.run(e, 10);
+    EXPECT_EQ(env.jogStops, 1);
+    EXPECT_FALSE(e.jogging());
+    env.run(e, 100);
+    EXPECT_EQ(env.jogStops, 1);
+}
+
+TEST(Automation, JogStopsWhenTheLinkGoesQuiet) {
+    auto    e = load(R"({"version":1,"rules":[{"type":"button","button":"jog","axis":"y","dir":-1,"input":{"exp":2,"in":4}}]})");
+    FakeEnv env;
+    env.run(e, 50);
+    env.exp[4] = 1;
+    env.run(e, 100);
+    EXPECT_EQ(env.jogs, 1);
+    env.fresh = false;  // nothing heard from the IO16 for too long
+    env.run(e, 10);
+    EXPECT_EQ(env.jogStops, 1);
+    env.fresh = true;  // back, still held: no new jog until released and pressed again
+    env.run(e, 200);
+    EXPECT_EQ(env.jogs, 1);
+    env.exp_online = false;  // offline altogether
+    env.exp[4]     = 0;
+    env.run(e, 50);
+    EXPECT_EQ(env.jogStops, 1);
+}
+
+TEST(Automation, JogStopsOnAlarmAndOnReload) {
+    const char* j = R"({"version":1,"rules":[{"type":"button","button":"jog","axis":"z","dir":1,"input":{"exp":2,"in":4}}]})";
+    auto        e = load(j);
+    FakeEnv     env;
+    env.run(e, 50);
+    env.exp[4] = 1;
+    env.run(e, 100);
+    env.al = true;
+    env.run(e, 10);
+    EXPECT_EQ(env.jogStops, 1);
+    env.al     = false;
+    env.exp[4] = 0;
+    env.run(e, 100);
+    env.exp[4] = 1;
+    env.run(e, 100);
+    EXPECT_EQ(env.jogs, 2);
+    std::string err;
+    EXPECT_TRUE(e.load(j, err));  // new rules while held: the jog stops
+    env.run(e, 10);
+    EXPECT_EQ(env.jogStops, 2);
+    env.run(e, 200);
+    EXPECT_EQ(env.jogs, 2);  // still held: no new jog
+}
+
+TEST(Automation, HoldWorksInAlarmJogDoesNot) {
+    auto    e = load(R"({"version":1,"rules":[
+        {"type":"button","button":"hold","input":{"exp":2,"in":1}},
+        {"type":"button","button":"jog","axis":"x","dir":1,"input":{"exp":2,"in":2}}]})");
+    FakeEnv env;
+    env.al = true;
+    env.run(e, 50);
+    env.exp[1] = env.exp[2] = 1;
+    env.run(e, 100);
+    EXPECT_EQ(env.buttons.size(), 1u);
+    EXPECT_EQ(env.jogs, 0);
 }

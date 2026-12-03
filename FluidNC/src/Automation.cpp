@@ -16,14 +16,19 @@
 #include "FileStream.h"
 #include "GCode.h"
 #include "Job.h"
+#include "Limit.h"  // limitsMaxPosition
 #include "Logging.h"
 #include "Machine/MachineConfig.h"
 #include "Machine/Macros.h"
 #include "Modbus/ModbusBus.h"
+#include "Planner.h"  // plan_blocks_queued
 #include "Protocol.h"
+#include "RealtimeCmd.h"
+#include "Serial.h"  // allChannels
 #include "Settings.h"
 #include "State.h"
 #include "System.h"
+#include "VizGenerator.h"  // the prepared (loaded) job
 
 #include <Arduino.h>  // millis
 #include <freertos/FreeRTOS.h>
@@ -55,6 +60,41 @@ namespace {
         delete text;
     }
     const ArgEvent gcodeEvent { run_gcode };
+
+    // Button lines ($H, $X) run on the protocol task like a typed line; the
+    // state is checked again there.
+    void run_line(void* arg) {
+        auto  text = static_cast<std::string*>(arg);
+        bool  home = *text == "$H";
+        bool  ok   = home ? (!Job::active() && (state_is(State::Idle) || state_is(State::Alarm))) : state_is(State::Alarm);
+        if (ok) {
+            Error e = execute_line(text->c_str(), allChannels, AuthenticationLevel::LEVEL_ADMIN, true);
+            if (e != Error::Ok) {
+                log_warn("Automation: " << *text << ": " << errorString(e));
+            }
+        }
+        delete text;
+    }
+    const ArgEvent lineEvent { run_line };
+
+    // Start button: run the prepared job (pendant Prepare / WebUI), Idle only.
+    void run_start(void*) {
+        if (Job::active() || !state_is(State::Idle)) {
+            log_warn("Automation: Start: not Idle");
+            return;
+        }
+        std::string nc = viz_loaded_job();
+        if (nc.empty()) {
+            log_warn("Automation: Start: no job loaded");
+            return;
+        }
+        std::string rel = nc.rfind("/sd/", 0) == 0 ? nc.substr(3) : nc;
+        Error       e   = execute_line(("$SD/Run=" + rel).c_str(), allChannels, AuthenticationLevel::LEVEL_ADMIN, true);
+        if (e != Error::Ok) {
+            log_warn("Automation: Start: " << errorString(e));
+        }
+    }
+    const ArgEvent startEvent { run_start };
 
     struct BoardEnv : public Automation::Env {
         uint32_t ms() override { return millis(); }
@@ -116,6 +156,120 @@ namespace {
             protocol_send_event(&gcodeEvent, new std::string(text));
             return true;
         }
+        // ---- buttons (AUTOMATION.md "button") ----
+        bool inputFresh(const Automation::Src& s, uint32_t maxAgeMs) override {
+            if (s.kind == Automation::Src::Exp) {
+                uint32_t now = millis();
+                for (auto m : ExpanderMonitor::all()) {
+                    if (m->channel() == s.ch) {
+                        return m->ageMs(now) <= maxAgeMs;
+                    }
+                }
+                return false;
+            }
+            return input(s) >= 0;  // a pin on the board itself
+        }
+        std::string button(Automation::Btn b, float speed) override {
+            switch (b) {
+                case Automation::Btn::Hold:  // always
+                    protocol_send_event(&feedHoldEvent);
+                    return "";
+                case Automation::Btn::Resume:
+                    if (!state_is(State::Hold) && !state_is(State::SafetyDoor)) {
+                        return "nothing to resume";
+                    }
+                    protocol_send_event(&cycleStartEvent);
+                    return "";
+                case Automation::Btn::Start:
+                    if (!idle()) {
+                        return "only when Idle with no job running";
+                    }
+                    if (!viz_job_loaded()) {
+                        return "no job loaded (Prepare one on the pendant or in the WebUI)";
+                    }
+                    protocol_send_event(&startEvent);
+                    return "";
+                case Automation::Btn::Home:
+                    if (Job::active() || !(state_is(State::Idle) || state_is(State::Alarm))) {
+                        return "only when Idle or in Alarm";
+                    }
+                    protocol_send_event(&lineEvent, new std::string("$H"));
+                    return "";
+                case Automation::Btn::Unlock:
+                    if (!state_is(State::Alarm)) {
+                        return "no alarm to clear";
+                    }
+                    protocol_send_event(&lineEvent, new std::string("$X"));
+                    return "";
+                case Automation::Btn::Spindle: {
+                    if (!idle()) {
+                        return "only when Idle with no job running";
+                    }
+                    char g[32];
+                    snprintf(g, sizeof(g), "M3 S%.0f", speed);
+                    return gcode(spindle() ? "M5" : g) ? "" : "only when Idle";
+                }
+                default:
+                    return "not a button";
+            }
+        }
+
+        // One jog at a time, started here: towards the end of travel of the
+        // axis (soft limits, or max_travel), stopped with a jog cancel (0x85).
+        bool     _jog = false, _cancel = false;
+        uint32_t _jogAt = 0, _cancelAt = 0, _sentAt = 0;
+
+        std::string jogStart(int axis, int dir, float feed) override {
+            if (Job::active() || !(state_is(State::Idle) || state_is(State::Jog))) {
+                return "jog only when Idle";
+            }
+            if (_jog) {
+                return "another jog button is held";
+            }
+            if (axis >= Axes::_numberAxis) {
+                return "no such axis";
+            }
+            float lim = dir > 0 ? limitsMaxPosition(axis_t(axis)) : limitsMinPosition(axis_t(axis));
+            char  line[96];
+            snprintf(line, sizeof(line), "$J=G53G21%c%.3fF%.0f", "XYZABC"[axis], lim, feed);
+            Error e = gc_execute_line(line, allChannels);
+            if (e != Error::Ok) {
+                return errorString(e);
+            }
+            _jog    = true;
+            _cancel = false;
+            _jogAt  = millis();
+            return "";
+        }
+        void jogStop() override {
+            if (_jog && !_cancel) {
+                _cancel   = true;
+                _cancelAt = millis();
+                _sentAt   = 0;
+                tick();  // at once when the jog is moving
+            }
+        }
+        // Every poll: the cancel goes out as soon as the jog is moving (it may
+        // still be on its way into the planner), and again until it stops.
+        void tick() {
+            if (!_jog) {
+                return;
+            }
+            uint32_t now = millis();
+            if (_cancel) {
+                if (state_is(State::Jog)) {
+                    if (!_sentAt || now - _sentAt >= 100) {
+                        execute_realtime_command(Cmd::JogCancel, allChannels);
+                        _sentAt = now ? now : 1;
+                    }
+                } else if (now - _cancelAt >= 150 && plan_blocks_queued() == 0) {
+                    _jog = _cancel = false;
+                }
+            } else if (!state_is(State::Jog) && now - _jogAt > 500 && plan_blocks_queued() == 0) {
+                _jog = false;  // at the end of travel, or stopped by someone else
+            }
+        }
+
         bool sleep(uint32_t ms) override {
             uint32_t start = millis();
             while (millis() - start < ms) {
@@ -229,6 +383,7 @@ void automation_poll() {
         if (!loaded) {
             msg = load(error);
         }
+        env.tick();        // a held jog button's cancel
         engine.poll(env);  // logs only from this (the polling) task
     }
     report(msg, error);

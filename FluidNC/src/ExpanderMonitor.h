@@ -33,6 +33,8 @@ public:
 
     bool     valid() const { return _valid.load(); }
     bool     online(uint32_t now_ms) const;
+    // ms since the last whole frame (huge before the first one)
+    uint32_t ageMs(uint32_t now_ms) const { return _valid.load() ? now_ms - _last_ms.load() : 0xffffffffu; }
     uint16_t inputs() const { return uint16_t(_io.load() & 0xffff); }
     uint16_t outputs() const { return uint16_t(_io.load() >> 16); }
     uint8_t  flags() const { return _flags.load(); }

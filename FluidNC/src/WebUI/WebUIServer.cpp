@@ -1921,6 +1921,18 @@ namespace WebUI {
 
     void WebUI_Server::poll() {
         static uint32_t start_time = millis();
+        // A login that ends (logout, password changed or cleared, key expired)
+        // ends its WebSocket too: at once on a change, else checked every 30 s.
+        {
+            static uint32_t authRev = 0, authAt = 0;
+            uint32_t        rev     = DpcAuth::revision();
+            if (_socket_server && (rev != authRev || millis() - authAt > 30000)) {
+                authRev = rev;
+                authAt  = millis();
+                int n   = WSChannels::closeUnauthorized();
+                if (n) log_info("Login ended: closed " << n << " WebSocket(s)");
+            }
+        }
 #if !HOSTED
         pollAsyncWifiScan();
 #endif
