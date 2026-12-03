@@ -36,7 +36,7 @@ html:not(.dpc-light):not(.p_1):not(.p_2):not(.p_3) .mobile-container,html:not(.d
 /* the pre-launch / notice strip */
 html:not(.dpc-light):not(.p_1):not(.p_2):not(.p_3) .grid-row-top-3{background:#0b1a2a!important}
 html:not(.dpc-light):not(.p_1):not(.p_2):not(.p_3) .grid-row-top-3 *{text-transform:none!important;font-family:var(--p-font)!important;letter-spacing:0!important;font-weight:400!important;color:#b9ddf7!important}
-html:not(.dpc-light):not(.p_1):not(.p_2):not(.p_3) .notification-wrapper,html:not(.dpc-light):not(.p_1):not(.p_2):not(.p_3) .header-notice,html:not(.dpc-light):not(.p_1):not(.p_2):not(.p_3) .notice-module{background:#0b1a2a!important;color:#b9ddf7!important;text-transform:none!important;font-family:var(--p-font)!important;letter-spacing:0!important}
+html:not(.dpc-light):not(.p_1):not(.p_2):not(.p_3) .notification-wrapper .notification,html:not(.dpc-light):not(.p_1):not(.p_2):not(.p_3) .header-notice,html:not(.dpc-light):not(.p_1):not(.p_2):not(.p_3) .notice-module{background:#0b1a2a!important;color:#b9ddf7!important;text-transform:none!important;font-family:var(--p-font)!important;letter-spacing:0!important}
 
 /* ---------- buttons ---------- */
 html:not(.dpc-light):not(.p_1):not(.p_2):not(.p_3) .btn-primary,html:not(.dpc-light):not(.p_1):not(.p_2):not(.p_3) #button-cart,html:not(.dpc-light):not(.p_1):not(.p_2):not(.p_3) .btn-cart,html:not(.dpc-light):not(.p_1):not(.p_2):not(.p_3) .button-cart,html:not(.dpc-light):not(.p_1):not(.p_2):not(.p_3) #button-confirm,html:not(.dpc-light):not(.p_1):not(.p_2):not(.p_3) .btn-checkout,html:not(.dpc-light):not(.p_1):not(.p_2):not(.p_3) .cart-buttons .btn,html:not(.dpc-light):not(.p_1):not(.p_2):not(.p_3) #button-login,html:not(.dpc-light):not(.p_1):not(.p_2):not(.p_3) .buttons .btn-primary{background:#f2f2f2!important;color:#0a0a0a!important;border:0!important;border-radius:9px!important;font-weight:500!important;text-transform:none!important;letter-spacing:0!important;box-shadow:none!important}
@@ -383,3 +383,6 @@ html:not(.dpc-light):not(.p_1):not(.p_2):not(.p_3) body #content code{background
 /* "Buy Now" / "Ask Question" text buttons on product cards */
 html:not(.dpc-light):not(.p_1):not(.p_2):not(.p_3) body .product-thumb .btn-extra,html:not(.dpc-light):not(.p_1):not(.p_2):not(.p_3) body .product-thumb .btn-extra .btn-text{color:#c9c9c9!important}
 html:not(.dpc-light):not(.p_1):not(.p_2):not(.p_3) body .product-thumb .btn-extra:hover,html:not(.dpc-light):not(.p_1):not(.p_2):not(.p_3) body .product-thumb .btn-extra:hover .btn-text{color:#fff!important}
+
+/* v23: the notification wrapper covers the whole screen (pointer-events:none); keep it see-through */
+.notification-wrapper{background:transparent!important}
