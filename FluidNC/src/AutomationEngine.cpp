@@ -234,6 +234,61 @@ namespace Automation {
                 r.count       = c == "motion" ? Count::Motion : c == "spindle" ? Count::Spindle : c == "job" ? Count::Job : Count::Always;
             } else if (t == "manual") {
                 r.type = Type::Manual;
+            } else if (t == "button") {
+                r.type = Type::Button;
+                r.when = When::Always;  // a button's own rules say when it works
+                if (!parseSrc(o.get("input"), r.src, err)) {
+                    return false;
+                }
+                r.debounce    = o.get("debounce") ? secs(o, "debounce") : 30;
+                std::string b = o.str("button");
+                if (b == "start") {
+                    r.btn = Btn::Start;
+                } else if (b == "hold") {
+                    r.btn = Btn::Hold;
+                } else if (b == "resume") {
+                    r.btn = Btn::Resume;
+                } else if (b == "home") {
+                    r.btn = Btn::Home;
+                } else if (b == "unlock") {
+                    r.btn = Btn::Unlock;
+                } else if (b == "spindle") {
+                    r.btn   = Btn::Spindle;
+                    r.speed = float(o.num("speed", 0));
+                    if (!(r.speed > 0 && r.speed <= 100000)) {
+                        err = "spindle button needs \"speed\" (rpm) > 0";
+                        return false;
+                    }
+                } else if (b == "jog") {
+                    r.btn         = Btn::Jog;
+                    std::string a = o.str("axis");
+                    static const char* const names[] = { "x", "y", "z", "a", "b", "c" };
+                    r.axis = -1;
+                    for (int i = 0; i < 6; ++i) {
+                        if (a == names[i] || (a.size() == 1 && a[0] == names[i][0] - 32)) {
+                            r.axis = i;
+                        }
+                    }
+                    if (r.axis < 0) {
+                        err = "jog button needs \"axis\": x, y, z, a, b or c";
+                        return false;
+                    }
+                    double d = o.num("dir", 0);
+                    if (d != 1 && d != -1) {
+                        err = "jog button needs \"dir\": 1 or -1";
+                        return false;
+                    }
+                    r.dir  = int(d);
+                    r.feed = float(o.num("feed", 1000));
+                    if (!(r.feed >= 1 && r.feed <= 100000)) {
+                        err = "jog \"feed\" must be 1-100000 mm/min";
+                        return false;
+                    }
+                } else {
+                    err = "button must be start, hold, resume, home, unlock, spindle or jog";
+                    return false;
+                }
+                return true;  // no actions
             } else {
                 err = "unknown type \"" + t + "\"";
                 return false;
@@ -273,6 +328,8 @@ namespace Automation {
                 return "event";
             case Type::Timer:
                 return "timer";
+            case Type::Button:
+                return "button";
             default:
                 return "manual";
         }
@@ -306,9 +363,35 @@ namespace Automation {
             }
             list.push_back(std::move(r));
         }
-        _rules = std::move(list);
-        _init  = false;
+        _stopJog = _stopJog || jogging();  // the held button may be gone or changed
+        _rules   = std::move(list);
+        _init    = false;
         return true;
+    }
+
+    bool Engine::jogging() const {
+        for (auto& r : _rules) {
+            if (r.type == Type::Button && r.pressed) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    void Engine::press(Env& env, Rule& r) {
+        std::string why;
+        if (r.btn == Btn::Jog) {
+            why = env.jogStart(r.axis, r.dir, r.feed);
+            if (why.empty()) {
+                r.pressed = true;
+            }
+        } else {
+            why = env.button(r.btn, r.speed);
+        }
+        if (!why.empty()) {
+            env.message((r.name.empty() ? std::string("button") : r.name) + ": " + why);
+        }
+        ++r.runs;
     }
 
     bool Engine::whenOk(Env& env, const Rule& r) const {
@@ -360,7 +443,8 @@ namespace Automation {
     }
 
     bool Engine::trigger(Env& env, size_t n) {
-        if (n >= _rules.size() || !_rules[n].enabled || _rules[n].type == Type::Follow || _rules[n].type == Type::MCode) {
+        if (n >= _rules.size() || !_rules[n].enabled || _rules[n].type == Type::Follow || _rules[n].type == Type::MCode ||
+            _rules[n].type == Type::Button) {
             return false;
         }
         start(_rules[n]);  // its actions run in the next poll()
@@ -514,6 +598,10 @@ namespace Automation {
         }
         _last = now;
 
+        if (_stopJog) {
+            _stopJog = false;
+            env.jogStop();
+        }
         if (!_init) {
             _init = true;
             _sp = sp, _job = job, _alarm = al, _idle = idle;
@@ -522,7 +610,8 @@ namespace Automation {
                 r.running   = false;
                 r.cond_last = false;
                 r.out_state = -1;
-                r.last_in = r.raw_in = (r.type == Type::Input) ? env.input(r.src) : -1;
+                r.last_in = r.raw_in = (r.type == Type::Input || r.type == Type::Button) ? env.input(r.src) : -1;
+                r.pressed            = false;
                 r.raw_since  = now;
                 r.cond_since = now;
                 r.idle_fired = false;
@@ -538,6 +627,10 @@ namespace Automation {
             // An alarm stops every running sequence (the alarm event rules start below)
             for (auto& r : _rules) {
                 r.running = false;
+                if (r.pressed) {
+                    r.pressed = false;
+                    env.jogStop();
+                }
             }
             fire(Ev::Alarm);
         }
@@ -616,6 +709,32 @@ namespace Automation {
                     }
                     break;
                 }
+                case Type::Button: {
+                    int v = env.input(r.src);
+                    // A held jog stops the moment the button is let go or its
+                    // link goes quiet - no debounce for stopping.
+                    if (r.pressed && (v != 1 || !env.inputFresh(r.src, JogLinkMs))) {
+                        r.pressed = false;
+                        env.jogStop();
+                    }
+                    if (v != r.raw_in) {
+                        r.raw_in    = v;
+                        r.raw_since = now;
+                    }
+                    if (v < 0) {
+                        r.last_in = -1;  // link lost: the state is unknown, not a press when it returns
+                    }
+                    if (v >= 0 && v != r.last_in && now - r.raw_since >= r.debounce) {
+                        int prev  = r.last_in;
+                        r.last_in = v;
+                        // A press: known off before, on for the debounce time
+                        // (a button held at power-up or when the link returns does nothing)
+                        if (prev == 0 && v == 1 && (!al || r.btn == Btn::Hold || r.btn == Btn::Home || r.btn == Btn::Unlock)) {
+                            press(env, r);
+                        }
+                    }
+                    continue;
+                }
                 case Type::Event:
                     if (r.ev == Ev::Idle) {
                         if (!idle) {
@@ -661,6 +780,8 @@ namespace Automation {
             s += "disabled";
         } else if (r.type == Type::Follow) {
             s += r.out_state == 1 ? "on" : "off";
+        } else if (r.type == Type::Button) {
+            s += r.last_in == 1 ? "pressed" : r.last_in == 0 ? "released" : "unknown";
         } else {
             s += r.running ? "running" : "ready";
         }

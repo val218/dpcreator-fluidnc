@@ -10,6 +10,8 @@
 //   event    spindle on/off, job start/end, alarm, idle for N s
 //   timer    every N s of time, motion, spindle or job time - lubrication
 //   manual   only from $Automation/Run=<n>
+//   button   a cabinet button on an input: start, hold, resume, home, unlock,
+//            spindle, or jog while held (see AUTOMATION.md for the safety rules)
 //
 // Actions: out (on/off/toggle), pulse, pwm, wait, wait_input, msg, hold
 // (feed hold) and gcode (Idle only, never inside a job).  Actions that only
@@ -37,7 +39,8 @@ namespace Automation {
         int n  = 0;  // User: digital input 0-15; Exp: IN1-IN16
     };
 
-    enum class Type : uint8_t { Follow, Input, MCode, Event, Timer, Manual };
+    enum class Type : uint8_t { Follow, Input, MCode, Event, Timer, Manual, Button };
+    enum class Btn : uint8_t { Start, Hold, Resume, Home, Unlock, Spindle, Jog };
     enum class Cond : uint8_t { Spindle, Job, Motion, Idle, Input };
     enum class Ev : uint8_t { SpindleOn, SpindleOff, JobStart, JobEnd, Alarm, Idle };
     enum class Count : uint8_t { Always, Motion, Spindle, Job };
@@ -73,7 +76,18 @@ namespace Automation {
         virtual void     hold(const std::string& text)     = 0;  // feed hold
         virtual bool     gcode(const std::string& text)    = 0;  // false: not Idle, not run
         virtual bool     sleep(uint32_t ms) { return false; }    // inline (M-code) waits; false = reset
+
+        // Buttons. button(): "" = done, else why it was not (shown as a message).
+        // An input whose link has been silent longer than maxAgeMs is not fresh.
+        virtual bool        inputFresh(const Src& s, uint32_t maxAgeMs) { return input(s) >= 0; }
+        virtual std::string button(Btn b, float speed) { return "not available"; }
+        virtual std::string jogStart(int axis, int dir, float feed) { return "not available"; }
+        virtual void        jogStop() {}  // the jog started by jogStart() ends (0x85), at once
     };
+
+    // A held jog button stops when its input has not been heard from for this
+    // long (the IO16 sends every second, and on every change).
+    static const uint32_t JogLinkMs = 1500;
 
     struct Rule {
         std::string name;
@@ -99,6 +113,13 @@ namespace Automation {
 
         std::vector<Action> actions;
 
+        // button
+        Btn   btn   = Btn::Hold;
+        int   axis  = 0;  // jog: 0 = X ... 5 = C
+        int   dir   = 1;  // jog: +1 / -1
+        float feed  = 1000;  // jog: mm/min
+        float speed = 0;     // spindle: rpm
+
         // runtime
         bool     running = false;
         size_t   step    = 0;
@@ -112,13 +133,19 @@ namespace Automation {
         uint32_t accum      = 0;
         bool     idle_fired = false;
         uint32_t runs       = 0;
+        bool     pressed    = false;  // button: a jog of this button runs
     };
 
     class Engine {
     public:
         // Replaces the rules.  On an error the old rules stay and err says why.
         bool load(const std::string& text, std::string& err);
-        void clear() { _rules.clear(); _init = false; }
+        void clear() {
+            _stopJog = _stopJog || jogging();
+            _rules.clear();
+            _init = false;
+        }
+        bool jogging() const;  // a button's jog runs
 
         void poll(Env& env);
 
@@ -140,12 +167,14 @@ namespace Automation {
         bool              _init = false;
         uint32_t          _last = 0;
         bool              _sp = false, _job = false, _alarm = false, _idle = false;
+        bool              _stopJog = false;  // rules replaced while a jog button was held
         uint32_t          _idle_since = 0;
 
         bool whenOk(Env& env, const Rule& r) const;
         void start(Rule& r);
         void run(Env& env, Rule& r, uint32_t now);
         void fire(Ev ev);
+        void press(Env& env, Rule& r);
     };
 
     const char* typeName(Type t);

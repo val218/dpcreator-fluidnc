@@ -341,6 +341,10 @@ static Error disable_alarm_lock(const char* value, AuthenticationLevel auth_leve
         send_alarm(ExecAlarm::StartupPin);
         return Error::CheckDoor;
     }
+    if (config->_control->pins_block_unlock()) {  // dpCREATOR: E-stop / fault still active
+        log_warn_to(out, "E-stop / fault input still active: release it first");
+        return Error::CheckStartupPins;
+    }
     Homing::set_all_axes_homed();
     // Release every motor, including the second motor of a ganged axis.  This
     // deliberately bypasses Kinematics::releaseMotors(): that is a homing

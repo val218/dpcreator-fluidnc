@@ -1351,9 +1351,13 @@ static void prep_broadcast() {
     std::string m = "[MSG:Prepared:" + _prep_state + ":" + _prep_nc + "]\r\n";
     allChannels.print_except(m.c_str(), static_cast<Channel*>(pendant_channel()));
 }
+static std::atomic<bool> _prep_loaded { false };
+bool        viz_job_loaded() { return _prep_loaded.load(); }
+std::string viz_loaded_job() { return _prep_loaded.load() ? _prep_nc : std::string(); }
 static void prep_set(const std::string& state, const std::string& nc) {
     _prep_state = state;
     _prep_nc    = nc;
+    _prep_loaded = !nc.empty() && (state == "ready" || state == "loading" || state == "nopendant");
     prep_broadcast();
 }
 static void prep_clear(bool tell_pendant) {

@@ -3,6 +3,7 @@
 
 #include <stdexcept>
 #include "WSChannel.h"
+#include "DpcAuth.h"
 
 #include "Driver/Console.h"
 #include "WebUIServer.h"
@@ -410,6 +411,28 @@ namespace WebUI {
         }
     }
 
+    int WSChannels::closeUnauthorized() {
+        std::vector<std::pair<objnum_t, std::string>> creds;
+        {
+            xSemaphoreTake(ws_channels_mutex, portMAX_DELAY);
+            for (auto const wsChannel : _wsChannels) {
+                creds.push_back({ wsChannel->id(), wsChannel->credential() });
+            }
+            xSemaphoreGive(ws_channels_mutex);
+        }
+        int n = 0;
+        for (auto const& c : creds) {
+            if (DpcAuth::credential_ok(c.second)) {
+                continue;
+            }
+            if (auto client = get_client(_server, c.first)) {
+                client->close(4001, "logged out");  // the page asks for a login again
+                ++n;
+            }
+        }
+        return n;
+    }
+
     void WSChannels::sendPing() {
         std::vector<objnum_t> wsChannelIds;
         {
@@ -494,6 +517,9 @@ namespace WebUI {
                     break;
                 }
                 WSChannel* newChannel = owned.get();
+                if (request) {
+                    newChannel->setCredential(DpcAuth::credential(request));
+                }
 
                 const char* uri = (const char*)server->url();  // borrowed, logged below; no allocation
                 IPAddress   ip  = client->remoteIP();

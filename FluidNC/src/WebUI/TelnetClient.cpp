@@ -332,7 +332,17 @@ namespace WebUI {
     }
 
     bool TelnetClient::loginStep() {
-        if (_authed) return true;
+        if (_authed) {
+            uint32_t rev = DpcAuth::revision();
+            if (rev == _authRev) return true;
+            _authRev = rev;
+            if (DpcAuth::credential_ok(_cred)) return true;
+            // The password changed or was cleared: this login ends
+            _authed = false;
+            say("\r\nThe login password changed - closing\r\n");
+            closeOnDisconnect();
+            return false;
+        }
         if (!DpcAuth::is_set()) {
             if (!_prompted) {
                 _prompted = true;
@@ -352,7 +362,9 @@ namespace WebUI {
                 bool ok = DpcAuth::check_password(_authLine, (uint32_t)_wifiClient->remoteIP());
                 _authLine.clear();
                 if (ok) {
-                    _authed = true;
+                    _authed  = true;
+                    _cred    = DpcAuth::password_credential();
+                    _authRev = DpcAuth::revision();
                     say("\r\nok\r\n");
                     return true;
                 }

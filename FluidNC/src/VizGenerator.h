@@ -49,3 +49,5 @@ bool viz_job_pending();         // a $SD/Run waits for the pendant to show its p
 // the protocol task, queued for viz_poll() from any other task. false = not ours.
 bool viz_command(const char* line, Channel& out, bool on_protocol_task);
 bool viz_prepared_ready(const std::string& path);  // $SD/Run: was it prepared and shown?
+bool        viz_job_loaded();     // a job is prepared ($Job/Prepare), not yet run or cancelled; any task
+std::string viz_loaded_job();     // its path ("/sd/x.nc"), "" if none; protocol task only

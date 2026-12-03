@@ -8,7 +8,8 @@ drops. The WebUI writes them to `automation.json` on the local filesystem
 `$Automation/Reload`.
 
 Nothing here moves the machine except a `gcode` action, which runs only when
-the machine is Idle with no job. Output actions run at any time, also during a
+the machine is Idle with no job, and the cabinet buttons (`button` rules)
+below, which keep their own safety rules. Output actions run at any time, also during a
 job. An alarm stops every running sequence and switches every `follow` output
 off.
 
@@ -64,7 +65,7 @@ All times are in seconds (decimals allowed). At most 32 rules, 32 actions each,
 | Field | |
 |---|---|
 | `name` | shown in `$AUL` and messages |
-| `type` | `follow`, `input`, `mcode`, `event`, `timer`, `manual` |
+| `type` | `follow`, `input`, `mcode`, `event`, `timer`, `manual`, `button` |
 | `enabled` | default `true` |
 | `only` | `always` (default), `job` (a file job, or G-code running or held), `idle` (no job): when the trigger counts. Not for `follow` and `mcode`. |
 | `actions` | list of actions (all types except `follow`) |
@@ -84,8 +85,48 @@ All times are in seconds (decimals allowed). At most 32 rules, 32 actions each,
 - **timer** – every `every` seconds (≥ 1) of `count`: `always` (default),
   `motion`, `spindle`, `job`. The count starts at 0 at power-up.
 - **manual** – only `$Automation/Run=<n>`.
+- **button** – a cabinet button on `input` does `button` (see below). No `actions`.
 
 A rule that is still running ignores new triggers.
+
+### Cabinet buttons (`button`)
+
+```json
+{"name": "Start",  "type": "button", "button": "start",  "input": {"exp": 2, "in": 1}},
+{"name": "Hold",   "type": "button", "button": "hold",   "input": {"exp": 2, "in": 2}},
+{"name": "Resume", "type": "button", "button": "resume", "input": {"exp": 2, "in": 3}},
+{"name": "Jog X+", "type": "button", "button": "jog", "axis": "x", "dir": 1, "feed": 1500, "input": {"exp": 2, "in": 4}},
+{"name": "Spindle","type": "button", "button": "spindle", "speed": 18000, "input": {"exp": 2, "in": 9}}
+```
+
+A press is the input going on and staying on for `debounce` (default 0.03 s)
+after being known off. A button that is already on at power-up, or when the
+expander comes back online, does nothing until it is let go and pressed again.
+
+| `button` | Fields | Does | Only when |
+|---|---|---|---|
+| `start` | | runs the prepared job (`$Job/Prepare`: the pendant's or WebUI's Prepare) | Idle, no job running, a job prepared |
+| `hold` | | feed hold | always |
+| `resume` | | cycle start | Hold or Door |
+| `home` | | `$H` | Idle or Alarm, no job |
+| `unlock` | | `$X` | Alarm |
+| `spindle` | `speed` (rpm) | `M3 S<speed>`, or `M5` when it runs | Idle, no job |
+| `jog` | `axis` (x y z a b c), `dir` (1 / -1), `feed` (mm/min, default 1000) | jogs while held | Idle or Jog, no job |
+
+Jog: one jog button at a time. Pressed, it jogs towards the end of travel
+(soft limits / max_travel) at `feed`; a jog cancel (0x85) goes out **the
+moment the input goes off** (no debounce for stopping), and when the expander
+has been silent for 1.5 s (the IO16 sends at least once a second), when an
+alarm comes, and when the rules are reloaded. It does not jog again until the
+button is let go and pressed again.
+
+A refused press gives `[MSG:INFO: Automation: <name>: <why>]`, e.g.
+`Start: no job loaded (Prepare one on the pendant or in the WebUI)` or
+`Jog X+: jog only when Idle`. `$AUL` shows a button as
+`[AUTO:3,button,pressed,Jog X+]` / `released` / `unknown` (expander offline).
+
+The E-stop stays on the controller's own E-stop input (or cuts the drive
+power), never only on an expander button.
 
 ### Inputs
 

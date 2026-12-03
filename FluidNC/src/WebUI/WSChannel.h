@@ -44,6 +44,9 @@ namespace WebUI {
         void        autoReport() override;
         void        active(bool is_active);
         std::string session() { return _session; };
+        // The login it was opened with (DpcAuth::credential): closed when that ends
+        void               setCredential(const std::string& c) { _cred = c; }
+        const std::string& credential() const { return _cred; }
 
         // Time (millis()) of the last inbound frame - data, ping or pong.  Set
         // from the AsyncWebSocket event task and read from the WebUI poll task,
@@ -57,6 +60,7 @@ namespace WebUI {
         AsyncWebSocket* _server;
         objnum_t        _clientNum;
         std::string     _session;
+        std::string     _cred;
 
         // WebSocket output is coalesced here and emitted as one frame per
         // ~WS_OUT_FLUSH_LEN bytes (or when idle - see pollLine()/flush()).
@@ -114,6 +118,9 @@ namespace WebUI {
         static bool runGCode(uint32_t pageid, std::string_view cmd, std::string session);
         static bool sendError(uint32_t pageid, std::string error, std::string session);
         static void closeSessionChannels(const std::string& session, objnum_t exceptId = 0);
+        // Close every WebSocket whose login has ended (logout, password changed
+        // or cleared, key expired). Returns how many.
+        static int closeUnauthorized();
         static void sendPing();
 
         // Close and remove any channel with no inbound traffic for stale_ms.

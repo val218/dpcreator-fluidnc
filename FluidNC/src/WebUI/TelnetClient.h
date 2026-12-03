@@ -43,6 +43,8 @@ namespace WebUI {
         // Login (DpcAuth.h): the first line must be the password; until then no
         // input is run and no output is sent.
         bool        _authed   = false;
+        std::string _cred;          // DpcAuth::password_credential() at the login
+        uint32_t    _authRev = 0;   // DpcAuth::revision() last checked
         bool        _prompted = false;
         int         _authTries = 0;
         std::string _authLine;
