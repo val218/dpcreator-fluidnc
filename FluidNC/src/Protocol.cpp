@@ -742,6 +742,14 @@ static void protocol_do_soft_restart() {
         return;
     }
 
+    // dpCREATOR: a reset while the E-stop (or fault) input is still active
+    // does not make the machine usable: the hard-stop alarm stays.
+    if (state_is(State::Idle) && config->_control && config->_control->pins_block_unlock()) {
+        log_warn("E-stop / fault input still active: release it, then reset");
+        mc_critical(ExecAlarm::HardStop);
+        return;
+    }
+
     if (state_is(State::Idle)) {
         config->_macros->_after_reset.run(&allChannels);
     }
@@ -1555,7 +1563,11 @@ void protocol_do_rt_reset() {
         Stepper::reset();  // Stop stepping immediately, possibly losing position
         protocol_do_alarm((void*)ExecAlarm::AbortCycle);
     } else if (state_is(State::Critical)) {
-        if (Homing::unhomed_axes()) {
+        if (config->_control && config->_control->pins_block_unlock()) {
+            // dpCREATOR: the E-stop (or fault) input is still active: a reset
+            // does not clear the hard-stop alarm until it is released.
+            log_warn("E-stop / fault input still active: release it, then reset");
+        } else if (Homing::unhomed_axes()) {
             protocol_do_alarm((void*)ExecAlarm::Unhomed);
         } else {
             set_state(State::Idle);

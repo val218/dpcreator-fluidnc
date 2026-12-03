@@ -271,6 +271,9 @@ jobs:
       - name: Login check (a logout / password change closes the WebSockets)
         run: python3 tools/auth_ws_test.py .pio/build/linux_x86_64/program authws
 
+      - name: E-stop check (a reset or $X while it is pressed does not unlock)
+        run: python3 tools/estop_test.py .pio/build/linux_x86_64/program estop
+
       - name: IO16 cabinet buttons check (jog stop on release and link loss, start, hold, resume, unlock)
         run: python3 tools/io_buttons_test.py .pio/build/linux_x86_64/program iobuttons
 
