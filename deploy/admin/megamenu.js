@@ -28,7 +28,7 @@ window.DPMM = (function () {
 			{t: 'Flash in your browser', d: 'Chrome or Edge and a USB cable. Nothing to install', u: '/firmware', i: 'shots/product-fluidnc-411-250x250.jpg'},
 			{t: 'FluidNC 4.1.1 for R2/R3', tag: 'Free', d: 'Ethernet, WebUI and job recovery', u: '/fluidnc-firmware-r2-r3', i: 'photo-r2-controller-top-250x250w.jpg'},
 			{t: 'dpCREATOR WebUI', d: 'Control panel in any browser on your network', u: '/dpcreator-webui', i: 'shots/product-webui-250x250.jpg'},
-			{t: 'Studio Pro', d: 'Laser, 3D relief, V-carve and surfacing', u: '/studio-pro', i: 'shots/studio-preview-250x250w.jpg'}
+			{t: 'Studio Pro', d: 'Laser, 3D relief, V-carve and surfacing', u: '/studio-pro', i: '../../../catalog/dpc-site/shots/studio-menu.jpg'}
 		], links: [['Studio Basic (free CAD/CAM)', '/dpcreator-studio-cad-cam'], ['Live WebUI demo', '/demo/'], ['Flashable firmware', '/firmware-products/flashable-firmware'], ['Firmware ZIP', '/firmware-products/firmware-zip'], ['Release notes', '/docs/release-notes']], all: ['All firmware', '/firmware-products']},
 		Docs: {width: 1000, sideTitle: 'Popular topics', cards: [
 			{t: 'Quick start', d: 'First power-up, step by step', u: '/docs/quick-start-first-power-up', i: 'shots/doc-quickstart-335x200h.jpg'},
