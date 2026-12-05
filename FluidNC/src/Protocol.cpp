@@ -7,6 +7,7 @@
   Protocol.cpp - execution state machine
 */
 
+#include "FwUpdate.h"
 #include "Protocol.h"
 #include "Automation.h"
 #include "Event.h"
@@ -337,6 +338,8 @@ static void poll_once() {
         zadj_poll();  // live Z adjust: job start/end, pending -> active
         wd_mark(WD_POLL, "stats_poll");
         stats_poll();  // run / spindle hour counters
+        wd_mark(WD_POLL, "fw_selftest_poll");
+        FwUpdate::selftest_poll();  // new firmware: keep it after the self-test, or go back
         wd_mark(WD_POLL, "automation_poll");
         automation_poll();  // automation.json rules
         wd_mark(WD_POLL, "input lines (inline $ commands, job file)");

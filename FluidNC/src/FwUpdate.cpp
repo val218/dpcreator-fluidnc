@@ -8,6 +8,9 @@
 #include "PendantLink.h"
 #include "ExpanderMonitor.h"
 #include "Driver/board_id.h"
+#include "Job.h"
+#include "Machine/MachineConfig.h"
+#include "System.h"
 
 #include <cctype>
 #include <cstring>
@@ -84,7 +87,18 @@ namespace FwUpdate {
         return Error::Ok;
     }
 
-    void make_commands() { new UserCommand("UPL", "Update/List", cmd_list, anyState); }
+    static Error cmd_info(const char* value, AuthenticationLevel, Channel& out) {
+        if (value && *value) {
+            return Error::InvalidStatement;
+        }
+        info(out);
+        return Error::Ok;
+    }
+
+    void make_commands() {
+        new UserCommand("UPL", "Update/List", cmd_list, anyState);
+        new UserCommand("DFI", "DPC/Firmware/Info", cmd_info, anyState);
+    }
 
 #ifdef ARDUINO_ARCH_ESP32
     // ---- NVS "dpc_upd": the trial after an update
@@ -114,10 +128,29 @@ namespace FwUpdate {
         nvs_erase_key(h, "rolled");
         nvs_commit(h);
         nvs_close(h);
-        log_info("Firmware updated to " << ver);
+        if (!ver.empty()) {
+            log_info("Firmware updated to " << ver);
+        }
     }
 
+    // ---- self-test (02-r3-firmware A1): the bootloader's own rollback.
+    // A new image starts "pending verify". Arduino would mark it valid at once
+    // (initArduino); verifyRollbackLater() says we do it ourselves: after the
+    // self-test, 60 s after the start. A reset before that - a crash, a hang,
+    // or power off - and the bootloader starts the previous firmware again.
+    // WebUIServer.cpp; absent in builds without the WebUI (nothing to check)
+    bool dpc_webui_started() __attribute__((weak));
+
+    static bool     _pending  = false;  // this start is on trial (bootloader)
+    static bool     _setupOk  = false;  // setup() ran to the end
+    static bool     _testDone = false;
+    static uint32_t _failAt   = 0;
+
     void boot() {
+        const esp_partition_t* run = esp_ota_get_running_partition();
+        esp_ota_img_states_t   st;
+        _pending = run && esp_ota_get_state_partition(run, &st) == ESP_OK && st == ESP_OTA_IMG_PENDING_VERIFY;
+
         nvs_handle_t h;
         if (nvs_open(NS, NVS_READWRITE, &h) != ESP_OK) {
             return;
@@ -126,6 +159,16 @@ namespace FwUpdate {
         if (nvs_get_u8(h, "trial", &trial) != ESP_OK) {
             nvs_close(h);
             return;  // not just updated
+        }
+        if (run && nvs_str(h, "prev") == run->label) {
+            // Running the slot the update came from: the bootloader went back
+            // (the new firmware was reset before its self-test passed).
+            nvs_set_str(h, "rolled", nvs_str(h, "ver").c_str());
+            nvs_erase_key(h, "trial");
+            nvs_erase_key(h, "prev");
+            nvs_commit(h);
+            nvs_close(h);
+            return;
         }
         // Only crashes count (a panic, a watchdog, a brown-out), not power-off or $Bye.
         esp_reset_reason_t why   = esp_reset_reason();
@@ -149,7 +192,10 @@ namespace FwUpdate {
         nvs_set_u8(h, "trial", trial);
         nvs_commit(h);
         nvs_close(h);
-        // Ran a minute: the new firmware is good.
+        if (_pending) {
+            return;  // the self-test decides (selftest_poll), then confirm_cb
+        }
+        // No bootloader trial (an image without the pending state): ran a minute, the new firmware is good.
         static esp_timer_handle_t t;
         esp_timer_create_args_t   a = {};
         a.callback                  = confirm_cb;
@@ -167,6 +213,89 @@ namespace FwUpdate {
         std::string r = nvs_str(h, "rolled");
         nvs_close(h);
         return r;
+    }
+
+    void setup_done() { _setupOk = true; }
+
+    // Polling task: 60 s after a start on trial, the self-test. Passed: this
+    // firmware is kept. Failed: back to the previous one at once (when no job
+    // runs), the bootloader would do it at the next reset anyway.
+    void selftest_poll() {
+        if (!_pending || _testDone || millis() < 60000) {
+            return;
+        }
+        std::string why;
+        if (!_setupOk) {
+            why = "the start did not finish";
+        } else if (config && config->_ethernet && !config->_ethernet->config_ok) {
+            why = "the Ethernet chip (W5500) did not start";
+        } else if (dpc_webui_started && !dpc_webui_started()) {
+            why = "the web server is not running";
+        }
+        if (why.empty()) {
+            _testDone = true;
+            esp_ota_mark_app_valid_cancel_rollback();
+            log_info("Firmware self-test passed: " << clean(git_info, 60) << " kept");
+            confirm_cb(nullptr);  // the update record: done
+            return;
+        }
+        if (Job::active() || !(state_is(State::Idle) || state_is(State::Alarm) || state_is(State::ConfigAlarm))) {
+            return;  // not in the middle of something
+        }
+        if (!_failAt) {
+            _failAt = millis();
+            log_error("Firmware self-test failed (" << why << "): going back to the previous firmware");
+            return;  // the message goes out first
+        }
+        if (millis() - _failAt > 2000) {
+            _testDone = true;
+            nvs_handle_t h;
+            if (nvs_open(NS, NVS_READWRITE, &h) == ESP_OK) {
+                nvs_set_str(h, "rolled", nvs_str(h, "ver").c_str());
+                nvs_erase_key(h, "trial");
+                nvs_commit(h);
+                nvs_close(h);
+            }
+            esp_ota_mark_app_invalid_rollback_and_reboot();  // returns only if there is nothing to go back to
+            if (nvs_open(NS, NVS_READWRITE, &h) == ESP_OK) {
+                nvs_erase_key(h, "rolled");  // it stays on this one after all
+                nvs_commit(h);
+                nvs_close(h);
+            }
+            log_error("Firmware self-test failed, and there is no previous firmware to go back to");
+        }
+    }
+
+    static std::string slot_version(const esp_partition_t* p) {
+        esp_app_desc_t d;
+        if (!p || esp_ota_get_partition_description(p, &d) != ESP_OK) {
+            return "-";
+        }
+        std::string v = clean(d.version, 40);
+        return v.empty() ? "-" : v;
+    }
+
+    void info(Channel& out) {
+        const esp_partition_t* run   = esp_ota_get_running_partition();
+        const esp_partition_t* other = esp_ota_get_next_update_partition(NULL);
+        const esp_partition_t* bad   = esp_ota_get_last_invalid_partition();
+        esp_ota_img_states_t   st    = ESP_OTA_IMG_UNDEFINED;
+        if (run) {
+            esp_ota_get_state_partition(run, &st);
+        }
+        std::string r    = rolled();
+        const char* last = !r.empty() || bad ? "rolled_back" : st == ESP_OTA_IMG_VALID ? "ok" : st == ESP_OTA_IMG_PENDING_VERIFY ? "pending" : "none";
+        std::string ver  = clean(git_info, 60);
+        for (char& c : ver) {
+            if (c == ' ') {
+                c = '_';
+            }
+        }
+        log_stream(out,
+                   "[DPC:FW proto=1 type=" << DPC_DEV_TYPE << " compat=" DPC_R3_COMPAT " fw=" << ver << " slot=" << (run ? run->label : "-") << " state="
+                                 << (st == ESP_OTA_IMG_PENDING_VERIFY ? "on_trial" : "valid") << " other_slot=" << (other ? other->label : "-")
+                                 << " other_fw=" << slot_version(other) << " last_update=" << last << " rolled=" << (r.empty() ? "-" : r)
+                                 << " failed_fw=" << (bad ? slot_version(bad) : "-"));
     }
 
     size_t slot_size() {
@@ -281,13 +410,39 @@ namespace FwUpdate {
         return true;
     }
 
-    static bool signed_ok(const uint8_t hash[32]) {
+    static bool verify_with(const char* pem, const uint8_t digest[32]) {
+        if (!pem[0]) {
+            return false;  // empty key slot
+        }
         mbedtls_pk_context pk;
         mbedtls_pk_init(&pk);
-        bool ok = mbedtls_pk_parse_public_key(&pk, (const unsigned char*)DPC_FW_PUBKEY, strlen(DPC_FW_PUBKEY) + 1) == 0 &&
-                  mbedtls_pk_verify(&pk, MBEDTLS_MD_SHA256, hash, 32, sig.data(), sig.size()) == 0;
+        bool ok = mbedtls_pk_parse_public_key(&pk, (const unsigned char*)pem, strlen(pem) + 1) == 0 &&
+                  mbedtls_pk_verify(&pk, MBEDTLS_MD_SHA256, digest, 32, sig.data(), sig.size()) == 0;
         mbedtls_pk_free(&pk);
         return ok;
+    }
+
+    // DPC-UP/1 (section 5): the signature covers
+    //   "DPC1" || dev_type (1 = R3) || compat "\0" || sha256(file) || version "\0"
+    // so a file can't be put on another product or layout, or under another
+    // version. Files signed before DPC-UP (firmware.bin.sig: over sha256(file)
+    // alone) are taken too, until no board needs them. Key slot 0 or 1.
+    static bool signed_ok(const uint8_t hash[32]) {
+        std::string msg("DPC1");
+        msg += char(DPC_DEV_TYPE);
+        msg += DPC_R3_COMPAT;
+        msg += '\0';
+        msg.append((const char*)hash, 32);
+        msg += newver;
+        msg += '\0';
+        uint8_t mdig[32];
+        mbedtls_sha256((const unsigned char*)msg.data(), msg.size(), mdig, 0);
+        for (const char* pem : { DPC_FW_PUBKEY, DPC_FW_PUBKEY_NEXT }) {
+            if (verify_with(pem, mdig) || verify_with(pem, hash)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     bool finish(std::string& err) {
@@ -328,6 +483,9 @@ namespace FwUpdate {
 #else
     // Host build: no program slots.
     void        boot() {}
+    void        setup_done() {}
+    void        selftest_poll() {}
+    void        info(Channel& out) { log_stream(out, "[DPC:FW proto=1 type=" << DPC_DEV_TYPE << " compat=" DPC_R3_COMPAT " fw=host slot=- state=valid other_slot=- other_fw=- last_update=none rolled=- failed_fw=-"); }
     std::string rolled() { return ""; }
     size_t      slot_size() { return 0; }
     bool        have_key() { return false; }
@@ -340,3 +498,11 @@ namespace FwUpdate {
     bool        finish(std::string& err) { return err = "no update started", false; }
 #endif
 }
+
+#ifdef ARDUINO_ARCH_ESP32
+// Arduino-ESP32 (initArduino): a new image "pending verify" is ours to mark
+// valid, after FwUpdate's self-test (selftest_poll).
+extern "C" bool verifyRollbackLater() {
+    return true;
+}
+#endif
