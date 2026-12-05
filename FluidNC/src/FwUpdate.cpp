@@ -241,9 +241,13 @@ namespace FwUpdate {
         std::string why;
         if (!_setupOk) {
             why = "the start did not finish";
-        } else if (config && config->_ethernet && !config->_ethernet->config_ok) {
+        }
+#if MAX_N_ETH
+        else if (config && config->_ethernet && !config->_ethernet->config_ok) {
             why = "the Ethernet chip (W5500) did not start";
-        } else if (dpc_webui_started && !dpc_webui_started()) {
+        }
+#endif
+        else if (dpc_webui_started && !dpc_webui_started()) {
             why = "the web server is not running";
         }
         if (why.empty()) {
