@@ -797,7 +797,7 @@ namespace WebUI {
                         ",\"slot\":" + std::to_string(FwUpdate::slot_size()) + ",\"running\":" + json_str(FwUpdate::running()) +
                         ",\"rolled\":" + json_str(FwUpdate::rolled()) + ",\"busy\":" + (FwUpdate::busy() ? "true" : "false") +
                         // DPC-UP/1: send the manifest's "sig" (and "ver" exactly as in the manifest)
-                        ",\"proto\":1,\"type\":" + std::to_string(DPC_DEV_TYPE) + ",\"compat\":\"" DPC_R3_COMPAT "\"}";
+                        ",\"proto\":1,\"type\":" + std::to_string(DPC_DEV_TYPE) + ",\"hw\":\"" DPC_R3_HW "\"}";
         request->send(200, "application/json", j.c_str());
     }
 #ifdef ARDUINO_ARCH_ESP32

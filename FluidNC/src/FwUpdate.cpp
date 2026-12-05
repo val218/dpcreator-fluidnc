@@ -40,9 +40,9 @@
 #    define FW_CHIP "host"
 #endif
 
-// This image's compat class in a form found in the file itself: a network
+// This image's hw (image class) in a form found in the file itself: a network
 // update signed the old way is taken only when it carries the same marker.
-extern "C" const char dpc_compat_marker[] __attribute__((used)) = "DPC-COMPAT=" DPC_R3_COMPAT ";";
+extern "C" const char dpc_hw_marker[] __attribute__((used)) = "DPC-HW=" DPC_R3_HW ";";
 
 namespace FwUpdate {
     // Keep only what can't break a [UPD:...] line or a log line.
@@ -317,7 +317,7 @@ namespace FwUpdate {
             }
         }
         log_stream(out,
-                   "[DPC:FW proto=1 type=" << DPC_DEV_TYPE << " compat=" DPC_R3_COMPAT " fw=" << ver << " slot=" << (run ? run->label : "-") << " state="
+                   "[DPC:FW proto=1 type=" << DPC_DEV_TYPE << " hw=" DPC_R3_HW " fw=" << ver << " slot=" << (run ? run->label : "-") << " state="
                                  << (st == ESP_OTA_IMG_PENDING_VERIFY ? "on_trial" : "valid") << " other_slot=" << (other ? other->label : "-")
                                  << " other_fw=" << slot_version(other) << " last_update=" << last << " rolled=" << (r.empty() ? "-" : r)
                                  << " failed_fw=" << (bad ? slot_version(bad) : "-"));
@@ -430,10 +430,10 @@ namespace FwUpdate {
         }
         mbedtls_sha256_update(&sha, data, len);
 #if DPC_LEGACY_SIG
-        if (!markerSeen) {  // this board's compat marker in the file (legacy signatures only)
-            const size_t m = sizeof(dpc_compat_marker) - 1;
+        if (!markerSeen) {  // this board's hw marker in the file (legacy signatures only)
+            const size_t m = sizeof(dpc_hw_marker) - 1;
             tail.append((const char*)data, len);
-            markerSeen = tail.find(dpc_compat_marker, 0, m) != std::string::npos;
+            markerSeen = tail.find(dpc_hw_marker, 0, m) != std::string::npos;
             if (tail.size() > m) {
                 tail.erase(0, tail.size() - (m - 1));
             }
@@ -461,14 +461,14 @@ namespace FwUpdate {
     }
 
     // DPC-UP/1 (section 5): the signature covers
-    //   "DPC1" || dev_type (1 = R3) || compat "\0" || sha256(file) || version "\0"
+    //   "DPC1" || dev_type (1 = R3) || hw "\0" || sha256(file) || version "\0"
     // so a file can't be put on another product or layout, or under another
     // version. Files signed before DPC-UP (firmware.bin.sig: over sha256(file)
     // alone) are taken too, until no board needs them. Key slot 0 or 1.
     static bool signed_ok(const uint8_t hash[32]) {
         std::string msg("DPC1");
         msg += char(DPC_DEV_TYPE);
-        msg += DPC_R3_COMPAT;
+        msg += DPC_R3_HW;
         msg += '\0';
         msg.append((const char*)hash, 32);
         msg += newver;
@@ -481,7 +481,7 @@ namespace FwUpdate {
             }
 #if DPC_LEGACY_SIG
             // The old form says nothing about the board: taken only for a
-            // file built for this one (its compat marker), until the first
+            // file built for this one (its hw marker), until the first
             // release signed the DPC-UP/1 way. Then DPC_LEGACY_SIG = 0.
             if (markerSeen && verify_with(pem, hash)) {
                 return true;
@@ -531,7 +531,7 @@ namespace FwUpdate {
     void        boot() {}
     void        setup_done() {}
     void        selftest_poll() {}
-    void        info(Channel& out) { log_stream(out, "[DPC:FW proto=1 type=" << DPC_DEV_TYPE << " compat=" DPC_R3_COMPAT " fw=host slot=- state=valid other_slot=- other_fw=- last_update=none rolled=- failed_fw=-"); }
+    void        info(Channel& out) { log_stream(out, "[DPC:FW proto=1 type=" << DPC_DEV_TYPE << " hw=" DPC_R3_HW " fw=host slot=- state=valid other_slot=- other_fw=- last_update=none rolled=- failed_fw=-"); }
     std::string rolled() { return ""; }
     size_t      slot_size() { return 0; }
     bool        have_key() { return false; }
