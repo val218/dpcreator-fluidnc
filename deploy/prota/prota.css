@@ -388,3 +388,4 @@ html:not(.dpc-light):not(.p_1):not(.p_2):not(.p_3) body .product-thumb .btn-extr
 .notification-wrapper{background:transparent!important}
 /* v24: free products: Journal writes "Free" over a hidden 0.00 price; keep that price hidden */
 html:not(#dpc) .has-zero-price .product-price,html:not(#dpc) .has-zero-price .price-normal{color:transparent!important;-webkit-text-fill-color:transparent!important}
+html:not(#dpc) .has-zero-price .product-price::after,html:not(#dpc) .has-zero-price .price-normal::after{color:#1f9d55!important;-webkit-text-fill-color:#1f9d55!important}
