@@ -29,6 +29,12 @@ class Channel;
 #ifndef DPC_R3_COMPAT
 #    define DPC_R3_COMPAT "R3-S3-8M"
 #endif
+// Old signature form (sha256(file) only, before DPC-UP/1): accepted only for
+// files carrying this board's compat marker. Set to 0 (and remove) once the
+// first release is signed the DPC-UP/1 way.
+#ifndef DPC_LEGACY_SIG
+#    define DPC_LEGACY_SIG 1
+#endif
 
 namespace FwUpdate {
     void boot();  // first thing in setup(): count a trial start, go back after two crashes

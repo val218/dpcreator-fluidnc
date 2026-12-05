@@ -40,6 +40,10 @@
 #    define FW_CHIP "host"
 #endif
 
+// This image's compat class in a form found in the file itself: a network
+// update signed the old way is taken only when it carries the same marker.
+extern "C" const char dpc_compat_marker[] __attribute__((used)) = "DPC-COMPAT=" DPC_R3_COMPAT ";";
+
 namespace FwUpdate {
     // Keep only what can't break a [UPD:...] line or a log line.
     static std::string clean(const std::string& s, size_t max = 40) {
@@ -117,7 +121,16 @@ namespace FwUpdate {
         return buf;
     }
 
+    static bool     _pending  = false;  // this start is on trial (bootloader)
+    static bool     _setupOk  = false;  // setup() ran to the end
+    static bool     _testDone = false;
+    static bool     _passed   = false;
+    static uint32_t _setupAt  = 0;
+
     static void confirm_cb(void*) {
+        if (_pending && !_passed) {
+            return;  // the self-test has not passed (yet): it decides
+        }
         nvs_handle_t h;
         if (nvs_open(NS, NVS_READWRITE, &h) != ESP_OK) {
             return;
@@ -135,15 +148,14 @@ namespace FwUpdate {
 
     // ---- self-test (02-r3-firmware A1): the bootloader's own rollback.
     // A new image starts "pending verify". Arduino would mark it valid at once
-    // (initArduino); verifyRollbackLater() says we do it ourselves: after the
-    // self-test, 60 s after the start. A reset before that - a crash, a hang,
-    // or power off - and the bootloader starts the previous firmware again.
+    // (initArduino); verifyRollbackLater() says we do it ourselves, the moment
+    // the self-test passes: setup done, W5500 up (when configured), web server
+    // listening - normally right at the end of setup(), at most 15 s later.
+    // Only a reset before that (a crash or hang at start) goes back through
+    // the bootloader. Crashes later in the first minute: the NVS counter.
     // WebUIServer.cpp; absent in builds without the WebUI (nothing to check)
     bool dpc_webui_started() __attribute__((weak));
 
-    static bool     _pending  = false;  // this start is on trial (bootloader)
-    static bool     _setupOk  = false;  // setup() ran to the end
-    static bool     _testDone = false;
     static uint32_t _failAt   = 0;
 
     void boot() {
@@ -192,10 +204,8 @@ namespace FwUpdate {
         nvs_set_u8(h, "trial", trial);
         nvs_commit(h);
         nvs_close(h);
-        if (_pending) {
-            return;  // the self-test decides (selftest_poll), then confirm_cb
-        }
-        // No bootloader trial (an image without the pending state): ran a minute, the new firmware is good.
+        // Ran a minute without two crashes: the update record is done (with
+        // the bootloader trial: once the self-test passed as well).
         static esp_timer_handle_t t;
         esp_timer_create_args_t   a = {};
         a.callback                  = confirm_cb;
@@ -215,13 +225,17 @@ namespace FwUpdate {
         return r;
     }
 
-    void setup_done() { _setupOk = true; }
+    void setup_done() {
+        _setupOk = true;
+        _setupAt = millis() | 1;
+    }
 
-    // Polling task: 60 s after a start on trial, the self-test. Passed: this
-    // firmware is kept. Failed: back to the previous one at once (when no job
-    // runs), the bootloader would do it at the next reset anyway.
+    // Polling task, on a start on trial: the self-test, as soon as setup is
+    // done. Passed: this firmware is kept at once. Not passed 15 s after setup
+    // (45 s after the start if setup never ends): back to the previous one
+    // (when no job runs).
     void selftest_poll() {
-        if (!_pending || _testDone || millis() < 60000) {
+        if (!_pending || _testDone) {
             return;
         }
         std::string why;
@@ -234,10 +248,17 @@ namespace FwUpdate {
         }
         if (why.empty()) {
             _testDone = true;
+            _passed   = true;
             esp_ota_mark_app_valid_cancel_rollback();
             log_info("Firmware self-test passed: " << clean(git_info, 60) << " kept");
-            confirm_cb(nullptr);  // the update record: done
+            if (millis() >= 60000) {
+                confirm_cb(nullptr);  // the minute's timer already ran
+            }
             return;
+        }
+        uint32_t now = millis();
+        if (_setupOk ? now - _setupAt < 15000 : now < 45000) {
+            return;  // still coming up
         }
         if (Job::active() || !(state_is(State::Idle) || state_is(State::Alarm) || state_is(State::ConfigAlarm))) {
             return;  // not in the middle of something
@@ -317,6 +338,8 @@ namespace FwUpdate {
     static mbedtls_sha256_context   sha;
     static size_t                   want = 0, got = 0;
     static std::vector<uint8_t>     sig;
+    static std::string              tail;          // the last bytes of the file so far (marker search)
+    static bool                     markerSeen = false;
     static std::string              newver;
 
     bool busy() { return active; }
@@ -372,6 +395,7 @@ namespace FwUpdate {
         mbedtls_sha256_init(&sha);
         mbedtls_sha256_starts(&sha, 0);
         want = size, got = 0, newver = clean(version), active = true;
+        tail.clear(), markerSeen = false;
         log_info("Firmware update " << newver << " (" << size << " bytes) into " << part->label);
         return true;
     }
@@ -401,6 +425,16 @@ namespace FwUpdate {
             return err = "writing the program slot failed", false;
         }
         mbedtls_sha256_update(&sha, data, len);
+#if DPC_LEGACY_SIG
+        if (!markerSeen) {  // this board's compat marker in the file (legacy signatures only)
+            const size_t m = sizeof(dpc_compat_marker) - 1;
+            tail.append((const char*)data, len);
+            markerSeen = tail.find(dpc_compat_marker, 0, m) != std::string::npos;
+            if (tail.size() > m) {
+                tail.erase(0, tail.size() - (m - 1));
+            }
+        }
+#endif
         uint32_t before = (100 * got) / want;
         got += len;
         uint32_t now = (100 * got) / want;
@@ -438,9 +472,17 @@ namespace FwUpdate {
         uint8_t mdig[32];
         mbedtls_sha256((const unsigned char*)msg.data(), msg.size(), mdig, 0);
         for (const char* pem : { DPC_FW_PUBKEY, DPC_FW_PUBKEY_NEXT }) {
-            if (verify_with(pem, mdig) || verify_with(pem, hash)) {
+            if (verify_with(pem, mdig)) {
                 return true;
             }
+#if DPC_LEGACY_SIG
+            // The old form says nothing about the board: taken only for a
+            // file built for this one (its compat marker), until the first
+            // release signed the DPC-UP/1 way. Then DPC_LEGACY_SIG = 0.
+            if (markerSeen && verify_with(pem, hash)) {
+                return true;
+            }
+#endif
         }
         return false;
     }
