@@ -41,6 +41,7 @@ namespace FwUpdate {
     void boot();  // first thing in setup(): count a trial start, go back after two crashes
     void setup_done();     // end of setup()
     void selftest_poll();  // polling task: 60 s after a new firmware's first start, keep it or go back
+    void summary(std::string& other, std::string& last);  // other slot's version; last update ok|pending|rolled_back|none
     void info(Channel& out);  // $DPC/Firmware/Info:
     //   [DPC:FW proto=1 type=1 hw=R3-S3-8M|R3-S3-16M fw=<version> slot=app0 state=valid|on_trial other_slot=app1 other_fw=<version>
     //           last_update=ok|pending|rolled_back|none rolled=<version>|- failed_fw=<version>|-]

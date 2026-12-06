@@ -323,6 +323,17 @@ namespace FwUpdate {
                                  << " failed_fw=" << (bad ? slot_version(bad) : "-"));
     }
 
+    void summary(std::string& other, std::string& last) {
+        const esp_partition_t* run = esp_ota_get_running_partition();
+        const esp_partition_t* bad = esp_ota_get_last_invalid_partition();
+        esp_ota_img_states_t   st  = ESP_OTA_IMG_UNDEFINED;
+        if (run) {
+            esp_ota_get_state_partition(run, &st);
+        }
+        other = slot_version(esp_ota_get_next_update_partition(NULL));
+        last  = !rolled().empty() || bad ? "rolled_back" : st == ESP_OTA_IMG_VALID ? "ok" : st == ESP_OTA_IMG_PENDING_VERIFY ? "pending" : "none";
+    }
+
     size_t slot_size() {
         const esp_partition_t* p = esp_ota_get_next_update_partition(NULL);
         return p ? p->size : 0;
@@ -530,6 +541,7 @@ namespace FwUpdate {
     // Host build: no program slots.
     void        boot() {}
     void        setup_done() {}
+    void        summary(std::string& other, std::string& last) { other = "-", last = "none"; }
     void        selftest_poll() {}
     void        info(Channel& out) { log_stream(out, "[DPC:FW proto=1 type=" << DPC_DEV_TYPE << " hw=" DPC_R3_HW " fw=host slot=- state=valid other_slot=- other_fw=- last_update=none rolled=- failed_fw=-"); }
     std::string rolled() { return ""; }

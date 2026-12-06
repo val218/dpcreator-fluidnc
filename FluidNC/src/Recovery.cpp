@@ -480,3 +480,7 @@ void recov_axes_homed(uint32_t axes) {
     // all the axes that home are homed again (homing since the loss, or since power-up)
     if (homing_axes() && !need && !(Machine::Homing::unhomed_axes() & homing_axes())) _posLost = false;
 }
+
+bool recov_pending() {
+    return _r.st != St::None;  // interrupted, being worked on, or a job running
+}
