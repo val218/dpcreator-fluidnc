@@ -206,6 +206,7 @@ void setup() {
     allChannels.ready();
     allChannels.deregistration(&startupLog);
     protocol_send_event(&startEvent);
+    FwUpdate::setup_done();  // the self-test 60 s after a new firmware's first start checks this
 }
 
 void loop() {

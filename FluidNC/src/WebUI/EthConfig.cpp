@@ -55,6 +55,12 @@ namespace WebUI {
 
     std::string ethIp() { return IP_string(ETH.localIP()); }
 
+    // For DpcNet (esp32/DpcNet.cpp): $DPC/Net/... and the link-local fallback
+    EnumSetting*   dpc_eth_ip_mode() { return _eth_ip_mode; }
+    IPaddrSetting* dpc_eth_ip() { return _eth_ip; }
+    IPaddrSetting* dpc_eth_gateway() { return _eth_gateway; }
+    IPaddrSetting* dpc_eth_netmask() { return _eth_netmask; }
+
     class EthConfig : public Module {
     private:
         static Error showSetEthParams(const char* parameter, AuthenticationLevel auth_level, Channel& out) {

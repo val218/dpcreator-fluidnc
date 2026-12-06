@@ -23,8 +23,27 @@
 
 class Channel;
 
+// DPC-UP/1: this product (dev_type 1 = R3) and its hw (image class, signed
+// into every image; the manifest item's "hw"). The 16 MB
+// layout takes only 16 MB images (platformio.ini wifi_s3_16m).
+#define DPC_DEV_TYPE 1
+#ifndef DPC_R3_HW
+#    define DPC_R3_HW "R3-S3-8M"
+#endif
+// Old signature form (sha256(file) only, before DPC-UP/1): accepted only for
+// files carrying this board's hw marker. Set to 0 (and remove) once the
+// first release is signed the DPC-UP/1 way.
+#ifndef DPC_LEGACY_SIG
+#    define DPC_LEGACY_SIG 1
+#endif
+
 namespace FwUpdate {
     void boot();  // first thing in setup(): count a trial start, go back after two crashes
+    void setup_done();     // end of setup()
+    void selftest_poll();  // polling task: 60 s after a new firmware's first start, keep it or go back
+    void info(Channel& out);  // $DPC/Firmware/Info:
+    //   [DPC:FW proto=1 type=1 hw=R3-S3-8M|R3-S3-16M fw=<version> slot=app0 state=valid|on_trial other_slot=app1 other_fw=<version>
+    //           last_update=ok|pending|rolled_back|none rolled=<version>|- failed_fw=<version>|-]
     void list(Channel& out);
 
     // The spare program slot: its size, 0 = none (USB updates only).
