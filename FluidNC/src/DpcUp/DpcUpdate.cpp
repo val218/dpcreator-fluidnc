@@ -114,20 +114,32 @@ namespace DpcUpdate {
             return false;
         }
 
-        void askHello(UartChannel* ch) {
+        // Written by the polling task only (it also writes the status reports
+        // to these channels): other tasks ask through these flags.
+        std::atomic<uint32_t> _askMask { 0 };  // bit n: ask the channel on UART n
+        void askHelloNow(UartChannel* ch) {
             if (ch && !ch->detached()) {
                 const char* q = "[DPC:HELLO?]\n";
                 ch->write((const uint8_t*)q, strlen(q));
             }
         }
+        void askHello(UartChannel* ch) {
+            if (ch) {
+                _askMask |= 1u << (ch->uart_num() & 31);
+            }
+        }
         void askAll() {
             _helloAskedMs = millis() | 1;
-            if (!config) {
+            _askMask      = 0xFFFFFFFFu;
+        }
+        void askPending() {  // polling task
+            uint32_t m = _askMask.exchange(0);
+            if (!m || !config) {
                 return;
             }
             for (auto* ch : config->_uart_channels) {
-                if (ch && ch->uart() && ch->uart()->configured()) {
-                    askHello(ch);
+                if (ch && ch->uart() && ch->uart()->configured() && (m & (1u << (ch->uart_num() & 31)))) {
+                    askHelloNow(ch);
                 }
             }
         }
@@ -165,6 +177,9 @@ namespace DpcUpdate {
         UState            _lastShownState = UState::Done;
         int               _lastPct = -1;
 
+        // [DPC:UPD port=.. state=.. pct=..] to every channel. Through the log
+        // queue (LogStream): this runs on the update task, and the polling task
+        // writes to the same channels.
         void announce(bool force = false) {
             std::string line;
             {
@@ -175,8 +190,8 @@ namespace DpcUpdate {
                     return;
                 }
                 _lastShown = now, _lastShownState = _stState, _lastPct = pct;
-                line = "[DPC:UPD port=" + _stPort + " state=" + stateName(_stState) + " pct=" + std::to_string(pct) +
-                       " file=" + (_stFile.empty() ? "-" : _stFile) + " version=" + (_stVersion.empty() ? "-" : _stVersion);
+                line = "port=" + _stPort + " state=" + stateName(_stState) + " pct=" + std::to_string(pct) + " file=" + (_stFile.empty() ? "-" : _stFile) +
+                       " version=" + (_stVersion.empty() ? "-" : _stVersion);
                 if (!_stDetail.empty()) {
                     std::string d = _stDetail;
                     for (char& c : d) {
@@ -189,9 +204,9 @@ namespace DpcUpdate {
                 if (_rebootReq && _stState == UState::Done) {
                     line += " restart=1";
                 }
-                line += "]\r\n";
             }
-            allChannels.print(line.c_str());
+            LogStream ss(MsgLevelNone, "[DPC:UPD ");  // closed with "]"
+            ss << line;
         }
         void setState(UState s, const std::string& detail = "") {
             {
@@ -535,6 +550,7 @@ namespace DpcUpdate {
                     askHello(pendant_channel());  // the pendant (re)connected
                 }
                 pendantWas = p;
+                askPending();
                 if (_busy) {
                     announce();
                 }

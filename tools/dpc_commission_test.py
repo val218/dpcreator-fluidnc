@@ -20,16 +20,31 @@ def check(ok, what, info=""):
 
 SIMPLE = "name: commission\nboard: host\n"
 
-def run(lines, wait=2.5, after=1.5, before=None):
+def run(lines, wait=2.5, after=1.5, before=None, until=None):
     open(LFS + "/config.yaml", "w").write(SIMPLE)  # what the program starts with
     log = open(d + "/out.txt", "w+")
-    p = subprocess.Popen([prog, "-"], cwd=d, stdin=subprocess.PIPE, stdout=log, stderr=subprocess.STDOUT)
-    time.sleep(wait)
+    # line-buffered output: the answers are in the file when they are sent
+    p = subprocess.Popen(["stdbuf", "-oL", "-eL", prog, "-"], cwd=d, stdin=subprocess.PIPE, stdout=log, stderr=subprocess.STDOUT)
+    # started when it answers a status request (a busy CI runner can take a while)
+    time.sleep(2)  # nothing on its input while it starts
+    end = time.time() + 15
+    while time.time() < end:
+        p.stdin.write(b"?"); p.stdin.flush(); time.sleep(0.5)
+        log.seek(0)
+        t = log.read()
+        if "<Idle" in t or "<Alarm" in t:
+            break
     if before:
         before()  # e.g. the config text to check, written after the start
     for l in lines:
         p.stdin.write((l + "\n").encode()); p.stdin.flush(); time.sleep(0.3)
-    time.sleep(after)
+    end = time.time() + (10 if until else after)
+    while time.time() < end:
+        time.sleep(0.2)
+        log.seek(0)
+        if until and re.search(until, log.read()):
+            time.sleep(0.2)
+            break
     p.kill(); p.wait()
     log.seek(0)
     return log.read()
@@ -37,7 +52,7 @@ def run(lines, wait=2.5, after=1.5, before=None):
 def validate(yaml_text):
     # Validate reads the config file as it is now on the flash; the running
     # (host) config stays the simple one
-    out = run(["$DPC/Config/Validate"], wait=2, before=lambda: open(LFS + "/config.yaml", "w").write(yaml_text))
+    out = run(["$DPC/Config/Validate"], before=lambda: open(LFS + "/config.yaml", "w").write(yaml_text), until=r"\[JSON:\{\"file\"")
     m = re.search(r"\[JSON:(\{\"file\".*\})\]", out)
     if not m:
         return None, out
@@ -91,7 +106,7 @@ for name, text, test in cases:
     check(j is not None and test(j), "validate: " + name, (j or {}).get("problems", out))
 
 # inputs, boot log
-out = run(["$DPC/Inputs", "$DPC/BootLog"])
+out = run(["$DPC/Inputs", "$DPC/BootLog"], after=2)
 m = re.search(r"\[JSON:(\{\"limits\".*\})\]", out)
 ok = bool(m)
 if ok:

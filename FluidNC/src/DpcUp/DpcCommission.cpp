@@ -32,21 +32,6 @@
 
 namespace DpcUpdate {
     namespace {
-        // ---------------------------------------------------------------- output capture
-        class Capture : public Channel {
-        public:
-            std::string text;
-            Capture() : Channel("dpc capture", false) {}
-            size_t write(uint8_t c) override {
-                text += (char)c;
-                return 1;
-            }
-            size_t write(const uint8_t* b, size_t n) override {
-                text.append((const char*)b, n);
-                return n;
-            }
-        };
-
         std::string js(const std::string& s) {
             std::string o = "\"";
             for (char c : s) {
@@ -364,13 +349,12 @@ namespace DpcUpdate {
             }
 
             // ---- what FluidNC itself said when it read the config
-            Capture log;
-            StartupLog::dump(log);
-            size_t at = 0;
-            while (at < log.text.size()) {
-                size_t      e = log.text.find('\n', at);
-                std::string l = log.text.substr(at, e == std::string::npos ? std::string::npos : e - at);
-                at            = e == std::string::npos ? log.text.size() : e + 1;
+            std::string boot = StartupLog::text();
+            size_t      at   = 0;
+            while (at < boot.size()) {
+                size_t      e = boot.find('\n', at);
+                std::string l = boot.substr(at, e == std::string::npos ? std::string::npos : e - at);
+                at            = e == std::string::npos ? boot.size() : e + 1;
                 bool err = l.find("[MSG:ERR") != std::string::npos, warn = l.find("[MSG:WARN") != std::string::npos;
                 if (err || warn) {
                     size_t c = l.find(": ");
