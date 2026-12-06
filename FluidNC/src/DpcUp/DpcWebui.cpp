@@ -2,7 +2,8 @@
 // Use of this source code is governed by a GPLv3 license that can be found in the LICENSE file.
 
 // WebUI files from a signed .tar (handover 02 B5, DPC-UP/1 dev_type 0, hw
-// "webui"): unpacked to /webui.new/ as it arrives (the tar itself is never
+// "webui-full" on R3 / ESP32-S3 builds, "webui-lite" on WROOM-32 builds, each
+// only its own, DPC_WEBUI_HW in FwUpdate.h): unpacked to /webui.new/ as it arrives (the tar itself is never
 // stored, so a small flash has room), its sha256 and signature checked at the
 // end, and only then swapped in: each file it brings replaces the one of the
 // same name, which goes to /webui.old/ (one step back: $DPC/WebUI/Rollback).
@@ -12,6 +13,7 @@
 #include "DpcUpSender.h"
 
 #include "FluidPath.h"
+#include "FwUpdate.h"
 #include "HashFS.h"
 #include "Logging.h"
 
@@ -271,12 +273,15 @@ namespace DpcUpdate {
         delete w;
     }
 
-    bool webuiEnd(WebuiInstall* w, const std::string& sha256hex, const std::string& sigText, const std::string& version, std::string& err) {
+    bool webuiEnd(WebuiInstall* w, const std::string& sha256hex, const std::string& sigText, const std::string& version, const std::string& hw,
+                  std::string& err) {
         uint8_t sha[32];
         w->h.finish(sha);
         std::string want, sig;
         uint32_t    v[4];
-        if (w->left || w->f) {
+        if (!hw.empty() && hw != DPC_WEBUI_HW) {
+            err = "this package is for " + hw + ", this board takes " DPC_WEBUI_HW;
+        } else if (w->left || w->f) {
             err = "the .tar arrived incomplete";
         } else if (!w->files) {
             err = "no files in the .tar";
@@ -284,7 +289,7 @@ namespace DpcUpdate {
             err = "sha256 does not match the file";
         } else if (!DpcUp::parseVersion(version.c_str(), v)) {
             err = "version missing or not valid";
-        } else if (!decodeSig(sigText, sig) || !sigOk(0, "webui", sha, version, sig)) {
+        } else if (!decodeSig(sigText, sig) || !sigOk(0, DPC_WEBUI_HW, sha, version, sig)) {
             err = "not signed by dpCREATOR";
         }
         if (!err.empty()) {

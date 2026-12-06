@@ -253,7 +253,7 @@ takes most of that.
     {
       "dev_type": 0,
       "name": "WebUI",
-      "hw": "webui",
+      "hw": "webui-full",
       "version": "2.3.0",
       "file": "webui-2.3.0.tar",
       "size": 812000,
@@ -265,7 +265,10 @@ takes most of that.
   "manifest_sig": "…hex DER ECDSA P-256 over SHA-256 of the canonical JSON of everything except manifest_sig…"
 }
 ```
-- `dev_type 0` = WebUI files, installed to the R3's file system.
+- `dev_type 0` = WebUI files, a signed `.tar` installed to the controller's file system. Two packages,
+  each taken only by its own builds (the hw is signed): `hw` `webui-full` for ESP32-S3 builds (R3,
+  Link), `webui-lite` for WROOM-32 builds. The controller reports which one it takes in its inventory
+  (`webui_hw`).
 - `hw` must match the device's HELLO `hw` exactly (the image class, the same string that is signed). `boards` is optional and for display only.
 - `requires`: the keys are dev_types; the values are `>=<version>` (§9).
   - The WebUI refuses to offer an item whose requirements are not met **after** the earlier

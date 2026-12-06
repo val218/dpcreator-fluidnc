@@ -74,7 +74,7 @@ try:
     st, data, _ = http("GET", "/dpc/inventory", None, ck)
     inv = json.loads(data) if st == 200 else {}
     check(st == 200 and inv.get("r3", {}).get("type") == 1 and inv["r3"]["hw"] == "R3-S3-8M" and inv.get("devices") == [] and
-          inv.get("webui") == "-" and inv.get("commissioned") is False, "GET /dpc/inventory", data)
+          inv.get("webui") == "-" and inv.get("webui_hw") == "webui-full" and inv.get("commissioned") is False, "GET /dpc/inventory", data)
     st, _, _ = http("GET", "/dpc/inventory", None, None)
     check(st == 401, "inventory needs the login", st)
     os.makedirs(d + "/native_sd/.dpc", exist_ok=True)
@@ -132,16 +132,22 @@ try:
                 ti.size = len(c)
                 t.addfile(ti, io.BytesIO(c))
         return bio.getvalue()
-    def webui(t, version="2.3.0", sig=GOOD, sha=None):
-        body, ct = multipart({"sha256": sha or hashlib.sha256(t).hexdigest(), "sig": sig, "version": version}, "webui-2.3.0.tar", t)
+    def webui(t, version="2.3.0", sig=GOOD, sha=None, hw="webui-full"):
+        f = {"sha256": sha or hashlib.sha256(t).hexdigest(), "sig": sig, "version": version}
+        if hw:
+            f["hw"] = hw
+        body, ct = multipart(f, "webui-2.3.0.tar", t)
         st, data, _ = http("POST", "/dpc/webui", body, ck, ct)
         return st, data
     t = tar({"index.html.gz": b"NEW-INDEX" * 3000, "./assets/app.js": b"JS" * 5000})
     st, data = webui(t, sig="22" * 40)
     check(st == 400 and open(LFS + "/index.html.gz", "rb").read() == b"OLD-INDEX" and not os.path.exists(LFS + "/webui.new"),
           "bad signature: nothing changed", data)
+    st, data = webui(t, hw="webui-lite")
+    check(st == 400 and b"this package is for webui-lite, this board takes webui-full" in data and
+          open(LFS + "/index.html.gz", "rb").read() == b"OLD-INDEX", "a webui-lite package refused on an R3 build", data)
     st, data = webui(t)
-    check(st == 200, "install WebUI files", data)
+    check(st == 200, "install WebUI files (webui-full)", data)
     check(open(LFS + "/index.html.gz", "rb").read() == b"NEW-INDEX" * 3000 and open(LFS + "/assets/app.js", "rb").read() == b"JS" * 5000,
           "new files in place")
     check(open(LFS + "/webui.old/index.html.gz", "rb").read() == b"OLD-INDEX", "old index kept in /webui.old")

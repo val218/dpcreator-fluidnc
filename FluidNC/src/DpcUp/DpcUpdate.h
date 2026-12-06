@@ -9,7 +9,7 @@
 //                $DPC/Inventory            the JSON below
 //                $DPC/Inventory=refresh    ask again (answers come within ~1 s)
 //              {"r3":{...},"devices":[{"port":"uart1","type":2,"hw":"TC1-A",...}],
-//               "webui":"2.3.0","commissioned":false}
+//               "webui":"2.3.0","webui_hw":"webui-full","commissioned":false}
 //  Staging     POST /dpc/stage (WebUI/DpcUpdateHttp.cpp): an image with its
 //              sha256, sig, dev_type, hw and version is checked (sha256 and
 //              signature) before it is kept in /dpc/stage/ (or the SD card).
@@ -21,7 +21,8 @@
 //              rebooting done failed rolled_back
 //              Motion is locked from start to end (G-code, jogging, homing,
 //              runs are refused).
-//  WebUI files POST /dpc/webui: a signed .tar (dev_type 0, hw "webui") is
+//  WebUI files POST /dpc/webui: a signed .tar (dev_type 0, hw "webui-full" on
+//              R3 / ESP32-S3 builds, "webui-lite" on WROOM-32 builds) is
 //              unpacked to /webui.new/, checked, then swapped in; the files it
 //              replaces go to /webui.old/ ($DPC/WebUI/Rollback puts them back).
 #pragma once
@@ -59,7 +60,9 @@ namespace DpcUpdate {
     struct WebuiInstall;
     WebuiInstall* webuiBegin(std::string& err);
     bool          webuiWrite(WebuiInstall* w, const uint8_t* p, size_t n, std::string& err);
-    bool          webuiEnd(WebuiInstall* w, const std::string& sha256hex, const std::string& sig, const std::string& version, std::string& err);
+    // hw: the package's hw as the request names it ("" = not named); the signature is checked for this build's own
+    bool          webuiEnd(WebuiInstall* w, const std::string& sha256hex, const std::string& sig, const std::string& version, const std::string& hw,
+                           std::string& err);
     void          webuiAbort(WebuiInstall* w);
     std::string   webuiVersion();  // "-" when not installed this way
     bool          webuiRollback(std::string& err);  // the files in /webui.old/ back in place

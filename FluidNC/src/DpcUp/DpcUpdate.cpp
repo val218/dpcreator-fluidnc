@@ -666,7 +666,7 @@ namespace DpcUpdate {
         std::error_code ec;
         FluidPath       c { "/.dpc/commissioned.json", SD, ec };
         bool            commissioned = !ec && stdfs::exists(c, ec);
-        j += "],\"webui\":" + jstr(webuiVersion()) + ",\"commissioned\":" + (commissioned ? "true" : "false") + ",\"updating\":" +
+        j += "],\"webui\":" + jstr(webuiVersion()) + ",\"webui_hw\":" + jstr(DPC_WEBUI_HW) + ",\"commissioned\":" + (commissioned ? "true" : "false") + ",\"updating\":" +
              (_busy ? "true" : "false") + "}";
         return j;
     }

@@ -6,7 +6,7 @@
 //   GET  /dpc/inventory[?refresh=1]
 //   POST /dpc/stage   multipart: file + sha256, sig (hex or base64), dev_type, hw, version
 //                     -> {"ok":true,"file":"<path for $DPC/Update/Start>"} or 400 {"error":..}
-//   POST /dpc/webui   multipart: file (.tar) + sha256, sig, version -> {"ok":true} or 400
+//   POST /dpc/webui   multipart: file (.tar) + sha256, sig, version, hw (webui-full / webui-lite, optional) -> {"ok":true} or 400
 // The fields may also come as query parameters.
 #include "DpcUpdateHttp.h"
 #include "../DpcUp/DpcUpdate.h"
@@ -121,7 +121,7 @@ namespace WebUI {
             DpcUpdate::WebuiInstall* w = _webui;
             _webui                     = nullptr;
             std::string err;
-            if (!DpcUpdate::webuiEnd(w, param(r, "sha256"), param(r, "sig"), param(r, "version"), err)) {
+            if (!DpcUpdate::webuiEnd(w, param(r, "sha256"), param(r, "sig"), param(r, "version"), param(r, "hw"), err)) {
                 log_warn("WebUI files refused: " << err);
                 return fail(r, err);
             }

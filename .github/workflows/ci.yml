@@ -90,6 +90,14 @@ jobs:
           key: platformio-${{ runner.os }}
       - name: Build target ${{ matrix.pio_env }}${{ matrix.pio_env_variant }}
         run: pio run -e ${{ matrix.pio_env }}${{ matrix.pio_env_variant }}
+      # DPC-UP/1: each build takes only its own WebUI package (FwUpdate.h DPC_WEBUI_HW)
+      - name: WebUI package class (webui-full on ESP32-S3, webui-lite on ESP32)
+        run: |
+          B=.pio/build/${{ matrix.pio_env }}${{ matrix.pio_env_variant }}/firmware.bin
+          if [ "${{ matrix.pio_env_variant }}" = "_s3" ]; then W=webui-full; O=webui-lite; else W=webui-lite; O=webui-full; fi
+          strings "$B" | grep -qx "$W" || strings "$B" | grep -q "$W" || { echo "::error::$B does not take $W"; exit 1; }
+          if strings "$B" | grep -q "$O"; then echo "::error::$B mentions $O"; exit 1; fi
+          echo "$B takes $W"
       - if: matrix.os == 'ubuntu-24.04'
         name: Generate .addrinfo for ${{ matrix.pio_env }}${{ matrix.pio_env_variant }}
         run: |
