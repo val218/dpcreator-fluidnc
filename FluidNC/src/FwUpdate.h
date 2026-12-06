@@ -33,6 +33,19 @@ class Channel;
 // Old signature form (sha256(file) only, before DPC-UP/1): accepted only for
 // files carrying this board's hw marker. Set to 0 (and remove) once the
 // first release is signed the DPC-UP/1 way.
+// The WebUI package this board takes (DPC-UP/1 dev_type 0): the full WebUI on
+// the ESP32-S3 (R3, Link), the lite one on the original ESP32 (WROOM-32).
+// Each build takes only its own: the hw is in the signed message.
+#ifdef ARDUINO_ARCH_ESP32
+#    include <sdkconfig.h>  // CONFIG_IDF_TARGET_*
+#endif
+#ifndef DPC_WEBUI_HW
+#    if defined(CONFIG_IDF_TARGET_ESP32)
+#        define DPC_WEBUI_HW "webui-lite"
+#    else
+#        define DPC_WEBUI_HW "webui-full"
+#    endif
+#endif
 #ifndef DPC_LEGACY_SIG
 #    define DPC_LEGACY_SIG 1
 #endif
@@ -41,6 +54,7 @@ namespace FwUpdate {
     void boot();  // first thing in setup(): count a trial start, go back after two crashes
     void setup_done();     // end of setup()
     void selftest_poll();  // polling task: 60 s after a new firmware's first start, keep it or go back
+    void summary(std::string& other, std::string& last);  // other slot's version; last update ok|pending|rolled_back|none
     void info(Channel& out);  // $DPC/Firmware/Info:
     //   [DPC:FW proto=1 type=1 hw=R3-S3-8M|R3-S3-16M fw=<version> slot=app0 state=valid|on_trial other_slot=app1 other_fw=<version>
     //           last_update=ok|pending|rolled_back|none rolled=<version>|- failed_fw=<version>|-]

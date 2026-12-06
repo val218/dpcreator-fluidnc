@@ -94,6 +94,22 @@ jobs:
           cp $B/firmware.elf debug/r3-16m-firmware.elf
           ls -l out/r3-16m-*
 
+      # dpCREATOR Link, parallel-port mode (the Link's fluidnc_a / fluidnc_b
+      # slots, hw LINK-S3-16M): link-fluidnc-firmware.bin, signed by the shop
+      # (DPC-UP/1, dev_type 1). Never blocks the release.
+      - name: Build firmware (wifi_s3_link, dpCREATOR Link parallel-port mode)
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -o pipefail
+          pio run -e wifi_s3_link 2>&1 | tee build-link.log || {
+            grep -iE "error|undefined" build-link.log | head -8 | while IFS= read -r l; do echo "::warning title=Link build::$l"; done
+            exit 1
+          }
+          cp .pio/build/wifi_s3_link/firmware.bin out/link-fluidnc-firmware.bin
+          cp .pio/build/wifi_s3_link/firmware.elf debug/link-fluidnc-firmware.elf
+          ls -l out/link-fluidnc-*
+
       # ESP32 (WROOM-32) install option: same dpCREATOR firmware for the many
       # FluidNC boards on the original ESP32 (4 MB flash, no PSRAM, no W5500,
       # Wi-Fi only). It never blocks the R3 (S3) release: if it fails, the

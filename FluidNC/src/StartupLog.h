@@ -6,6 +6,7 @@
 #include "Config.h"
 
 #include "Channel.h"
+#include <string>
 
 class StartupLog : public Channel {
 public:
@@ -14,7 +15,8 @@ public:
 
     size_t write(uint8_t data) override;
 
-    static void dump(Channel& channel);
+    static void        dump(Channel& channel);
+    static std::string text();  // the messages as they are now (DpcUp/DpcCommission.cpp)
 };
 
 extern StartupLog startupLog;

@@ -1,0 +1,17 @@
+# Copied from val218/link firmware/partitions.csv: the dpcreator-fluidnc build for the Link's
+# parallel-port mode (env wifi_s3_link) must use the Link's own table. Keep it identical.
+# dpCREATOR Link, 16 MB flash. Two apps, each with two slots, so either can be updated over the network
+# while the other stays intact:
+#   link_a / link_b        the Link app (USB-GRBL mode), dpCREATOR closed code
+#   fluidnc_a / fluidnc_b  dpcreator-fluidnc (parallel-port mode), GPL
+# The same table must be used by the dpcreator-fluidnc build that goes into a fluidnc slot, because the
+# bootloader reads one table for both apps. A field update can't change this table: it has to be right in
+# every unit that ships (docs/HANDOVER-06-link-updates.md).
+# Name,    Type, SubType, Offset,   Size
+nvs,       data, nvs,     0x9000,   0x5000
+otadata,   data, ota,     0xe000,   0x2000
+link_a,    app,  ota_0,   0x10000,  0x300000
+link_b,    app,  ota_1,   0x310000, 0x300000
+fluidnc_a, app,  ota_2,   0x610000, 0x300000
+fluidnc_b, app,  ota_3,   0x910000, 0x300000
+spiffs,    data, spiffs,  0xC10000, 0x3F0000

@@ -74,7 +74,7 @@ void UartChannel::release() {
 }
 
 void UartChannel::handle() {
-    if (_released) {
+    if (off()) {
         return;
     }
     if (_peer_spoke || !_report_interval_ms || _uart->_rxd_pin.undefined()) {
@@ -188,7 +188,7 @@ void UartChannel::queueInput(const char* buf, size_t len) {
 }
 
 size_t UartChannel::write(uint8_t c) {
-    if (_released) {
+    if (off()) {
         return 1;
     }
     _last_tx_ms = millis();
@@ -196,7 +196,7 @@ size_t UartChannel::write(uint8_t c) {
 }
 
 size_t UartChannel::write(const uint8_t* buffer, size_t length) {
-    if (_released) {
+    if (off()) {
         return length;
     }
     _last_tx_ms = millis();
@@ -228,21 +228,21 @@ size_t UartChannel::write(const uint8_t* buffer, size_t length) {
 }
 
 int UartChannel::available() {
-    if (_released) {
+    if (off()) {
         return 0;
     }
     return _uart->available();
 }
 
 int UartChannel::peek() {
-    if (_released) {
+    if (off()) {
         return -1;
     }
     return _uart->peek();
 }
 
 int UartChannel::rx_buffer_available() {
-    if (_released) {
+    if (off()) {
         return 0;
     }
     return _uart->rx_buffer_available();
@@ -295,7 +295,7 @@ bool UartChannel::lineComplete(char* line, char c) {
 }
 
 int UartChannel::read() {
-    if (_released) {
+    if (off()) {
         return -1;
     }
     int c;
@@ -348,7 +348,7 @@ void UartChannel::set_rt_guard(bool on) {
 }
 
 void UartChannel::flushRx() {
-    if (_released) {
+    if (off()) {
         return;
     }
     _uart->flushRx();
@@ -367,7 +367,7 @@ size_t UartChannel::timedReadBytes(char* buffer, size_t length, TickType_t timeo
         --remlen;
     }
 
-    auto thislen = _released ? 0 : _uart->timedReadBytes(buffer, remlen, timeout);
+    auto thislen = off() ? 0 : _uart->timedReadBytes(buffer, remlen, timeout);
     remlen -= thislen;
 
     return length - remlen;

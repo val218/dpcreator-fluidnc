@@ -11,6 +11,7 @@
 #include "WebUIServer.h"
 #include "DpcAuth.h"
 #include "FwUpdate.h"  // System update: /dpc/update
+#include "DpcUpdateHttp.h"
 #include "System.h"    // state_is
 #ifdef ARDUINO_ARCH_ESP32
 #    include <esp_timer.h>
@@ -436,6 +437,8 @@ namespace WebUI {
         // System update (FwUpdate.h)
         _webserver->on("/dpc/update", HTTP_GET, upd_info);
         _webserver->on("/dpc/update", HTTP_POST, upd_answer, upd_upload);
+        // Device updates and WebUI files (DPC-UP/1, DpcUp/DpcUpdate.h)
+        dpc_update_routes(_webserver);
 
         //web commands
         _webserver->on("/command", HTTP_ANY, handle_web_command);

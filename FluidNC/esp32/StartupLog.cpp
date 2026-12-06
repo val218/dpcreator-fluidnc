@@ -54,6 +54,11 @@ void StartupLog::dump(Channel& out) {
     }
 }
 
+// The text itself, at once (dump() goes through the log queue, later)
+std::string StartupLog::text() {
+    return std::string(_messages, _len);
+}
+
 StartupLog::~StartupLog() {}
 
 StartupLog startupLog;
