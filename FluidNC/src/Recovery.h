@@ -42,3 +42,4 @@ bool recov_command(const char* line);                           // $Job/... (pro
 // spot ($Job/Zeroed). Until then RecoveryReady is "unhomed" (or "rezero").
 void recov_position_lost();                                     // any task (alarm handling)
 void recov_axes_homed(uint32_t axes);                           // a homing cycle set these axes
+bool recov_pending();  // an interrupted job is kept (or a job runs): DPC-UP updates wait (DpcUp/DpcUpdate.cpp)

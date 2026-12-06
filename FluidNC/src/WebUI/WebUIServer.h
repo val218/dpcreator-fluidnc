@@ -65,6 +65,11 @@ namespace WebUI {
 
     private:
         static bool                       _setupdone;
+
+    public:
+        static bool started() { return _setupdone; }  // listening (FwUpdate's self-test)
+
+    private:
         static AsyncWebServer*            _webserver;
         static AsyncHeaderFreeMiddleware* _headerFilter;
         static AsyncWebServer*            _websocketserver;

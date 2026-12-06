@@ -1,6 +1,7 @@
 // Copyright (c) 2020 Mitch Bradley
 // Use of this source code is governed by a GPLv3 license that can be found in the LICENSE file.
 
+#include "DpcUp/DpcUpdate.h"
 #include "FwUpdate.h"
 #include "Settings.h"
 #include "Modbus/ModbusBus.h"  // $Modbus/Values
@@ -1501,6 +1502,17 @@ Error execute_line(const char* line, Channel& channel, AuthenticationLevel auth_
     // $Auth/... - the network login (WebUI/DpcAuth.cpp; builds without the WebUI have none)
     if (dpc_auth_command(line, channel)) {
         return Error::Ok;
+    }
+
+    // DPC-UP/1 (DpcUp/DpcUpdate.h): a device's answer ([DPC:HELLO ...] from the
+    // pendant or an IO16) is not a command; and while a device is being
+    // updated nothing may move.
+    if (!strncmp(line, "[DPC:", 5) && DpcUpdate::deviceLine(line, channel)) {
+        return Error::Ok;
+    }
+    if (DpcUpdate::motionLocked(line)) {
+        log_error_to(channel, "A device is being updated: no motion until it is done ($DPC/Update/Status)");
+        return Error::AnotherInterfaceBusy;
     }
 
     // PathRetrace / VizGenerator plugin commands (TabUI pendant).

@@ -11,6 +11,7 @@
 #include "WebUIServer.h"
 #include "DpcAuth.h"
 #include "FwUpdate.h"  // System update: /dpc/update
+#include "DpcUpdateHttp.h"
 #include "System.h"    // state_is
 #ifdef ARDUINO_ARCH_ESP32
 #    include <esp_timer.h>
@@ -436,6 +437,8 @@ namespace WebUI {
         // System update (FwUpdate.h)
         _webserver->on("/dpc/update", HTTP_GET, upd_info);
         _webserver->on("/dpc/update", HTTP_POST, upd_answer, upd_upload);
+        // Device updates and WebUI files (DPC-UP/1, DpcUp/DpcUpdate.h)
+        dpc_update_routes(_webserver);
 
         //web commands
         _webserver->on("/command", HTTP_ANY, handle_web_command);
@@ -795,7 +798,9 @@ namespace WebUI {
     static void upd_info(AsyncWebServerRequest* request) {
         std::string j = std::string("{\"how\":\"") + FwUpdate::how() + "\",\"key\":" + (FwUpdate::have_key() ? "true" : "false") +
                         ",\"slot\":" + std::to_string(FwUpdate::slot_size()) + ",\"running\":" + json_str(FwUpdate::running()) +
-                        ",\"rolled\":" + json_str(FwUpdate::rolled()) + ",\"busy\":" + (FwUpdate::busy() ? "true" : "false") + "}";
+                        ",\"rolled\":" + json_str(FwUpdate::rolled()) + ",\"busy\":" + (FwUpdate::busy() ? "true" : "false") +
+                        // DPC-UP/1: send the manifest's "sig" (and "ver" exactly as in the manifest)
+                        ",\"proto\":1,\"type\":" + std::to_string(DPC_DEV_TYPE) + ",\"hw\":\"" DPC_R3_HW "\"}";
         request->send(200, "application/json", j.c_str());
     }
 #ifdef ARDUINO_ARCH_ESP32
@@ -2086,4 +2091,10 @@ namespace WebUI {
 #endif
 
     ModuleFactory::InstanceBuilder<WebUI_Server> __attribute__((init_priority(108))) webui_server_module("webuiserver", true);
+}
+
+// FwUpdate's self-test (FwUpdate.cpp): a new firmware is kept only when the web
+// server listens. Weak there: builds without the WebUI skip that check.
+namespace FwUpdate {
+    bool dpc_webui_started() { return WebUI::WebUI_Server::started(); }
 }

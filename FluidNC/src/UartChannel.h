@@ -49,6 +49,12 @@ private:
     // expander): it neither reads nor writes any more.
     bool _released = false;
 
+    // DPC-UP/1 update of the device on this UART (DpcUp/DpcUpdate.cpp): the
+    // update task reads and writes the UART itself, FluidNC neither reads nor
+    // writes it meanwhile.
+    volatile bool _detached = false;
+    bool          off() const { return _released || _detached; }
+
     static constexpr int _ack_timeout = 2000;
 
     objnum_t         _num = 0;
@@ -67,6 +73,8 @@ public:
     void     set_rt_guard(bool on);
     void     set_trace(bool on) { _trace = on; }
     void     release();  // stop using the UART for good (the console handing UART0 to config.yaml)
+    void     detach(bool on) { _detached = on; }  // DPC-UP/1 update: the UART belongs to the update task
+    bool     detached() const { return _detached; }
     bool     trace() const { return _trace; }
 
     UartChannel(objnum_t num, bool addCR = false);
