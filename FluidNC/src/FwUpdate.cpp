@@ -21,6 +21,9 @@
 #    include "FwUpdateKey.h"
 #    include <Arduino.h>  // millis
 #    include <esp_ota_ops.h>
+#    include <esp_flash_partitions.h>
+#    include <esp_partition.h>
+#    include <esp_rom_crc.h>
 #    include <esp_image_format.h>
 #    include <esp_system.h>
 #    include <esp_timer.h>
@@ -99,9 +102,50 @@ namespace FwUpdate {
         return Error::Ok;
     }
 
+#if defined(DPC_LINK_BUILD) && defined(ARDUINO_ARCH_ESP32)
+    static esp_err_t boot_trusted(const esp_partition_t* p);
+    static void      restart_cb(void*) { esp_restart(); }
+    // $DPC/Link/USBMode: back to the Link app (USB-GRBL mode) at once
+    static Error cmd_usb_mode(const char* value, AuthenticationLevel, Channel& out) {
+        if (Job::active() || !(state_is(State::Idle) || state_is(State::Alarm))) {
+            log_error_to(out, "USB mode: only when Idle (no job)");
+            return Error::IdleError;
+        }
+        char         label[17] = "link_a";
+        size_t       n         = sizeof(label);
+        nvs_handle_t h;
+        if (nvs_open("link_upd", NVS_READONLY, &h) == ESP_OK) {
+            if (nvs_get_str(h, "cur_link", label, &n) != ESP_OK) {
+                strcpy(label, "link_a");
+            }
+            nvs_close(h);
+        }
+        const esp_partition_t* p = esp_partition_find_first(ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_ANY, label);
+        if (boot_trusted(p) != ESP_OK) {
+            log_error_to(out, "USB mode: no Link app in " << label);
+            return Error::InvalidStatement;
+        }
+        log_info_to(out, "Starting the Link app (" << label << ", USB mode)");
+        static esp_timer_handle_t t = nullptr;
+        if (!t) {
+            esp_timer_create_args_t a = {};
+            a.callback                = restart_cb;
+            a.name                    = "usb_mode";
+            esp_timer_create(&a, &t);
+        }
+        if (t) {
+            esp_timer_start_once(t, 500 * 1000);  // the answer goes out first
+        }
+        return Error::Ok;
+    }
+#endif
+
     void make_commands() {
         new UserCommand("UPL", "Update/List", cmd_list, anyState);
         new UserCommand("DFI", "DPC/Firmware/Info", cmd_info, anyState);
+#if defined(DPC_LINK_BUILD) && defined(ARDUINO_ARCH_ESP32)
+        new UserCommand("DLU", "DPC/Link/USBMode", cmd_usb_mode, anyState);
+#endif
     }
 
 #ifdef ARDUINO_ARCH_ESP32
@@ -120,6 +164,78 @@ namespace FwUpdate {
         }
         return buf;
     }
+
+    // The slot a network update goes into. On a Link (16 MB: the Link app in
+    // link_a / link_b, this firmware in fluidnc_a / fluidnc_b, one otadata)
+    // the next OTA slot after fluidnc_b is link_a: a Link build stays in its
+    // own pair. The Link app's bookkeeping (NVS "link_upd": cur_fluidnc, the
+    // signed version per slot) is kept up to date, so its mode switch starts
+    // the right slot.
+    static const esp_partition_t* update_partition() {
+#ifdef DPC_LINK_BUILD
+        const esp_partition_t* run   = esp_ota_get_running_partition();
+        const char*            other = run && !strcmp(run->label, "fluidnc_a") ? "fluidnc_b" : "fluidnc_a";
+        const esp_partition_t* p     = esp_partition_find_first(ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_ANY, other);
+        return p == run ? nullptr : p;
+#else
+        return esp_ota_get_next_update_partition(NULL);
+#endif
+    }
+
+#ifdef DPC_LINK_BUILD
+    static void link_note(const char* key, const char* value) {
+        nvs_handle_t h;
+        if (nvs_open("link_upd", NVS_READWRITE, &h) == ESP_OK) {
+            nvs_set_str(h, key, value);  // written only when it changes
+            nvs_commit(h);
+            nvs_close(h);
+        }
+    }
+
+    // Back to the Link app (USB mode): its current slot, started as a trusted
+    // app (state VALID, no trial) - the same otadata write as the Link's
+    // fwu_boot_trusted().
+    static esp_err_t boot_trusted(const esp_partition_t* p) {
+        esp_app_desc_t d;
+        if (!p || p->subtype < ESP_PARTITION_SUBTYPE_APP_OTA_MIN || p->subtype >= ESP_PARTITION_SUBTYPE_APP_OTA_MAX ||
+            esp_ota_get_partition_description(p, &d) != ESP_OK) {
+            return ESP_ERR_INVALID_ARG;
+        }
+        const esp_partition_t* od = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_OTA, NULL);
+        if (!od) {
+            return ESP_ERR_NOT_FOUND;
+        }
+        esp_ota_select_entry_t e[2];
+        if (esp_partition_read(od, 0, &e[0], sizeof(e[0])) != ESP_OK || esp_partition_read(od, od->erase_size, &e[1], sizeof(e[1])) != ESP_OK) {
+            return ESP_FAIL;
+        }
+        auto ok = [](const esp_ota_select_entry_t& x) {
+            return x.ota_seq != UINT32_MAX && x.crc == esp_rom_crc32_le(UINT32_MAX, (const uint8_t*)&x.ota_seq, sizeof(x.ota_seq));
+        };
+        int active = ok(e[0]) && ok(e[1]) ? (e[0].ota_seq >= e[1].ota_seq ? 0 : 1) : ok(e[0]) ? 0 : ok(e[1]) ? 1 : -1;
+        uint32_t n = esp_ota_get_app_partition_count(), id = p->subtype - ESP_PARTITION_SUBTYPE_APP_OTA_MIN;
+        uint32_t seq = id + 1;
+        int      next = 0;
+        if (active != -1) {
+            uint32_t cur = e[active].ota_seq, i = 0;
+            while (cur > (id + 1) % n + i * n) {
+                i++;
+            }
+            seq  = (id + 1) % n + i * n;
+            next = (~active) & 1;
+        }
+        esp_ota_select_entry_t w;
+        memset(&w, 0xFF, sizeof(w));
+        w.ota_seq   = seq;
+        w.ota_state = ESP_OTA_IMG_VALID;
+        w.crc       = esp_rom_crc32_le(UINT32_MAX, (const uint8_t*)&w.ota_seq, sizeof(w.ota_seq));
+        esp_err_t err = esp_partition_erase_range(od, next * od->erase_size, od->erase_size);
+        if (err == ESP_OK) {
+            err = esp_partition_write(od, next * od->erase_size, &w, sizeof(w));
+        }
+        return err;
+    }
+#endif
 
     static bool     _pending  = false;  // this start is on trial (bootloader)
     static bool     _setupOk  = false;  // setup() ran to the end
@@ -162,6 +278,11 @@ namespace FwUpdate {
         const esp_partition_t* run = esp_ota_get_running_partition();
         esp_ota_img_states_t   st;
         _pending = run && esp_ota_get_state_partition(run, &st) == ESP_OK && st == ESP_OTA_IMG_PENDING_VERIFY;
+#ifdef DPC_LINK_BUILD
+        if (run && !strncmp(run->label, "fluidnc_", 8)) {
+            link_note("cur_fluidnc", run->label);  // the slot that runs (also after a rollback)
+        }
+#endif
 
         nvs_handle_t h;
         if (nvs_open(NS, NVS_READWRITE, &h) != ESP_OK) {
@@ -302,7 +423,7 @@ namespace FwUpdate {
 
     void info(Channel& out) {
         const esp_partition_t* run   = esp_ota_get_running_partition();
-        const esp_partition_t* other = esp_ota_get_next_update_partition(NULL);
+        const esp_partition_t* other = update_partition();
         const esp_partition_t* bad   = esp_ota_get_last_invalid_partition();
         esp_ota_img_states_t   st    = ESP_OTA_IMG_UNDEFINED;
         if (run) {
@@ -330,12 +451,12 @@ namespace FwUpdate {
         if (run) {
             esp_ota_get_state_partition(run, &st);
         }
-        other = slot_version(esp_ota_get_next_update_partition(NULL));
+        other = slot_version(update_partition());
         last  = !rolled().empty() || bad ? "rolled_back" : st == ESP_OTA_IMG_VALID ? "ok" : st == ESP_OTA_IMG_PENDING_VERIFY ? "pending" : "none";
     }
 
     size_t slot_size() {
-        const esp_partition_t* p = esp_ota_get_next_update_partition(NULL);
+        const esp_partition_t* p = update_partition();
         return p ? p->size : 0;
     }
     bool        have_key() { return DPC_FW_PUBKEY[0] != 0; }
@@ -391,7 +512,7 @@ namespace FwUpdate {
         if (active) {
             return err = "already updating", false;
         }
-        part = esp_ota_get_next_update_partition(NULL);
+        part = update_partition();
         if (!part) {
             return err = "USB only on this board", false;
         }
@@ -534,6 +655,9 @@ namespace FwUpdate {
         if (esp_ota_set_boot_partition(part) != ESP_OK) {
             return err = "can't switch to the new firmware", false;
         }
+#ifdef DPC_LINK_BUILD
+        link_note((std::string("v_") + part->label).substr(0, 15).c_str(), newver.c_str());  // the Link's record of each slot
+#endif
         log_info("Firmware update checked and written: restarting into " << newver);
         return true;
     }

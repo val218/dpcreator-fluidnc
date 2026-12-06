@@ -268,11 +268,13 @@ jobs:
       - name: Rewind check (handwheel rewind moves smoothly, Continue, reset while rewinding)
         run: python3 tools/rewind_test.py .pio/build/linux_x86_64/program rewind
 
-      - name: Update engine check (staging, inventory, WebUI files, DPC-UP/1 sender)
+      - name: Update engine and commissioning checks (staging, inventory, WebUI files, DPC-UP/1 sender, config validation)
         run: |
           mkdir -p /tmp/dpcupd
           python3 tools/dpc_update_test.py .pio/build/linux_x86_64/program /tmp/dpcupd
           python3 tools/dpcup_sender_test/test_sender.py
+          mkdir -p /tmp/dpccomm
+          python3 tools/dpc_commission_test.py .pio/build/linux_x86_64/program /tmp/dpccomm
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
