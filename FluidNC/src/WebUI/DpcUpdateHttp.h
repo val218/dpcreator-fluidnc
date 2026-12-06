@@ -3,5 +3,6 @@
 #pragma once
 class AsyncWebServer;
 namespace WebUI {
-    void dpc_update_routes(AsyncWebServer* s);  // /dpc/inventory, /dpc/stage, /dpc/webui (DpcUpdateHttp.cpp)
+    void dpc_update_routes(AsyncWebServer* s);
+    void dpc_update_prefs_routes(AsyncWebServer* s);  // register before /dpc/update  // /dpc/inventory, /dpc/stage, /dpc/webui (DpcUpdateHttp.cpp)
 }
