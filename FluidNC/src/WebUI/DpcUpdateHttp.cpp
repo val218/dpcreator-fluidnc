@@ -6,6 +6,8 @@
 //   GET  /dpc/inventory[?refresh=1]
 //   POST /dpc/stage   multipart: file + sha256, sig (hex or base64), dev_type, hw, version
 //                     -> {"ok":true,"file":"<path for $DPC/Update/Start>"} or 400 {"error":..}
+//   GET  /dpc/update/prefs   the customer's update choices (DpcPrefs.cpp), "{}" when none
+//   POST /dpc/update/prefs   a JSON object as the request body -> {"ok":true} or 400
 //   POST /dpc/webui   multipart: file (.tar) + sha256, sig, version, hw (webui-full / webui-lite, optional) -> {"ok":true} or 400
 // The fields may also come as query parameters.
 #include "DpcUpdateHttp.h"
@@ -128,6 +130,37 @@ namespace WebUI {
             r->send(200, "application/json", ("{\"ok\":true,\"version\":" + js(param(r, "version")) + "}").c_str());
         }
     }  // namespace
+
+    namespace {
+        std::string _prefsBody;
+        void        prefsGet(AsyncWebServerRequest* r) { r->send(200, "application/json", DpcUpdate::prefsGet().c_str()); }
+        void        prefsBody(AsyncWebServerRequest* r, uint8_t* data, size_t len, size_t index, size_t total) {
+            if (!index) {
+                _prefsBody.clear();
+            }
+            if (_prefsBody.size() + len <= 4096 + 1) {
+                _prefsBody.append((const char*)data, len);
+            }
+        }
+        void prefsPost(AsyncWebServerRequest* r) {
+            std::string body = _prefsBody;
+            _prefsBody.clear();
+            if (body.empty() && r->hasParam("prefs", true)) {  // also as a form field
+                body = r->getParam("prefs", true)->value().c_str();
+            }
+            std::string err;
+            if (!DpcUpdate::prefsSet(body, err)) {
+                return fail(r, err);
+            }
+            r->send(200, "application/json", "{\"ok\":true}");
+        }
+    }
+
+    // Before /dpc/update: that route also takes /dpc/update/... paths
+    void dpc_update_prefs_routes(AsyncWebServer* s) {
+        s->on("/dpc/update/prefs", HTTP_GET, prefsGet);
+        s->on("/dpc/update/prefs", HTTP_POST, prefsPost, nullptr, prefsBody);
+    }
 
     void dpc_update_routes(AsyncWebServer* s) {
         s->on("/dpc/inventory", HTTP_GET, inventory);

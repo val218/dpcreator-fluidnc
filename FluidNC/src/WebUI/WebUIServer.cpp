@@ -434,7 +434,8 @@ namespace WebUI {
         _webserver->on("/dpc/auth/change", HTTP_POST, handle_dpc_auth_change);
         _webserver->on("/dpc/auth/logout", HTTP_ANY, handle_dpc_auth_logout);
         _webserver->on("/dpc/auth/key", HTTP_GET, handle_dpc_auth_key);
-        // System update (FwUpdate.h)
+        // System update (FwUpdate.h); its update choices first (/dpc/update would take /dpc/update/prefs)
+        dpc_update_prefs_routes(_webserver);
         _webserver->on("/dpc/update", HTTP_GET, upd_info);
         _webserver->on("/dpc/update", HTTP_POST, upd_answer, upd_upload);
         // Device updates and WebUI files (DPC-UP/1, DpcUp/DpcUpdate.h)

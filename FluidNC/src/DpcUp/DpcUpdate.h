@@ -64,6 +64,10 @@ namespace DpcUpdate {
     bool          webuiEnd(WebuiInstall* w, const std::string& sha256hex, const std::string& sig, const std::string& version, const std::string& hw,
                            std::string& err);
     void          webuiAbort(WebuiInstall* w);
-    std::string   webuiVersion();  // "-" when not installed this way
+    std::string   webuiVersion();
+
+    // ---- update choices (DpcPrefs.cpp): GET / POST /dpc/update/prefs
+    std::string prefsGet();                                      // the stored JSON object, "{}" when none
+    bool        prefsSet(const std::string& json, std::string& err);  // one JSON object, <= 4 KB  // "-" when not installed this way
     bool          webuiRollback(std::string& err);  // the files in /webui.old/ back in place
 }

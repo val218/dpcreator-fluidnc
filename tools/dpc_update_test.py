@@ -84,6 +84,26 @@ try:
     st, out = cmd(ck, "$DPC/Inventory")
     check('"r3":{' in out, "$DPC/Inventory", out)
 
+    # ---- update choices (shared by every browser and the station)
+    st, data, _ = http("GET", "/dpc/update/prefs", None, ck)
+    check(st == 200 and json.loads(data) == {}, "prefs: {} before any choice", data)
+    prefs = {"snooze_until": "2026-12-13T10:00:00Z", "skipped": ["4.1.1-dpc.15"], "seen": "4.1.1-dpc.15", "email_hint_shown": True}
+    st, data, _ = http("POST", "/dpc/update/prefs", json.dumps(prefs), ck, "application/json")
+    check(st == 200 and json.loads(data).get("ok"), "prefs: stored", data)
+    st, data, _ = http("GET", "/dpc/update/prefs", None, ck)
+    check(st == 200 and json.loads(data) == prefs, "prefs: read back", data)
+    f = d + "/native_sd/.dpc/update-prefs.json"
+    check(os.path.exists(f) and json.loads(open(f).read()) == prefs, "prefs: in /sd/.dpc/update-prefs.json")
+    for name, body in [("not JSON", "snooze=1"), ("an array", "[1,2]"), ("cut off", '{"a":'), ("two objects", "{}{}"), ("too long", json.dumps({"x": "y" * 5000}))]:
+        st, data, _ = http("POST", "/dpc/update/prefs", body, ck, "application/json")
+        check(st == 400, "prefs refused: " + name, data)
+    st, data, _ = http("GET", "/dpc/update/prefs", None, ck)
+    check(json.loads(data) == prefs, "prefs unchanged after the refusals", data)
+    st, _, _ = http("GET", "/dpc/update/prefs", None, None)
+    check(st == 401, "prefs need the login", st)
+    st, data, _ = http("GET", "/dpc/update", None, ck)
+    check(st == 200 and b'"proto":1' in data, "GET /dpc/update still answers (the prefs route is apart)", data)
+
     # ---- staging
     img = os.urandom(70000)
     sha = hashlib.sha256(img).hexdigest()
