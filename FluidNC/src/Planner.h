@@ -101,6 +101,7 @@ plan_block_t* plan_get_system_motion_block();
 
 // Gets the current block. Returns NULL if buffer empty
 plan_block_t* plan_get_current_block();
+bool          plan_has_blocks();  // IRAM: callable from the stepper ISR
 int           plan_blocks_queued();  // blocks queued incl. the executing one
 
 // Handwheel rewind in Hold: a second block buffer, so the rewind's moves are

@@ -11,7 +11,8 @@
 #include "MacroLib.h"      // macros: no preview / recovery
 #include "Job.h"          // Job::
 #include "xmodem.h"       // xmodemReceive(), xmodemTransmit()
-#include "Protocol.h"     // pollingPaused
+#include "Serial.h"       // allChannels.hold()
+#include "Protocol.h"     // drain_messages()
 #include "string_util.h"  // split_prefix()
 
 #include "HashFS.h"
@@ -735,9 +736,18 @@ static Error showSDStatus(const char* parameter, AuthenticationLevel auth_level,
     return Error::Ok;
 }
 
+extern TaskHandle_t pollingTask;
+
 static Error xmodem_receive(const char* value, AuthenticationLevel auth_level, Channel& out) {
     if (!value || !*value) {
         value = "uploaded";
+    }
+    if (xTaskGetCurrentTaskHandle() == pollingTask) {
+        // run inline by the polling task (a job is active): it would stop
+        // servicing every other channel for the whole transfer
+        out.write(0x18);  // CAN
+        log_info_to(out, "Xmodem/Receive: not while a job runs");
+        return Error::AnotherInterfaceBusy;
     }
     FileStream* outfile;
     try {
@@ -747,12 +757,18 @@ static Error xmodem_receive(const char* value, AuthenticationLevel auth_level, C
         log_info("Cannot open " << value);
         return Error::UploadFailed;
     }
-    pollingPaused = true;
-    bool oldCr    = out.setCr(false);
-    delay_ms(1000);
+    // Only this channel is taken over: it is not polled for input and gets no
+    // broadcasts or log text until the transfer ends. The other channels (the
+    // pendant, the WebUI, telnet) keep being serviced by the polling task -
+    // realtime characters and status reports at once, command lines when this
+    // command has finished. (This runs on the protocol task, not the polling
+    // task, so the polling loop keeps going.)
+    allChannels.hold(&out);
+    bool oldCr = out.setCr(false);
+    delay_ms(1000);  // also lets a write to this channel already under way finish
     int len = xmodemReceive(&out, outfile);
     out.setCr(oldCr);
-    pollingPaused = false;
+    allChannels.hold(nullptr);
     if (len >= 0) {
         log_info("Received " << len << " bytes to file " << outfile->path());
     } else if (len == -6) {
@@ -790,7 +806,10 @@ static Error xmodem_send(const char* value, AuthenticationLevel auth_level, Chan
     }
     bool oldCr = out.setCr(false);
     log_info("Sending " << value << " via XModem");
+    drain_messages();       // that line goes out before the transfer starts
+    allChannels.hold(&out);  // as for Receive: the ACKs are not read as input, no text into the transfer
     int len = xmodemTransmit(&out, infile);
+    allChannels.hold(nullptr);
     out.setCr(oldCr);
     delete infile;
     if (len >= 0) {

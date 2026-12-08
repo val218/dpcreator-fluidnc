@@ -53,7 +53,16 @@ struct segment_t {
 };
 static segment_t* segment_buffer = nullptr;
 
+// $Stepping/Stats: pauses in the step stream. The ISR notes when it was
+// entered and the timer period that should separate it from the next entry.
+static uint32_t isr_cpu_per_timer = 0;      // CPU ticks per step timer tick
+static int32_t  isr_last_entry    = 0;
+static uint32_t isr_period_now    = 0;      // CPU ticks, the period last set
+static uint32_t isr_period_before = 0;      // the one before (a new period may apply one entry late)
+static bool     isr_gap_valid     = false;  // false after a stop: the next gap is not a pause
+
 void Stepper::init() {
+    isr_cpu_per_timer = Stepping::fStepperTimer ? uint32_t(uint64_t(ticks_per_us) * 1000000u / Stepping::fStepperTimer) : 0;
     if (st_block_buffer) {
         delete[] st_block_buffer;
     }
@@ -221,6 +230,12 @@ bool IRAM_ATTR Stepper::pulse_func() {
         return false;
     }
     int32_t isr_t0 = getCpuTicks();  // $Stepping/Stats: how long a pass takes
+    if (isr_gap_valid) {
+        MotionStats::isrGap(uint32_t(isr_t0 - isr_last_entry), isr_period_now > isr_period_before ? isr_period_now : isr_period_before);
+        isr_period_before = isr_period_now;
+    }
+    isr_last_entry = isr_t0;
+    isr_gap_valid  = isr_cpu_per_timer != 0;
     auto    n_axis = Axes::_numberAxis;
 
     AxisMask dirs = st.dir_outbits;
@@ -243,6 +258,7 @@ bool IRAM_ATTR Stepper::pulse_func() {
             st.exec_segment = &segment_buffer[segment_buffer_tail];
             // Initialize step segment timing per step and load number of steps to execute.
             Stepping::setTimerPeriod(st.exec_segment->isrPeriod);
+            isr_period_now = st.exec_segment->isrPeriod * isr_cpu_per_timer;
             st.step_count = st.exec_segment->n_step;  // NOTE: Can sometimes be zero when moving slow.
             // If the new segment starts a new planner block, initialize stepper variables and counters.
             // NOTE: When the segment data index changes, this indicates a new planner block.
@@ -266,6 +282,12 @@ bool IRAM_ATTR Stepper::pulse_func() {
             }
         } else {
             // Segment buffer empty. Shutdown.
+            // An underrun when the cycle still has motion that is not in the
+            // segment buffer yet: the steps stop until it is refilled.
+            if (state_is(State::Cycle) && (pl_block != NULL || plan_has_blocks())) {
+                MotionStats::underrun();
+            }
+            isr_gap_valid = false;
             stop_stepping();
             if (!state_is(State::Jog)) {  // added to prevent ... jog after probing crash
                 // Ensure pwm is set properly upon completion of rate-controlled motion.
@@ -323,7 +345,8 @@ void Stepper::wake_up() {
     if (awake) {
         return;
     }
-    awake = true;
+    awake         = true;
+    isr_gap_valid = false;  // the first entry after a start is not a pause
     // Cancel any pending stepper disable
     protocol_cancel_disable_steppers();
     // Enable stepper drivers.

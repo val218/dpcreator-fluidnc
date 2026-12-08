@@ -9,6 +9,7 @@
 
 #include "FwUpdate.h"
 #include "Protocol.h"
+#include "MotionStats.h"
 #include "Automation.h"
 #include "Event.h"
 
@@ -128,7 +129,8 @@ static void process_one_message(LogMessage& message) {
     // ref so a closing channel can be reaped.
     std::unique_ptr<std::string> owned(message.isString ? static_cast<std::string*>(message.line) : nullptr);
     try {
-        if (!message.channel->is_closing()) {
+        // a channel held by a binary transfer ($Xmodem/Receive): text would corrupt it
+        if (!message.channel->is_closing() && message.channel != allChannels.held()) {
             const char* text = message.isString ? owned->c_str() : static_cast<const char*>(message.line);
             message.channel->print_msg(message.level, text);
         }
@@ -292,8 +294,6 @@ static void heap_monitor_poll() {
     }
 }
 
-bool pollingPaused = false;
-
 // One pass of the polling loop.  Factored out of polling_loop() so that the
 // whole pass can be wrapped in a try block; "continue" becomes "return".
 static void poll_once() {
@@ -301,17 +301,6 @@ static void poll_once() {
         // Poll the input sources waiting for a complete line to arrive
         wd_mark(WD_POLL, "sleep");
         /*feedLoopWDT(), */ vTaskDelay(1);
-        // Polling is paused when xmodem is using a channel for binary upload
-        if (pollingPaused) {
-            // xmodem only pauses channel *input*; log output must keep moving
-            // or every logging task backs up on a full message_queue for the
-            // duration of the binary transfer.
-            drain_output(MESSAGE_QUEUE_DEPTH);
-            feed_watchdog();
-            vTaskDelay(100);
-            return;
-        }
-
         // Polling without an argument checks for realtime characters
         // Polling with an argument both checks for realtime characters and
         // returns a line-oriented command if one is ready.
@@ -338,6 +327,8 @@ static void poll_once() {
         zadj_poll();  // live Z adjust: job start/end, pending -> active
         wd_mark(WD_POLL, "stats_poll");
         stats_poll();  // run / spindle hour counters
+        wd_mark(WD_POLL, "motion_stats_poll");
+        MotionStats::poll();  // max rate vs the step engine's limit: warn
         wd_mark(WD_POLL, "fw_selftest_poll");
         FwUpdate::selftest_poll();  // new firmware: keep it after the self-test, or go back
         wd_mark(WD_POLL, "automation_poll");

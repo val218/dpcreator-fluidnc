@@ -21,6 +21,7 @@
 #include "Driver/watchdog.h"
 
 #include <Arduino.h>  // millis
+#include "MotionStats.h"  // $Recovery/Save
 #include <atomic>
 #include <cstdio>
 #include <cstdarg>
@@ -350,14 +351,17 @@ void recov_poll() {
                 plan_block_t* b = plan_get_current_block();
                 if (b && b->line_number > 0) _r.line = b->line_number;
             }
-            bool hold = state_is(State::Hold);
+            // $Recovery/Save=OFF: no flash writes while the job runs (A/B test of
+            // step-stream pauses). The start and the end are still recorded.
+            const bool saves = MotionStats::recoverySaves();
+            bool       hold  = state_is(State::Hold);
             if (hold && !_holdSaved) {
                 _holdSaved = true;
-                save();
+                if (saves) save();
             } else if (!hold) {
                 _holdSaved = false;
             }
-            if (_r.line != _savedLine && millis() - _lastSaveMs > 5000) save();
+            if (saves && _r.line != _savedLine && millis() - _lastSaveMs > 5000) save();
         } else if (_eof == _file) {
             // Reached the end of the file: finished, nothing to recover.
             stats_job_end("done", _r.line);
