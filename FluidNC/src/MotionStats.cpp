@@ -11,6 +11,7 @@
 #include "Machine/MachineConfig.h"
 #include "string_util.h"
 
+#include <Arduino.h>  // millis
 #include <cstdio>
 #include <cstring>
 
@@ -18,9 +19,16 @@ namespace MotionStats {
     volatile uint32_t isr_max_ticks = 0;
     volatile uint32_t isr_sum_ticks = 0;
     volatile uint32_t isr_passes    = 0;
+    volatile uint32_t underruns      = 0;
+    volatile uint32_t late_max_ticks = 0;
+    volatile uint32_t late_count     = 0;
+    uint32_t          late_threshold = 24000;  // 100 us at 240 MHz; set from ticks_per_us in make_commands()
 
     namespace {
         EnumSetting*       scurve = nullptr;
+        EnumSetting*       recSave = nullptr;
+        // at least this many ISR passes before the average counts as measured
+        const uint32_t     MEASURED_PASSES = 20000;
         const enum_opt_t   scurveOptions = { { "Off", 0 }, { "Light", 1 }, { "Full", 2 } };
 
         // Peaks since the last reset (segment generator, one task)
@@ -46,9 +54,12 @@ namespace MotionStats {
             for (auto& p : peak_axis) {
                 p = 0;
             }
-            isr_max_ticks = 0;
-            isr_sum_ticks = 0;
-            isr_passes    = 0;
+            isr_max_ticks  = 0;
+            isr_sum_ticks  = 0;
+            isr_passes     = 0;
+            underruns      = 0;
+            late_max_ticks = 0;
+            late_count     = 0;
         }
 
         Error stats(const char* value, AuthenticationLevel auth_level, Channel& out) {
@@ -60,10 +71,15 @@ namespace MotionStats {
                 }
                 return Error::InvalidValue;
             }
-            char     b[160];
-            uint32_t engine_limit = Machine::Stepping::maxPulsesPerSec();
-            snprintf(b, sizeof(b), "[STEP:ENGINE=%s,PULSE_US=%u,DIR_US=%u,ENGINE_LIMIT=%u,SCURVE=%s]\n", engineName(),
-                     unsigned(Machine::Stepping::_pulseUsecs), unsigned(Machine::Stepping::_directionDelayUsecs), unsigned(engine_limit),
+            char     b[200];
+            bool     measured     = false;
+            uint32_t engine_limit = engineLimit(&measured);
+            // ENGINE_LIMIT: what the engine manages - the theory (pulse and
+            // direction times) until enough ISR passes are measured, then the
+            // lower of the theory and 85 % of 1e6 / ISR_AVG_US. LIMIT_FROM says which.
+            snprintf(b, sizeof(b), "[STEP:ENGINE=%s,PULSE_US=%u,DIR_US=%u,ENGINE_LIMIT=%u,THEORY_LIMIT=%u,LIMIT_FROM=%s,SCURVE=%s]\n",
+                     engineName(), unsigned(Machine::Stepping::_pulseUsecs), unsigned(Machine::Stepping::_directionDelayUsecs),
+                     unsigned(engine_limit), unsigned(Machine::Stepping::maxPulsesPerSec()), measured ? "measured" : "theory",
                      scurveMode() == 2 ? "Full" : scurveMode() == 1 ? "Light" : "Off");
             out.print(b);
 
@@ -79,6 +95,13 @@ namespace MotionStats {
             } else {
                 snprintf(b, sizeof(b), "[STEP:ISR_MAX_US=-,ISR_PASSES=0]\n");
             }
+            out.print(b);
+
+            // Pauses in the step stream: segment buffer underruns (the steps
+            // stop until the segment generator catches up) and late ISR entries
+            // (the step timer interrupt held off). Both should stay 0.
+            snprintf(b, sizeof(b), "[STEP:UNDERRUNS=%u,ISR_LATE_MAX_US=%.1f,ISR_LATE_OVER_100US=%u,RECOVERY_SAVE=%s]\n", unsigned(underruns),
+                     late_max_ticks / tpu, unsigned(late_count), recoverySaves() ? "ON" : "OFF");
             out.print(b);
 
             // Measured peaks, and what each axis needs at its max_rate_mm_per_min
@@ -127,14 +150,78 @@ namespace MotionStats {
         }
     }
 
-    int scurveMode() { return scurve ? scurve->get() : 0; }
+    int  scurveMode() { return scurve ? scurve->get() : 0; }
+    bool recoverySaves() { return !recSave || recSave->get() != 0; }
+
+    uint32_t engineLimit(bool* measured) {
+        uint32_t theory = Machine::Stepping::_engine ? Machine::Stepping::maxPulsesPerSec() : 0;
+        uint32_t passes = isr_passes, sum = isr_sum_ticks;
+        bool     m      = false;
+        uint32_t lim    = theory;
+        if (passes >= MEASURED_PASSES && sum && ticks_per_us) {
+            float    avg_us = (float(sum) / passes) / float(ticks_per_us);
+            uint32_t meas   = avg_us > 0 ? uint32_t(0.85f * 1000000.0f / avg_us) : 0;
+            if (meas && (!lim || meas < lim)) {
+                lim = meas;
+            }
+            m = true;
+        }
+        if (measured) {
+            *measured = m;
+        }
+        return lim;
+    }
+
+    void poll() {
+        static uint32_t lastCheck = 0, lastSig = 0;
+        static bool     wasMeasured = false;
+        uint32_t        now         = millis();
+        if (lastSig && now - lastCheck < 1000) {
+            return;  // once a second
+        }
+        lastCheck = now;
+        if (!config || !config->_axes || !Machine::Stepping::_engine) {
+            return;
+        }
+        // What the check depends on: pulse / direction times and each axis's need
+        auto     n_axis = Axes::_numberAxis;
+        uint32_t need[MAX_N_AXIS] {};
+        uint32_t sig = 2166136261u ^ Machine::Stepping::_pulseUsecs ^ (Machine::Stepping::_directionDelayUsecs << 8);
+        for (axis_t a = X_AXIS; a < n_axis && a < MAX_N_AXIS; ++a) {
+            auto ax = config->_axes->_axis[a];
+            need[a] = ax ? uint32_t(ax->_stepsPerMm * ax->_maxRate / 60.0f) : 0;
+            sig     = (sig ^ need[a]) * 16777619u;
+        }
+        sig |= 1;
+        bool     measured = false;
+        uint32_t limit    = engineLimit(&measured);
+        // checked at boot, after a setting change, and when the limit becomes measured
+        if (sig == lastSig && measured == wasMeasured) {
+            return;
+        }
+        lastSig     = sig;
+        wasMeasured = measured;
+        for (axis_t a = X_AXIS; a < n_axis && a < MAX_N_AXIS; ++a) {
+            if (limit && need[a] > limit) {
+                log_warn("Stepping: " << Axes::axisName(a) << " needs " << need[a] << " steps/s at max_rate_mm_per_min, the "
+                                      << engineName() << " step engine manages about " << limit << " ("
+                                      << (measured ? "measured" : "theory") << ") - lower max_rate_mm_per_min or steps_per_mm");
+            }
+        }
+    }
 
     void make_settings() {
         // S-shaped acceleration ramps: Light = half way (peak acceleration 1.25 x), Full (peak 1.5 x).
         scurve = new EnumSetting("S-curve acceleration", EXTENDED, WG, NULL, "Stepping/SCurve", 0, &scurveOptions);
+        // Job recovery writes the running line to flash every 5 s and at a hold.
+        // OFF stops those writes while a job runs (A/B test for step-stream pauses).
+        recSave = new EnumSetting("Job recovery saves while a job runs", EXTENDED, WG, NULL, "Recovery/Save", 1, &onoffOptions);
     }
 
     void make_commands() {
+        if (ticks_per_us) {
+            late_threshold = 100 * ticks_per_us;
+        }
         new ReportCommand("SST", "Stepping/Stats", stats, anyState);
         new ReportCommand("STR", "Stepping/Trace", traceCmd, anyState);
     }

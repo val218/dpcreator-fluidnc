@@ -277,6 +277,12 @@ plan_block_t* plan_get_system_motion_block() {
     return &block_buffer[block_buffer_head];
 }
 
+// True while the planner holds a block. From the stepper ISR ($Stepping/Stats
+// underrun count): two byte reads, no lock needed for a yes/no answer.
+bool IRAM_ATTR plan_has_blocks() {
+    return block_buffer_head != block_buffer_tail;
+}
+
 // Returns address of first planner block, if available. Called by various main program functions.
 plan_block_t* plan_get_current_block() {
     if (block_buffer_head == block_buffer_tail) {

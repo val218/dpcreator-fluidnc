@@ -1305,12 +1305,21 @@ overlap a VFD command or an I/O module's poll on the wire.
   axis's acceleration about a third. Ramps that run on through several
   short G-code lines (3D carving) stay straight so the acceleration never
   dips at a line boundary; a feed hold always stops along a straight ramp.
-- `$Stepping/Stats` (`$SST`): `[STEP:ENGINE=…,ENGINE_LIMIT=…]` (pulse
-  timing), `[STEP:ISR_MAX_US=…,ISR_LIMIT=…]` (the measured stepper
-  interrupt time and the step rate it allows), `[STEP:PEAK=…,X=…]`
-  (highest step rates since `$SST=Reset`) and `[STEP:NEED,X=…]` (each
-  axis at its max_rate). Benchmark: `$SST=Reset`, a fast move or jog on
-  each axis, then `$SST`.
+- `$Stepping/Stats` (`$SST`): `[STEP:ENGINE=…,ENGINE_LIMIT=…,THEORY_LIMIT=…,LIMIT_FROM=theory|measured]`
+  (ENGINE_LIMIT is the pulse-timing theory until 20 000 stepper interrupts
+  are measured, then the lower of the theory and 0.85 × 1e6 / ISR_AVG_US),
+  `[STEP:ISR_MAX_US=…,ISR_LIMIT=…]` (the measured stepper interrupt time
+  and the step rate it allows), `[STEP:UNDERRUNS=…,ISR_LATE_MAX_US=…,ISR_LATE_OVER_100US=…,RECOVERY_SAVE=…]`
+  (pauses in the step stream: the segment buffer ran empty while the
+  cycle still had motion, and the longest late stepper interrupt; both
+  should stay 0), `[STEP:PEAK=…,X=…]` (highest step rates since
+  `$SST=Reset`) and `[STEP:NEED,X=…]` (each axis at its max_rate).
+  Benchmark: `$SST=Reset`, a fast move or jog on each axis, then `$SST`.
+  At boot, after a setting change and once the limit is measured, an axis
+  whose max_rate needs more than ENGINE_LIMIT gets a `[MSG:WARN: Stepping: …]`.
+- `$Recovery/Save=OFF` (default ON): no job-recovery writes to flash while
+  a job runs (A/B test for step-stream pauses; a power cut then loses the
+  resume point). The start and the end of the job are still recorded.
 - `$Stepping/Trace=On`, move, `$Stepping/Trace`: the speed of each 10 ms
   step segment, `[TRACE:<ms>,<mm/min>,<A|C|D>[S]]` (S = S-shaped).
   `tools/motion_check.py` uses it on the host build.

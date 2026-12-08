@@ -66,8 +66,9 @@ std::vector<Channel*> AllChannels::snapshot_channels() {
 
     xSemaphoreTake(_mutex_general, portMAX_DELAY);
     channels.reserve(_channelq.size());
+    Channel* held = _held.load();
     for (auto channel : _channelq) {
-        if (channel->try_acquire_processing_ref()) {
+        if (channel != held && channel->try_acquire_processing_ref()) {
             channels.push_back(channel);
         }
     }
@@ -249,10 +250,11 @@ Channel* AllChannels::poll(char* line) {
     // one that returned a line.
     xSemaphoreTake(_mutex_pollLine, portMAX_DELAY);
 
+    Channel* held = _held.load();
     for (auto channel : _channelq) {
-        // Skip the last channel in the loop
+        // Skip the last channel in the loop, and one held by a binary transfer
 
-        if (channel == _lastChannel) {
+        if (channel == _lastChannel || channel == held) {
             continue;
         }
 
@@ -269,7 +271,7 @@ Channel* AllChannels::poll(char* line) {
     }
     xSemaphoreGive(_mutex_pollLine);
     // If no other channel returned a line, try the last one
-    if (_lastChannel) {
+    if (_lastChannel && _lastChannel != held) {
         auto status = _lastChannel->pollLine(line);
         if (status == Error::Ok) {
             if (!_lastChannel->try_acquire_processing_ref()) {

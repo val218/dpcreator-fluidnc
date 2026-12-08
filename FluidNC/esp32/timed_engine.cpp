@@ -38,7 +38,30 @@ static void IRAM_ATTR finish_dir() {
     delay_us(_dir_delay_us);
 }
 
-static void IRAM_ATTR start_step() {}
+// Minimum LOW time between two step pulses (R3 Monitor findings, Dec 2026).
+// The step timer reloads at a fixed period, so an ISR that ran late finds the
+// next alarm already due: the pins went low at the end of one pass and high
+// again ~1 us later - drivers that need a LOW time (DM856: >= 2.5 us) merge
+// the two pulses and lose a microstep. Only the HIGH time was enforced.
+// finish_unstep() marks when the LOW time ends; start_step() waits for it,
+// which only costs time after a late pass. The instantaneous rate is then
+// capped at 1 / (2 * pulse_us), the engine's stated maximum.
+static volatile int32_t _stepLowEndTime;
+static volatile bool    _stepLowPending = false;
+
+static void IRAM_ATTR start_step() {
+    if (_stepLowPending) {
+        _stepLowPending = false;
+        // Spin only for what is left of this LOW time. A mark from a step long
+        // ago (motion stopped meanwhile) is in the past - or, after the 32-bit
+        // CPU tick counter wrapped (~18 s at 240 MHz), looks far in the future:
+        // never wait longer than one pulse time.
+        int32_t left = _stepLowEndTime - getCpuTicks();
+        if (left > 0 && left <= usToCpuTicks(_pulse_delay_us)) {
+            spinUntil(_stepLowEndTime);
+        }
+    }
+}
 
 // Instead of waiting here for the step end time, we mark when the
 // step pulse should end, then return.  The stepper code can then do
@@ -63,9 +86,12 @@ static bool IRAM_ATTR start_unstep() {
     return false;
 }
 
-// This is a noop because each gpio_write() takes effect immediately,
-// so there is no need to commit multiple GPIO changes.
-static void IRAM_ATTR finish_unstep() {}
+// Each gpio_write() takes effect immediately, so there is nothing to commit;
+// the LOW time starts now (see start_step()).
+static void IRAM_ATTR finish_unstep() {
+    _stepLowEndTime = usToEndTicks(_pulse_delay_us);
+    _stepLowPending = true;
+}
 
 static uint32_t max_pulses_per_sec() {
     return 1000000 / (2 * _pulse_delay_us);

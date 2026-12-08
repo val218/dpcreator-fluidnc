@@ -101,7 +101,6 @@ extern const NoArgEvent homingButtonEvent;
 
 extern QueueHandle_t event_queue;
 
-extern bool pollingPaused;
 
 struct EventItem {
     const Event* event;

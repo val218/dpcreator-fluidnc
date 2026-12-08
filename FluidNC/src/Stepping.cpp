@@ -163,9 +163,11 @@ void IRAM_ATTR Stepping::step(AxisMask step_mask, AxisMask dir_mask) {
                     }
                 }
             }
-            // Some stepper drivers need time between changing direction and doing a pulse.
-            _engine->finish_dir();
         }
+        // Some stepper drivers need time between changing direction and doing a
+        // pulse: once, after all the DIR pins changed (it ran once per axis,
+        // also for axes whose direction stayed the same).
+        _engine->finish_dir();
         previous_dir_mask = dir_mask;
     }
 

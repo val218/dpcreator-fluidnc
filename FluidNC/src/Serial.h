@@ -3,6 +3,7 @@
 // Use of this source code is governed by a GPLv3 license that can be found in the LICENSE file.
 
 #pragma once
+#include <atomic>
 
 /*
   Serial.h - Header for system level commands and real-time processes
@@ -40,6 +41,8 @@ class AllChannels : public Channel {
     void                  reap_channels();
     std::vector<Channel*> snapshot_channels();
 
+    std::atomic<Channel*> _held { nullptr };  // hold()
+
 public:
     // Depth covers the worst realistic burst: every WebSocket client plus the
     // telnet and HTTP-command channels being torn down between two poll cycles,
@@ -57,6 +60,13 @@ public:
     // broadcasts. Returns false if it could not be queued; the caller still
     // owns the channel.
     bool registerLater(Channel* channel);
+
+    // A channel taken over by a binary transfer ($Xmodem/Receive): until
+    // released (nullptr) it is not polled for input and gets no broadcasts or
+    // queued log output, so nothing else writes into the transfer. Every other
+    // channel keeps being serviced.
+    void     hold(Channel* channel) { _held.store(channel); }
+    Channel* held() const { return _held.load(); }
 
     // Queues a channel for deletion by the polling task.  Returns false if it
     // could not be queued (kill queue full, or never created); the caller still
