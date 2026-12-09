@@ -114,18 +114,19 @@ namespace {
         allChannels.print(m.c_str());
     }
 
-    // The record is written by the polling task (recov_flush()), not here on
-    // the protocol task: the protocol task also fills the step segment buffer,
-    // and a LittleFS write (open, truncate, write, close, now and then a block
-    // erase) kept it away long enough for the buffer to run empty - a pause in
-    // the step stream (R3 Monitor, Dec 2026). Only the latest record counts:
-    // save() hands it over, the writer writes the newest one it finds.
+    // The periodic record (every 5 s while a job runs) is written by the
+    // polling task (recov_flush()), not on the protocol task: the protocol task
+    // also fills the step segment buffer, and a LittleFS write (open, truncate,
+    // write, close, now and then a block erase) kept it away long enough for
+    // the buffer to run empty - a pause in the step stream (R3 Monitor, Dec
+    // 2026). State changes (start, hold, end, commands) are written at once, as
+    // before; _wMx is held for every write, so the newest record always wins.
     std::mutex        _wMx;
     char              _wBuf[400];
     int               _wLen = 0;
-    uint32_t          _wSeq = 0;               // records handed over (under _wMx)
-    uint32_t          _wDone = 0;              // ... written (polling task only)
-    std::atomic<bool> _writerUp { false };     // the polling task runs recov_flush()
+    uint32_t          _wSeq = 0;            // periodic records handed over (under _wMx)
+    uint32_t          _wDone = 0;           // ... written or superseded (under _wMx)
+    std::atomic<bool> _writerUp { false };  // the polling task runs recov_flush()
 
     void write_file(const char* buf, int n) {
         try {
@@ -134,21 +135,36 @@ namespace {
         } catch (...) {}
     }
 
+    int format(char* buf, size_t cap) {
+        St  s = (_r.st == St::Scanning || _r.st == St::Resuming) ? St::Interrupted : _r.st;
+        int n = snprintf(buf, cap, "REC1\n%s\n%u\n%s\n%s\n", st_name(s), (unsigned)_r.line, _r.reason.c_str(), _r.path.c_str());
+        return std::max(0, std::min(n, (int)cap - 1));
+    }
+
+    // A state change: written now (waits for a periodic write under way).
     void save() {
         _savedLine  = _r.line;
         _lastSaveMs = millis();
-        St   s = (_r.st == St::Scanning || _r.st == St::Resuming) ? St::Interrupted : _r.st;
         char buf[400];
-        int  n = snprintf(buf, sizeof(buf), "REC1\n%s\n%u\n%s\n%s\n", st_name(s), (unsigned)_r.line, _r.reason.c_str(),
-                         _r.path.c_str());
-        n = std::max(0, std::min(n, (int)sizeof(buf) - 1));
+        int  n = format(buf, sizeof(buf));
+        std::lock_guard<std::mutex> lk(_wMx);
+        _wDone = _wSeq;  // a periodic record not written yet: this one is newer
+        write_file(buf, n);
+    }
+
+    // The periodic progress record: handed to the polling task.
+    void save_later() {
         if (!_writerUp.load()) {
-            write_file(buf, n);  // at boot, before the polling task runs
+            save();
             return;
         }
-        std::lock_guard<std::mutex> lk(_wMx);
-        memcpy(_wBuf, buf, n);
-        _wLen = n;
+        std::unique_lock<std::mutex> lk(_wMx, std::try_to_lock);
+        if (!lk.owns_lock()) {
+            return;  // a write is under way: next pass
+        }
+        _savedLine  = _r.line;
+        _lastSaveMs = millis();
+        _wLen       = format(_wBuf, sizeof(_wBuf));
         _wSeq++;
     }
 
@@ -346,20 +362,11 @@ namespace {
 
 void recov_flush() {
     _writerUp = true;
-    char     buf[400];
-    int      n;
-    uint32_t seq;
-    {
-        std::lock_guard<std::mutex> lk(_wMx);
-        if (_wSeq == _wDone) {
-            return;
-        }
-        seq = _wSeq;
-        n   = _wLen;
-        memcpy(buf, _wBuf, n);
+    std::lock_guard<std::mutex> lk(_wMx);
+    if (_wSeq != _wDone) {
+        write_file(_wBuf, _wLen);
+        _wDone = _wSeq;
     }
-    write_file(buf, n);
-    _wDone = seq;
 }
 
 void recov_init() {
@@ -405,7 +412,7 @@ void recov_poll() {
             } else if (!hold) {
                 _holdSaved = false;
             }
-            if (saves && _r.line != _savedLine && millis() - _lastSaveMs > 5000) save();
+            if (saves && _r.line != _savedLine && millis() - _lastSaveMs > 5000) save_later();
         } else if (_eof == _file) {
             // Reached the end of the file: finished, nothing to recover.
             stats_job_end("done", _r.line);

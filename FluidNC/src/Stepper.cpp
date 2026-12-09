@@ -19,7 +19,9 @@
 #include "Driver/delay_usecs.h"   // getCpuTicks
 #include "SCurve.h"
 #include "MotionStats.h"
+#include "Job.h"  // Job::active(): the deeper segment buffer only for file jobs
 #include <cmath>
+#include <algorithm>
 #ifdef ESP_PLATFORM
 #    include <sdkconfig.h>  // CONFIG_IDF_TARGET_ESP32
 #endif
@@ -616,8 +618,21 @@ void Stepper::prep_buffer() {
         return;
     }
 
-    // Fill while there is a free entry and less than the time budget is buffered.
-    while (segment_buffer_tail != segment_next_head && seg_time_in - seg_time_out < seg_time_budget) {
+    // Fill while there is a free entry: up to stepping/segments - 1 entries as
+    // always, and beyond that - up to the time budget - only while the planner
+    // is well stocked during a file job in Cycle (the job streams ahead). For
+    // motion fed just in time - jogging, the handwheel, rewind (it runs in Hold),
+    // G-code streamed over a link - the last block's ramp down to zero would be
+    // committed earlier and the motion slowed although the next request was
+    // about to arrive: there the depth stays as it was.
+    const uint32_t queued  = uint32_t(config->_planner_blocks - 1) - plan_get_block_buffer_available();
+    const uint32_t deepMin = std::max<uint32_t>(8, uint32_t(config->_planner_blocks) / 2);
+    const bool     deepOk  = queued >= deepMin && state_is(State::Cycle) && Job::active();
+    while (segment_buffer_tail != segment_next_head) {  // Check if we need to fill the buffer.
+        uint32_t used = (segment_buffer_head + seg_cap - segment_buffer_tail) % seg_cap;
+        if (used >= uint32_t(Stepping::_segments - 1) && !(deepOk && seg_time_in - seg_time_out < seg_time_budget)) {
+            break;
+        }
         // Determine if we need to load a new planner block or if the block needs to be recomputed.
         if (pl_block == NULL) {
             // Query planner for a queued block
