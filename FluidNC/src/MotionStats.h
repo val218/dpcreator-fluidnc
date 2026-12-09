@@ -53,6 +53,10 @@ namespace MotionStats {
     // entry (gap) and the timer period it should have been, both in CPU ticks.
     // A late entry is a pause in the step stream.
     void lateEvent(uint32_t late_ticks);
+    // Segment preparation: a segment faster than the engine can step was
+    // stretched to the shortest safe ISR period ($SST RATE_CAPPED, MIN_PERIOD_US)
+    void rateCapped();
+    void setMinPeriod(uint32_t timer_ticks, uint32_t timer_hz);
     extern volatile uint32_t late_max_ticks;
     extern volatile uint32_t late_count;    // entries more than late_threshold late
     extern uint32_t          late_threshold;  // CPU ticks (100 us)

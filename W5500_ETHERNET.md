@@ -1317,6 +1317,12 @@ overlap a VFD command or an I/O module's poll on the wire.
   Benchmark: `$SST=Reset`, a fast move or jog on each axis, then `$SST`.
   At boot, after a setting change and once the limit is measured, an axis
   whose max_rate needs more than ENGINE_LIMIT gets a `[MSG:WARN: Stepping: …]`.
+  `[STEP:RATE_CAPPED=…,MIN_PERIOD_US=…,CAP_RATE=…]`: segments that asked for
+  more steps/s than the engine can make safely (one step every 2 × PULSE_US
+  + 3 µs) were stretched to that period; the steps stay exact, that motion
+  just ran slower (PEAK shows what was asked for). Without it a step rate
+  above that kept the step interrupt running back to back and the interrupt
+  watchdog restarted the board.
   `[STEP:MIN_STEP_SPACING_US=…]`: the shortest time between two step pulses
   (rising edge to rising edge, any output) as the firmware made them - at
   least 2 × PULSE_US is expected; compare with the R3 Monitor.
