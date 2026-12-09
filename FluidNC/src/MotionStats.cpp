@@ -20,8 +20,16 @@
 #    include <esp_timer.h>
 #    include <freertos/FreeRTOS.h>
 #    include <freertos/task.h>
-// FreeRTOS's current task per core (tasks.c); read from the ISR, no lock needed for a snapshot
+#    include <esp_idf_version.h>
+// FreeRTOS's current task per core (tasks.c); read from the ISR, no lock needed
+// for a snapshot. ESP-IDF 5 calls it pxCurrentTCBs, ESP-IDF 4 pxCurrentTCB.
+#    if ESP_IDF_VERSION_MAJOR >= 5
 extern "C" void* volatile pxCurrentTCBs[];
+#        define DPC_CURRENT_TCB pxCurrentTCBs
+#    else
+extern "C" void* volatile pxCurrentTCB[];
+#        define DPC_CURRENT_TCB pxCurrentTCB
+#    endif
 #endif
 #ifndef DRAM_ATTR
 #    define DRAM_ATTR
@@ -58,7 +66,7 @@ namespace MotionStats {
 #ifdef ESP_PLATFORM
         e.ms   = uint32_t(esp_timer_get_time() / 1000);
         e.core = uint8_t(xPortGetCoreID());
-        e.task = pxCurrentTCBs[e.core];
+        e.task = DPC_CURRENT_TCB[e.core];
 #else
         e.ms   = 0;
         e.core = 0;
