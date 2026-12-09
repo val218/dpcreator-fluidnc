@@ -102,16 +102,27 @@ try:
         m = mpos(l)
         if m and t >= t0 and l.startswith("<"):
             pos.append((t, m))
+    # Speed over windows of at least 80 ms of arrival time: status lines can
+    # reach this script in bursts (pipe buffering on a busy CI runner), and a
+    # speed over two lines that arrived together is meaningless - one such
+    # outlier as the "peak" made every other sample look slow (99 %).
     sp = []
-    for i in range(3, len(pos)):
-        (t, a), (t1, b) = pos[i], pos[i - 3]
-        if t > t1:
+    j = 0
+    for i in range(len(pos)):
+        t, a = pos[i]
+        while j + 1 < i and t - pos[j + 1][0] >= 0.08:
+            j += 1
+        t1, b = pos[j]
+        if t - t1 >= 0.08:
             sp.append((t, ((a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2) ** 0.5 / (t - t1)))
     moving = [x for x in sp if x[1] > 0.5]
     a, b = moving[0][0], moving[-1][0]
     mid = [v for t, v in sp if a + 0.6 <= t <= b - 0.3]  # after the wheel's pace is known, before it ends
-    peak = max(mid)
+    peak = sorted(mid)[int(0.9 * (len(mid) - 1))]  # 90th percentile: robust to a stray sample
     slow = sum(1 for v in mid if v < 0.5 * peak) / len(mid)  # stop-and-go spends much of its time slow
+    gaps = sorted(pos[i][0] - pos[i - 1][0] for i in range(1, len(pos)))
+    print("     (rewind speed: %d windows, 90th pct %.1f mm/s, median %.1f mm/s, max %.1f; status line gaps median %.3f s, max %.3f s)" %
+          (len(mid), peak, sorted(mid)[len(mid) // 2], max(mid), gaps[len(gaps) // 2], gaps[-1]))
     check(slow < 0.1, "rewind by hand keeps moving between the wheel's requests (%.0f %% of the time below half speed)" % (slow * 100))
     rw = [l for t, l in lines if l.startswith("[MSG:Rewind:active")]
     s_back = float(rw[-1].split(":")[3]) if rw else -1
