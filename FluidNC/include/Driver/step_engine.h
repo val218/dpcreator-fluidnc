@@ -65,6 +65,11 @@ typedef struct step_engine {
     struct step_engine* link;
 } step_engine_t;
 
+// Step pulse HIGH time in ns from stepping/pulse_ns, set by Stepping::init()
+// before engine->init(); 0 = use pulse_us. Only engines that can time pulses
+// below 1 us (RMT on the ESP32-S3) read it.
+extern uint32_t step_pulse_ns;
+
 // Registered step engines.
 extern std::vector<step_engine_t*> step_engines;
 

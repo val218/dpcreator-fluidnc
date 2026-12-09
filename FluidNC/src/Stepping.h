@@ -84,6 +84,9 @@ namespace Machine {
 
         static uint32_t _idleMsecs;
         static uint32_t _pulseUsecs;
+        static uint32_t _pulseNsecs;  // stepping/pulse_ns (0 = use pulse_us)
+        // The step pulse HIGH time in effect, in ns (pulse_ns on RMT, else pulse_us)
+        static uint32_t pulseNs();
         static uint32_t _directionDelayUsecs;
         static uint32_t _disableDelayUsecs;
 

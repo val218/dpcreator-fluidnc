@@ -29,7 +29,14 @@
 //                  the step ISR ran late (start_step() waits for it)
 //   - DIR never changes while a STEP pulse is HIGH, and dir_delay_us is
 //     waited once after a DIR change, before the next STEP edge
-// so the maximum rate is 1 / (2 * pulse_us), like Timed.
+// so the maximum rate is 1 / (2 * pulse), like Timed.
+//
+// stepping/pulse_ns (RMT only) sets the pulse in ns, at the RMT's 0.1 us
+// resolution, e.g. 2800 ns: 178 kHz max instead of 166 kHz at pulse_us: 3.
+//
+// Starting a pulse is two plain stores to the channel's CONF0 register
+// (rewind the read pointer, then latch + start), precomputed per channel:
+// no read-modify-write of the peripheral register in the step ISR.
 
 #include "Driver/step_engine.h"
 #include "Driver/fluidnc_gpio.h"
@@ -69,8 +76,23 @@ static const int32_t GPIO_INV = 50;
 static const int32_t RMT_ID   = 100;
 static_assert(SOC_GPIO_PIN_COUNT <= GPIO_INV, "GPIO numbers must fit below GPIO_INV");
 
-static uint32_t _pulse_delay_us;
+static uint32_t _pulse_delay_us;  // what init_engine() returns (pulse_us)
+static uint32_t _pulse_ns;        // the pulse in effect
 static uint32_t _dir_delay_us;
+
+// Precomputed CONF0 values per channel (see set_step_pin())
+static uint32_t _conf0_rewind[SOC_RMT_TX_CANDIDATES_PER_GROUP];
+static uint32_t _conf0_start[SOC_RMT_TX_CANDIDATES_PER_GROUP];
+
+// CONF0 write-trigger (WT) and self-clearing bits: never part of the base value
+static const uint32_t CONF0_TX_START   = 1u << 0;
+static const uint32_t CONF0_MEM_RD_RST = 1u << 1;
+static const uint32_t CONF0_TRIGGERS   = (1u << 0) | (1u << 1) | (1u << 2) | (1u << 7) | (1u << 23) | (1u << 24) | (1u << 25);
+static const uint32_t CONF0_UPDATE     = 1u << 24;
+
+static inline int32_t IRAM_ATTR nsToCpuTicks(uint32_t ns) {
+    return int32_t((uint64_t(ticks_per_us) * ns + 999) / 1000);
+}
 
 static uint32_t _n_channels = 0;
 static bool     _chan_inverted[RMT_N_TX_CHANNELS];
@@ -128,7 +150,7 @@ static void rmt_load_pulse(uint32_t ch) {
     bool              inverted = _chan_inverted[ch];
     rmt_symbol_word_t sym;
     sym.val       = 0;
-    sym.duration0 = _pulse_delay_us * RMT_TICKS_PER_US;
+    sym.duration0 = (_pulse_ns * RMT_TICKS_PER_US + 999) / 1000;  // round up to 0.1 us
     sym.level0    = inverted ? 0 : 1;
     sym.duration1 = 0;  // end of transmission
     sym.level1    = inverted ? 1 : 0;
@@ -147,6 +169,11 @@ static uint32_t init_engine(uint32_t dir_delay_us, uint32_t pulse_delay_us, uint
     }
     _dir_delay_us   = dir_delay_us;
     _pulse_delay_us = pulse_delay_us;
+    _pulse_ns       = pulse_delay_us * 1000;
+    if (step_pulse_ns) {
+        // stepping/pulse_ns: 0.5 .. 30 us
+        _pulse_ns = step_pulse_ns < 500 ? 500 : step_pulse_ns;
+    }
 
     rmt_group_init();
     // Channels set up before (none today: Stepping::init() runs first) get
@@ -182,9 +209,15 @@ static uint32_t init_step_pin(pinnum_t step_pin, bool step_inverted) {
     rmt_ll_tx_reset_pointer(&RMT, ch);
     RMT.chnconf0[ch].conf_update_chn = 1;  // apply the settings above
 
-    // _pulse_delay_us is not known yet if init_engine() has not run; it
+    // The settings as a base value; the trigger bits read back as 0, but
+    // mask them anyway so a stale tx_stop or reset never gets written again.
+    uint32_t base     = RMT.chnconf0[ch].val & ~CONF0_TRIGGERS;
+    _conf0_rewind[ch] = base | CONF0_MEM_RD_RST;
+    _conf0_start[ch]  = base | CONF0_UPDATE | CONF0_TX_START;
+
+    // The pulse length is not known yet if init_engine() has not run; it
     // reloads the pulse then.
-    if (_pulse_delay_us) {
+    if (_pulse_ns) {
         rmt_load_pulse(ch);
     }
 
@@ -201,7 +234,7 @@ static uint32_t init_step_pin(pinnum_t step_pin, bool step_inverted) {
 static void IRAM_ATTR set_dir_pin(pinnum_t pin, bool level) {
     if (_rmtPulseActive) {
         _rmtPulseActive = false;
-        spin_bounded(_rmtPulseEnd, usToCpuTicks(_pulse_delay_us + 1));
+        spin_bounded(_rmtPulseEnd, nsToCpuTicks(_pulse_ns + 1000));
     }
     gpio_write(pin, level);
 }
@@ -220,7 +253,7 @@ static void IRAM_ATTR finish_dir() {
 static void IRAM_ATTR start_step() {
     if (_lowPending) {
         _lowPending = false;
-        spin_bounded(_lowEnd, usToCpuTicks(2 * _pulse_delay_us + 1));
+        spin_bounded(_lowEnd, nsToCpuTicks(2 * _pulse_ns + 1000));
     }
 }
 
@@ -249,21 +282,20 @@ static void IRAM_ATTR set_step_pin(pinnum_t id, bool level) {
     if (level == _chan_inverted[ch]) {
         return;
     }
-    // Rewind the channel's read pointer and start it
-    RMT.chnconf0[ch].mem_rd_rst_chn  = 1;
-    RMT.chnconf0[ch].mem_rd_rst_chn  = 0;
-    RMT.chnconf0[ch].conf_update_chn = 1;
-    RMT.chnconf0[ch].tx_start_chn    = 1;
-    _stepped_rmt                     = true;
+    // Rewind the channel's read pointer, then latch and start it: two plain
+    // stores (the WT bits self-clear), no read-modify-write.
+    RMT.chnconf0[ch].val = _conf0_rewind[ch];
+    RMT.chnconf0[ch].val = _conf0_start[ch];
+    _stepped_rmt         = true;
 }
 
 static void IRAM_ATTR finish_step() {
-    int32_t end = usToEndTicks(_pulse_delay_us);
+    int32_t end = getCpuTicks() + nsToCpuTicks(_pulse_ns);
     if (_stepped_rmt) {
         _stepped_rmt    = false;
         _rmtPulseEnd    = end;
         _rmtPulseActive = true;
-        _lowEnd         = end + usToCpuTicks(_pulse_delay_us);
+        _lowEnd         = end + nsToCpuTicks(_pulse_ns);
         _lowPending     = true;
     }
     if (_stepped_gpio) {
@@ -282,19 +314,19 @@ static bool IRAM_ATTR start_unstep() {
         return true;  // nothing to deassert
     }
     _gpioPulsePending = false;
-    spin_bounded(_gpioPulseEnd, usToCpuTicks(_pulse_delay_us + 1));
+    spin_bounded(_gpioPulseEnd, nsToCpuTicks(_pulse_ns + 1000));
     return false;
 }
 
 // GPIO fallback pins went to their idle level just now: their LOW time
 // starts here.
 static void IRAM_ATTR finish_unstep() {
-    _lowEnd     = usToEndTicks(_pulse_delay_us);
+    _lowEnd     = getCpuTicks() + nsToCpuTicks(_pulse_ns);
     _lowPending = true;
 }
 
 static uint32_t max_pulses_per_sec() {
-    return 1000000 / (2 * _pulse_delay_us);
+    return 1000000000u / (2 * _pulse_ns);
 }
 
 static void IRAM_ATTR set_timer_ticks(uint32_t ticks) {

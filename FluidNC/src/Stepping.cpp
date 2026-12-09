@@ -9,6 +9,7 @@
 #include <atomic>
 
 std::vector<step_engine_t*> step_engines;
+uint32_t                    step_pulse_ns = 0;
 
 namespace Machine {
 
@@ -22,6 +23,7 @@ namespace Machine {
     uint32_t Stepping::fStepperTimer        = 0;
     uint32_t Stepping::_idleMsecs           = 255;
     uint32_t Stepping::_pulseUsecs          = 4;
+    uint32_t Stepping::_pulseNsecs          = 0;
     uint32_t Stepping::_directionDelayUsecs = 0;
     uint32_t Stepping::_disableDelayUsecs   = 0;
 
@@ -60,9 +62,26 @@ namespace Machine {
 #endif
     }
 
+    uint32_t Stepping::pulseNs() {
+        return step_pulse_ns ? step_pulse_ns : _pulseUsecs * 1000;
+    }
+
     void Stepping::init() {
-        log_info("Stepping:" << _engine->name << " Pulse:" << _pulseUsecs << "us Dsbl Delay:" << _disableDelayUsecs
-                             << "us Dir Delay:" << _directionDelayUsecs << "us Idle Delay:" << _idleMsecs << "ms");
+        step_pulse_ns = 0;
+        if (_pulseNsecs) {
+            if (strcmp(_engine->name, "RMT") == 0) {
+                step_pulse_ns = _pulseNsecs;
+            } else {
+                log_warn("stepping/pulse_ns works only with engine RMT; using pulse_us");
+            }
+        }
+        if (step_pulse_ns) {
+            log_info("Stepping:" << _engine->name << " Pulse:" << step_pulse_ns << "ns Dsbl Delay:" << _disableDelayUsecs
+                                 << "us Dir Delay:" << _directionDelayUsecs << "us Idle Delay:" << _idleMsecs << "ms");
+        } else {
+            log_info("Stepping:" << _engine->name << " Pulse:" << _pulseUsecs << "us Dsbl Delay:" << _disableDelayUsecs
+                                 << "us Dir Delay:" << _directionDelayUsecs << "us Idle Delay:" << _idleMsecs << "ms");
+        }
 
         uint32_t actual = _engine->init(_directionDelayUsecs, _pulseUsecs, fStepperTimer, Stepper::pulse_func);
         if (actual != _pulseUsecs) {
@@ -285,6 +304,16 @@ void Stepping::group(Configuration::HandlerBase& handler) {
     // 1000000/(2*pulse_us + dir_delay_us) steps/sec. Too short a pulse won't be
     // registered by some stepper drivers -- check the driver's datasheet if unsure.
     handler.item("pulse_us", _pulseUsecs, 0, 30);
+
+    // @config pulse_ns
+    // @default 0
+    // @tuning typical
+    // Step pulse "on" time in nanoseconds, for engine RMT on the ESP32-S3 only
+    // (0.1 us resolution, minimum 500). Overrides pulse_us when non-zero, so the
+    // pulse can be e.g. 2800 ns instead of a whole 3 us: the max step rate is
+    // 1e9/(2*pulse_ns). Other engines ignore it (with a warning). Keep it above
+    // the driver's minimum pulse width (DM856: 2.5 us).
+    handler.item("pulse_ns", _pulseNsecs, 0, 30000);
 
     // @config dir_delay_us
     // @default 0

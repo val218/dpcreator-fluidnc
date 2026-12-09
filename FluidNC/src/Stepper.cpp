@@ -104,8 +104,8 @@ void Stepper::init() {
     seg_cap         = uint32_t(Stepping::_segments) > SEG_CAPACITY ? uint32_t(Stepping::_segments) : SEG_CAPACITY;
     seg_time_budget = uint32_t(Stepping::_segments - 1) * (Stepping::fStepperTimer / ACCELERATION_TICKS_PER_SECOND);
     {
-        uint64_t us   = uint64_t(2 * Stepping::_pulseUsecs + ISR_MARGIN_US);
-        min_isr_ticks = uint32_t((uint64_t(Stepping::fStepperTimer) * us + 999999) / 1000000);
+        uint64_t ns   = uint64_t(2 * Stepping::pulseNs()) + uint64_t(ISR_MARGIN_US) * 1000;
+        min_isr_ticks = uint32_t((uint64_t(Stepping::fStepperTimer) * ns + 999999999) / 1000000000);
         uint32_t eng  = Stepping::maxPulsesPerSec();  // the engine's own limit, if lower
         if (eng && Stepping::fStepperTimer / eng > min_isr_ticks) {
             min_isr_ticks = Stepping::fStepperTimer / eng;
