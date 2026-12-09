@@ -29,6 +29,8 @@ namespace MotionStats {
     // From the segment generator (main / protocol task): one segment of n step
     // events (dominant axis) over dt minutes, at speed mm/min.
     // ramp: 'A' accelerating, 'C' cruise, 'D' decelerating; S: shaped.
+    // The rate a segment was actually stepped at (after RATE_CAPPED), for PEAK_SENT
+    void segmentSent(float rate, const uint32_t* axis_steps, uint32_t event_count, int n_axis);
     void segment(float dt_min, uint32_t n_events, const uint32_t* axis_steps, uint32_t event_count, int n_axis, float speed, char ramp,
                  bool shaped);
 

@@ -1072,6 +1072,12 @@ void Stepper::prep_buffer() {
             timerTicks = min_isr_ticks;  // faster than the engine can step: see min_isr_ticks
             MotionStats::rateCapped();
         }
+        // The step event rate the ISR actually runs this segment at (timer
+        // ticks are whole numbers, AMASS divides the events): $SST PEAK_SENT
+        if (timerTicks) {
+            float sentRate = float(Machine::Stepping::fStepperTimer) / (float(timerTicks > 0xffff ? 0xffff : timerTicks) * float(1u << level));
+            MotionStats::segmentSent(sentRate, pl_block->steps, pl_block->step_event_count, Axes::_numberAxis);
+        }
         prep_segment->amass_level = level;
         prep_segment->n_step <<= level;
         // isrPeriod is stored as 16 bits, so limit timerTicks to the

@@ -91,6 +91,8 @@ namespace MotionStats {
         // Peaks since the last reset (segment generator, one task)
         float peak_events = 0;
         float peak_axis[MAX_N_AXIS] = {};
+        float sent_events = 0;  // what the step ISR was actually given (after RATE_CAPPED)
+        float sent_axis[MAX_N_AXIS] = {};
 
         // Trace of segment speeds
         struct TraceItem {
@@ -108,6 +110,10 @@ namespace MotionStats {
 
         void reset() {
             peak_events = 0;
+            sent_events = 0;
+            for (auto& p : sent_axis) {
+                p = 0;
+            }
             for (auto& p : peak_axis) {
                 p = 0;
             }
@@ -210,6 +216,12 @@ namespace MotionStats {
                 need += std::string(",") + Axes::axisName(a) + "=" + std::to_string(n);
             }
             out.print((peak + "]\n").c_str());
+            // The rates actually stepped: lower than PEAK when segments were capped
+            std::string sent = "[STEP:PEAK_SENT=" + std::to_string(uint32_t(sent_events));
+            for (axis_t a = X_AXIS; a < n_axis; ++a) {
+                sent += std::string(",") + Axes::axisName(a) + "=" + std::to_string(uint32_t(sent_axis[a]));
+            }
+            out.print((sent + "]\n").c_str());
             out.print((need + "]\n").c_str());
             return Error::Ok;
         }
@@ -319,6 +331,20 @@ namespace MotionStats {
         }
         new ReportCommand("SST", "Stepping/Stats", stats, anyState);
         new ReportCommand("STR", "Stepping/Trace", traceCmd, anyState);
+    }
+
+    void segmentSent(float rate, const uint32_t* axis_steps, uint32_t event_count, int n_axis) {
+        if (rate > 0 && event_count) {
+            if (rate > sent_events) {
+                sent_events = rate;
+            }
+            for (int a = 0; a < n_axis && a < MAX_N_AXIS; ++a) {
+                float r = rate * float(axis_steps[a]) / float(event_count);
+                if (r > sent_axis[a]) {
+                    sent_axis[a] = r;
+                }
+            }
+        }
     }
 
     void segment(float dt_min, uint32_t n_events, const uint32_t* axis_steps, uint32_t event_count, int n_axis, float speed, char ramp,
