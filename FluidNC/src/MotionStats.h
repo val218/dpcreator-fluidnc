@@ -52,6 +52,7 @@ namespace MotionStats {
     // From the stepper ISR, at entry while stepping: the time since the previous
     // entry (gap) and the timer period it should have been, both in CPU ticks.
     // A late entry is a pause in the step stream.
+    void lateEvent(uint32_t late_ticks);
     extern volatile uint32_t late_max_ticks;
     extern volatile uint32_t late_count;    // entries more than late_threshold late
     extern uint32_t          late_threshold;  // CPU ticks (100 us)
@@ -63,7 +64,30 @@ namespace MotionStats {
             }
             if (late > late_threshold) {
                 late_count = late_count + 1;
+                lateEvent(late);
             }
         }
     }
+
+    // A late entry for the ring $SST prints: when, how late, on which core,
+    // the task that was running there and where the watched loops were.
+    void lateEvent(uint32_t late_ticks);  // IRAM, from the step ISR
+
+    // From Stepping::step() when step pins went high (CPU ticks): the shortest
+    // time between two step pulses, rising edge to rising edge, as the firmware
+    // makes it ($SST MIN_STEP_SPACING_US; the R3 Monitor measures the same).
+    extern volatile uint32_t min_spacing_ticks;
+    extern volatile int32_t  last_rise;
+    extern volatile bool     rise_valid;
+    inline void IRAM_ATTR stepRise(int32_t t) {
+        if (rise_valid) {
+            uint32_t d = uint32_t(t - last_rise);
+            if (d < min_spacing_ticks) {
+                min_spacing_ticks = d;
+            }
+        }
+        last_rise  = t;
+        rise_valid = true;
+    }
+    inline void IRAM_ATTR stepStop() { rise_valid = false; }  // the step stream stopped
 }

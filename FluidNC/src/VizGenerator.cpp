@@ -1476,7 +1476,8 @@ static void ram_wait_notice() {
 
 void viz_poll() {
     static uint32_t last_slice_ms = 0;
-    ram_guard_poll();
+    // No heap walks while the machine moves (this runs on the step interrupt's core)
+    ram_guard_poll((state_is(State::Idle) || state_is(State::Alarm)) && !Job::active());
     drain_commands();
     pending_poll();
     ram_wait_notice();

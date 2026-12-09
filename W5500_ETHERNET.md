@@ -1317,6 +1317,22 @@ overlap a VFD command or an I/O module's poll on the wire.
   Benchmark: `$SST=Reset`, a fast move or jog on each axis, then `$SST`.
   At boot, after a setting change and once the limit is measured, an axis
   whose max_rate needs more than ENGINE_LIMIT gets a `[MSG:WARN: Stepping: …]`.
+  `[STEP:MIN_STEP_SPACING_US=…]`: the shortest time between two step pulses
+  (rising edge to rising edge, any output) as the firmware made them - at
+  least 2 × PULSE_US is expected; compare with the R3 Monitor.
+  `[STEP:LATE=n,MS=…,US=…,CORE=…,TASK=…,PROTO=…,POLL=…]`: the last 16 step
+  interrupts that came more than 100 µs late - when (ms since boot), how
+  late, the core, the task that was running there and where the protocol
+  and polling loops were. A steady interval and the same task / mark point
+  at the cause.
+- Segment buffer: `stepping/segments` (default 12) now sets how much motion
+  *time* is buffered ((segments - 1) × 10 ms), not only how many entries.
+  Short G-code lines make short segments; the buffer has room for 48 entries
+  (24 on the ESP32 WROOM-32) so a 3D carve keeps ~110 ms buffered instead
+  of ~25 ms. Feed hold latency for long moves is unchanged.
+- The job recovery record and the 5-minute hour-counter save are written by
+  the polling task, not by the task that fills the segment buffer; the
+  RAM guard and heap monitor do not walk the heap while the machine moves.
 - `$Recovery/Save=OFF` (default ON): no job-recovery writes to flash while
   a job runs (A/B test for step-stream pauses; a power cut then loses the
   resume point). The start and the end of the job are still recorded.

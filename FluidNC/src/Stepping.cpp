@@ -3,6 +3,8 @@
 #include "Stepping.h"
 #include "Machine/MachineConfig.h"  // config
 #include "Motors/MotorDriver.h"     // MotorDrivers::MotorDriver
+#include "MotionStats.h"            // stepRise(): $SST MIN_STEP_SPACING_US
+#include "Driver/delay_usecs.h"     // getCpuTicks
 
 #include <atomic>
 
@@ -191,6 +193,9 @@ void IRAM_ATTR Stepping::step(AxisMask step_mask, AxisMask dir_mask) {
                 }
             }
         }
+    }
+    if (step_mask) {
+        MotionStats::stepRise(getCpuTicks());  // $SST MIN_STEP_SPACING_US
     }
     _engine->finish_step();
 }

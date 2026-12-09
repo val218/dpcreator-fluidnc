@@ -65,12 +65,13 @@ namespace {
         }
     }
 
-    void rtc_update() {
+    // dma_largest: the caller's reading (the largest-block read walks the heap)
+    void rtc_update(uint32_t dma_largest) {
         s_rtc.magic         = RTC_MAGIC;
         s_rtc.uptime_s      = millis() / 1000;
         s_rtc.int_free      = heap_caps_get_free_size(CAP_INT);
         s_rtc.int_min_free  = heap_caps_get_minimum_free_size(CAP_INT);
-        s_rtc.dma_largest   = heap_caps_get_largest_free_block(CAP_DMA);
+        s_rtc.dma_largest   = dma_largest;
         s_rtc.fails         = s_fails.load();
         s_rtc.rescued       = s_rescued.load();
         s_rtc.reserve_spent = s_reserve_spent.load();
@@ -199,29 +200,41 @@ void ram_guard_init() {
         s_prev = s_rtc;
     }
     take_reserve();
-    rtc_update();
+    rtc_update(heap_caps_get_largest_free_block(CAP_DMA));
     log_info("RAM: " << ram_report());
     if (*psram_problem()) {
         log_error(psram_problem());
     }
 }
 
-void ram_guard_poll() {
+void ram_guard_poll(bool walk) {
     uint32_t now = millis();
     if (now - s_last_poll_ms < 1000) {
         return;
     }
     s_last_poll_ms = now;
 
-    size_t dma_free    = heap_caps_get_free_size(CAP_DMA);
-    size_t dma_largest = heap_caps_get_largest_free_block(CAP_DMA);
-    if (!s_reserve.load() && dma_largest >= RETAKE_LARGEST) {
+    // heap_caps_get_free_size() reads counters; the largest-block read walks
+    // every block of the internal heap with its spinlock held (interrupts
+    // masked on this core). While the machine moves: no walk - the reserve is
+    // retaken and the preview gate (s_tight) updated once it stands still
+    // (previews only build then anyway).
+    static size_t dma_largest = 0;
+    size_t        dma_free    = heap_caps_get_free_size(CAP_DMA);
+    if (walk) {
+        dma_largest = heap_caps_get_largest_free_block(CAP_DMA);
+    }
+    if (walk && !s_reserve.load() && dma_largest >= RETAKE_LARGEST) {
         take_reserve();
         if (s_reserve.load()) {
             log_info("Internal RAM recovered (" << dma_free / 1024 << " KB free)");
         }
     }
-    s_tight = !s_reserve.load() || dma_largest < TIGHT_LARGEST;
+    if (walk) {
+        s_tight = !s_reserve.load() || dma_largest < TIGHT_LARGEST;
+    } else if (!s_reserve.load()) {
+        s_tight = true;  // the reserve was spent: tight until a walk shows room again
+    }
 
     uint32_t fails = s_fails.load();
     if (fails != s_reported_fails) {
@@ -232,7 +245,7 @@ void ram_guard_poll() {
         snprintf(note, sizeof(note), "!RAM low: dma %u free", (unsigned)dma_free);
         crash_trail_note(note);
     }
-    rtc_update();
+    rtc_update(dma_largest);
 }
 
 bool ram_tight() {

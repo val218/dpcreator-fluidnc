@@ -27,7 +27,12 @@
 #include <string>
 
 void ram_guard_init();   // at startup: take the reserve
-void ram_guard_poll();   // often, from the protocol loop (does work once a second)
+// Often, from the protocol loop (does work once a second). walk = false while
+// the machine moves: the largest-free-block reads walk the whole heap under
+// the heap spinlock, which masks interrupts on this core - on the protocol
+// task's core that held the step interrupt off for ~300-400 us each time
+// (R3 Monitor, Dec 2026). Without the walk only the cheap counters are read.
+void ram_guard_poll(bool walk);
 bool ram_tight();        // true: background work (previews) should wait
 
 struct RamInfo {

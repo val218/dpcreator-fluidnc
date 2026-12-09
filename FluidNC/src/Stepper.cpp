@@ -20,6 +20,9 @@
 #include "SCurve.h"
 #include "MotionStats.h"
 #include <cmath>
+#ifdef ESP_PLATFORM
+#    include <sdkconfig.h>  // CONFIG_IDF_TARGET_ESP32
+#endif
 
 using namespace Stepper;
 
@@ -53,6 +56,25 @@ struct segment_t {
 };
 static segment_t* segment_buffer = nullptr;
 
+// Segment buffer depth by time, not only by count (R3 Monitor, Dec 2026).
+// A segment ends at the end of its planner block, so short G-code lines (3D
+// carving: ~2 ms per line at 6 m/min) made 2 ms segments, and the stepping/segments
+// entries held only ~25 ms of motion instead of ~110 ms - any short
+// stall of the protocol task (which fills the buffer) let it run empty, a
+// pause in the step stream. Now the buffer has room for more entries
+// (seg_cap) and prep fills it up to the same amount of *time* as before
+// (stepping.segments - 1 segments of 10 ms): long moves are buffered exactly
+// as before (same feed hold latency), short ones get the depth back.
+#if defined(CONFIG_IDF_TARGET_ESP32)
+static const uint32_t SEG_CAPACITY = 24;  // ESP32 WROOM-32: RAM is short (each entry ~60 bytes)
+#else
+static const uint32_t SEG_CAPACITY = 48;
+#endif
+static uint32_t          seg_cap         = 0;  // entries in segment_buffer (st_block_buffer: seg_cap - 1)
+static uint32_t          seg_time_budget = 0;  // step timer ticks of motion prep keeps buffered
+static uint32_t          seg_time_in     = 0;  // ticks of the segments queued (prep only)
+static volatile uint32_t seg_time_out    = 0;  // ticks of the segments finished (step ISR only)
+
 // $Stepping/Stats: pauses in the step stream. The ISR notes when it was
 // entered and the timer period that should separate it from the next entry.
 static uint32_t isr_cpu_per_timer = 0;      // CPU ticks per step timer tick
@@ -66,11 +88,13 @@ void Stepper::init() {
     if (st_block_buffer) {
         delete[] st_block_buffer;
     }
-    st_block_buffer = new st_block_t[Stepping::_segments - 1];
+    seg_cap         = uint32_t(Stepping::_segments) > SEG_CAPACITY ? uint32_t(Stepping::_segments) : SEG_CAPACITY;
+    seg_time_budget = uint32_t(Stepping::_segments - 1) * (Stepping::fStepperTimer / ACCELERATION_TICKS_PER_SECOND);
+    st_block_buffer = new st_block_t[seg_cap - 1];
     if (segment_buffer) {
         delete[] segment_buffer;
     }
-    segment_buffer = new segment_t[Stepping::_segments];
+    segment_buffer = new segment_t[seg_cap];
 }
 
 // Stepper ISR data struct. Contains the running data for the main stepper ISR.
@@ -288,6 +312,7 @@ bool IRAM_ATTR Stepper::pulse_func() {
                 MotionStats::underrun();
             }
             isr_gap_valid = false;
+            MotionStats::stepStop();
             stop_stepping();
             if (!state_is(State::Jog)) {  // added to prevent ... jog after probing crash
                 // Ensure pwm is set properly upon completion of rate-controlled motion.
@@ -331,8 +356,9 @@ bool IRAM_ATTR Stepper::pulse_func() {
     st.step_count--;  // Decrement step events count
     if (st.step_count == 0) {
         // Segment is complete. Discard current segment and advance segment indexing.
+        seg_time_out        = seg_time_out + uint32_t(st.exec_segment->n_step) * st.exec_segment->isrPeriod;  // before the slot is freed
         st.exec_segment     = NULL;
-        segment_buffer_tail = segment_buffer_tail >= (Stepping::_segments - 1) ? 0 : segment_buffer_tail + 1;
+        segment_buffer_tail = segment_buffer_tail >= (seg_cap - 1) ? 0 : segment_buffer_tail + 1;
     }
 
     Stepping::unstep();
@@ -347,6 +373,7 @@ void Stepper::wake_up() {
     }
     awake         = true;
     isr_gap_valid = false;  // the first entry after a start is not a pause
+    MotionStats::stepStop();
     // Cancel any pending stepper disable
     protocol_cancel_disable_steppers();
     // Enable stepper drivers.
@@ -377,6 +404,8 @@ void Stepper::reset() {
     segment_buffer_tail = 0;
     segment_buffer_head = 0;  // empty = tail
     segment_next_head   = 1;
+    seg_time_in         = 0;
+    seg_time_out        = 0;
     st.step_outbits     = 0;
     st.dir_outbits      = 0;  // Initialize direction bits to default.
     // TODO do we need to turn step pins off?
@@ -469,7 +498,7 @@ bool Stepper::running() {
 // Increments the step segment buffer block data ring buffer.
 static uint8_t next_block_index(uint8_t block_index) {
     block_index++;
-    return block_index == (Stepping::_segments - 1) ? 0 : block_index;
+    return block_index == (seg_cap - 1) ? 0 : block_index;
 }
 
 /* Prepares step segment buffer. Continuously called from main program.
@@ -567,7 +596,8 @@ void Stepper::prep_buffer() {
         return;
     }
 
-    while (segment_buffer_tail != segment_next_head) {  // Check if we need to fill the buffer.
+    // Fill while there is a free entry and less than the time budget is buffered.
+    while (segment_buffer_tail != segment_next_head && seg_time_in - seg_time_out < seg_time_budget) {
         // Determine if we need to load a new planner block or if the block needs to be recomputed.
         if (pl_block == NULL) {
             // Query planner for a queued block
@@ -1010,8 +1040,9 @@ void Stepper::prep_buffer() {
         prep_segment->isrPeriod = timerTicks > 0xffff ? 0xffff : timerTicks;
 
         // Segment complete! Increment segment buffer indices, so stepper ISR can immediately execute it.
+        seg_time_in += uint32_t(prep_segment->n_step) * prep_segment->isrPeriod;
         auto lastseg        = segment_next_head;
-        segment_next_head   = segment_next_head >= (Stepping::_segments - 1) ? 0 : segment_next_head + 1;
+        segment_next_head   = segment_next_head >= (seg_cap - 1) ? 0 : segment_next_head + 1;
         segment_buffer_head = lastseg;
 
         // Update the appropriate planner and segment data.
