@@ -13,7 +13,7 @@
 
 // The number that we support, regardless of how many the chip has
 #define MAX_N_DACS 0
-#define MAX_N_RMT 0
+#define MAX_N_RMT 1  // esp32s3/rmt_engine_s3.cpp (4 TX channels)
 #define MAX_N_I2SO 1
 #define MAX_N_SPI 1
 #define MAX_N_SDCARD 1

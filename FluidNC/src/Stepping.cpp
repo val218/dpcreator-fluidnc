@@ -43,6 +43,17 @@ namespace Machine {
     void Stepping::afterParse() {
         if (!_engine) {
             _engine = step_engines[0];
+#ifdef CONFIG_IDF_TARGET_ESP32S3
+            // step_engines[] is filled by static constructors, so its order
+            // is link order. A config without stepping/engine must keep
+            // getting Timed on the S3, whatever other engines (I2S, RMT) link.
+            for (auto e : step_engines) {
+                if (strcmp(e->name, "Timed") == 0) {
+                    _engine = e;
+                    break;
+                }
+            }
+#endif
         }
 #if MAX_N_I2SO
         Assert(strncmp("I2S", _engine->name, 3) || config->_i2so, "I2SO bus must be configured for this stepping type");
