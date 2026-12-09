@@ -44,6 +44,10 @@ namespace MotionStats {
     volatile uint32_t late_count     = 0;
     uint32_t          late_threshold = 24000;  // 100 us at 240 MHz; set from ticks_per_us in make_commands()
     volatile uint32_t min_spacing_ticks = 0xFFFFFFFF;
+    volatile uint32_t rate_capped       = 0;
+    float             min_period_us     = 0;
+    void rateCapped() { rate_capped = rate_capped + 1; }
+    void setMinPeriod(uint32_t ticks, uint32_t hz) { min_period_us = hz ? ticks * 1e6f / hz : 0; }
     volatile int32_t  last_rise         = 0;
     volatile bool     rise_valid        = false;
 
@@ -114,6 +118,7 @@ namespace MotionStats {
             late_max_ticks    = 0;
             late_count        = 0;
             late_seq          = 0;
+            rate_capped       = 0;
             min_spacing_ticks = 0xFFFFFFFF;
         }
 
@@ -161,6 +166,11 @@ namespace MotionStats {
 
             // The firmware's own shortest step spacing (rising edge to rising
             // edge, any step output); 2 x PULSE_US or more is expected.
+            // Segments stretched because they asked for more than the engine can
+            // step safely (above 1e6 / MIN_PERIOD_US steps/s): that motion ran slower.
+            snprintf(b, sizeof(b), "[STEP:RATE_CAPPED=%u,MIN_PERIOD_US=%.2f,CAP_RATE=%u]\n", unsigned(rate_capped), min_period_us,
+                     unsigned(min_period_us > 0 ? 1e6f / min_period_us : 0));
+            out.print(b);
             if (min_spacing_ticks != 0xFFFFFFFF) {
                 snprintf(b, sizeof(b), "[STEP:MIN_STEP_SPACING_US=%.2f]\n", min_spacing_ticks / tpu);
                 out.print(b);

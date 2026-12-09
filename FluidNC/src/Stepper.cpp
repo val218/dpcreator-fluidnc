@@ -72,6 +72,17 @@ static const uint32_t SEG_CAPACITY = 48;
 #endif
 static uint32_t          seg_cap         = 0;  // entries in segment_buffer (st_block_buffer: seg_cap - 1)
 static uint32_t          seg_time_budget = 0;  // step timer ticks of motion prep keeps buffered
+
+// Shortest step ISR period (step timer ticks). A pass takes the pulse time
+// (HIGH spin) plus its own work, and once it is late the Timed engine also
+// waits out the LOW time before the next pulse - so a timer period shorter
+// than 2 x pulse_us plus the pass overhead keeps the ISR running back to back:
+// the motion core never gets back to its tasks and the interrupt watchdog
+// restarts the board (R3, 128 kHz with pulse_us 3: "Interrupt wdt timeout on
+// CPU1", PC in spinUntil). Faster segments are stretched to this period: the
+// steps stay exact, the move just runs at the rate the engine can make.
+static const uint32_t ISR_MARGIN_US   = 3;  // pass overhead + room for the tasks on that core
+static uint32_t       min_isr_ticks   = 0;
 static uint32_t          seg_time_in     = 0;  // ticks of the segments queued (prep only)
 static volatile uint32_t seg_time_out    = 0;  // ticks of the segments finished (step ISR only)
 
@@ -90,6 +101,15 @@ void Stepper::init() {
     }
     seg_cap         = uint32_t(Stepping::_segments) > SEG_CAPACITY ? uint32_t(Stepping::_segments) : SEG_CAPACITY;
     seg_time_budget = uint32_t(Stepping::_segments - 1) * (Stepping::fStepperTimer / ACCELERATION_TICKS_PER_SECOND);
+    {
+        uint64_t us   = uint64_t(2 * Stepping::_pulseUsecs + ISR_MARGIN_US);
+        min_isr_ticks = uint32_t((uint64_t(Stepping::fStepperTimer) * us + 999999) / 1000000);
+        uint32_t eng  = Stepping::maxPulsesPerSec();  // the engine's own limit, if lower
+        if (eng && Stepping::fStepperTimer / eng > min_isr_ticks) {
+            min_isr_ticks = Stepping::fStepperTimer / eng;
+        }
+        MotionStats::setMinPeriod(min_isr_ticks, Stepping::fStepperTimer);
+    }
     st_block_buffer = new st_block_t[seg_cap - 1];
     if (segment_buffer) {
         delete[] segment_buffer;
@@ -1032,6 +1052,10 @@ void Stepper::prep_buffer() {
                 break;
             }
             timerTicks >>= 1;
+        }
+        if (level == 0 && timerTicks < min_isr_ticks) {
+            timerTicks = min_isr_ticks;  // faster than the engine can step: see min_isr_ticks
+            MotionStats::rateCapped();
         }
         prep_segment->amass_level = level;
         prep_segment->n_step <<= level;
