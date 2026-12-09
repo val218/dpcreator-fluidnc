@@ -14,8 +14,6 @@
 #include <cstdlib>
 #include <strings.h>
 #include <algorithm>
-#include <atomic>
-#include <mutex>
 
 namespace {
     const char* DIR   = "/.dpc";
@@ -27,9 +25,8 @@ namespace {
     uint32_t          _lastTick  = 0;
     uint32_t          _msRun     = 0, _msSpin = 0;
     volatile bool     _dirty     = false;
-    volatile uint32_t _lastSave  = 0;
-    std::atomic<bool> _loaded { false };  // set by the protocol task once the card was read
-    std::mutex        _saveMx;            // save(): polling task (every 5 min) and protocol task (job end)
+    uint32_t          _lastSave  = 0;
+    bool              _loaded    = false;
 
     int64_t     _epochAtBoot = 0;  // unix time at millis() == 0, 0 = unknown
     std::string _jobPath;
@@ -46,14 +43,12 @@ namespace {
     }
 
     void load() {
+        _loaded = true;
         try {
             FileStream f(STATS, "r", SD);
             char       b[160] = {};
             int        n      = f.read(b, sizeof(b) - 1);
-            if (n <= 0) {
-                _loaded = true;
-                return;
-            }
+            if (n <= 0) return;
             b[n]      = '\0';
             auto get  = [&](const char* k) -> uint32_t {
                 const char* p = strstr(b, k);
@@ -64,11 +59,9 @@ namespace {
             _service = get("service=");
             _jobs    = get("jobs=");
         } catch (...) {}
-        _loaded = true;  // after reading: the polling task saves only from then on
     }
 
     void save() {
-        std::lock_guard<std::mutex> lk(_saveMx);
         make_dir();
         try {
             FileStream f(STATS, "w", SD);
@@ -99,7 +92,6 @@ void stats_poll() {
     if (dt < 200) return;
     _lastTick = now;
     if (dt > 5000) return;  // stalled / just started: do not count
-    if (_loaded && _dirty && now - _lastSave > 300000) save();  // every 5 minutes while counting
     if (state_is(State::Cycle)) {
         _msRun += dt;
         if (_msRun >= 1000) { _run = _run + _msRun / 1000; _msRun %= 1000; _dirty = true; }
@@ -118,9 +110,7 @@ void stats_poll() {
 
 void stats_save_if_due() {
     if (!_loaded) load();  // first pass after boot (SD is mounted by then)
-    // The 5-minute save is done by the polling task (stats_poll()): an SD
-    // write here, on the task that fills the step segment buffer, could let
-    // the buffer run empty during a job (R3 Monitor, Dec 2026).
+    if (_dirty && millis() - _lastSave > 300000) save();  // every 5 minutes while counting
 }
 
 void stats_job_start(const std::string& path) {

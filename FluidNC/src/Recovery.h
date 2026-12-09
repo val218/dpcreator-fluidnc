@@ -29,7 +29,7 @@
 class Channel;
 
 void recov_init();                                              // at boot
-void recov_flush();  // polling task, every pass: writes the latest record handed over by save()
+void recov_flush();  // polling task, every pass: writes the periodic record handed over during a job
 void recov_poll();                                              // protocol task, every pass
 void recov_job_start(Channel* file, const std::string& path);   // just before Job::nest of an SD file job
 void recov_job_eof(Channel* ch);                                // a job source reached its end (before unnest)
