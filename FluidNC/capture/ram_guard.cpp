@@ -1,7 +1,7 @@
 // Host build: no internal/PSRAM split on a PC - the RAM guard never holds anything back.
 #include "Driver/ram_guard.h"
 void        ram_guard_init() {}
-void        ram_guard_poll() {}
+void        ram_guard_poll(bool) {}
 bool        ram_tight() { return false; }
 RamInfo     ram_info() { return RamInfo { 64u << 20, 16u << 20, 64u << 20, 64u << 20, 16u << 20, 0, 0, 0, true }; }
 uint32_t    psram_total_kb() { return 8192; }

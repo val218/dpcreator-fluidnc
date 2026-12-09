@@ -86,6 +86,13 @@ namespace {
 #endif
 }
 
+#ifndef IRAM_ATTR
+#    define IRAM_ATTR
+#endif
+const char* IRAM_ATTR wd_where(WdSlot slot) {
+    return _m[slot].where;
+}
+
 void wd_task(WdSlot slot) {
     _m[slot].task = xTaskGetCurrentTaskHandle();
 }

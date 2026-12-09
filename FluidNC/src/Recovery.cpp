@@ -22,6 +22,7 @@
 
 #include <Arduino.h>  // millis
 #include "MotionStats.h"  // $Recovery/Save
+#include <mutex>
 #include <atomic>
 #include <cstdio>
 #include <cstdarg>
@@ -113,17 +114,42 @@ namespace {
         allChannels.print(m.c_str());
     }
 
+    // The record is written by the polling task (recov_flush()), not here on
+    // the protocol task: the protocol task also fills the step segment buffer,
+    // and a LittleFS write (open, truncate, write, close, now and then a block
+    // erase) kept it away long enough for the buffer to run empty - a pause in
+    // the step stream (R3 Monitor, Dec 2026). Only the latest record counts:
+    // save() hands it over, the writer writes the newest one it finds.
+    std::mutex        _wMx;
+    char              _wBuf[400];
+    int               _wLen = 0;
+    uint32_t          _wSeq = 0;               // records handed over (under _wMx)
+    uint32_t          _wDone = 0;              // ... written (polling task only)
+    std::atomic<bool> _writerUp { false };     // the polling task runs recov_flush()
+
+    void write_file(const char* buf, int n) {
+        try {
+            FileStream f(REC_FILE, "w", LocalFS);
+            f.write((const uint8_t*)buf, n);
+        } catch (...) {}
+    }
+
     void save() {
         _savedLine  = _r.line;
         _lastSaveMs = millis();
-        try {
-            FileStream f(REC_FILE, "w", LocalFS);
-            St   s = (_r.st == St::Scanning || _r.st == St::Resuming) ? St::Interrupted : _r.st;
-            char buf[400];
-            int  n = snprintf(buf, sizeof(buf), "REC1\n%s\n%u\n%s\n%s\n", st_name(s), (unsigned)_r.line, _r.reason.c_str(),
-                             _r.path.c_str());
-            f.write((const uint8_t*)buf, std::min(n, (int)sizeof(buf) - 1));
-        } catch (...) {}
+        St   s = (_r.st == St::Scanning || _r.st == St::Resuming) ? St::Interrupted : _r.st;
+        char buf[400];
+        int  n = snprintf(buf, sizeof(buf), "REC1\n%s\n%u\n%s\n%s\n", st_name(s), (unsigned)_r.line, _r.reason.c_str(),
+                         _r.path.c_str());
+        n = std::max(0, std::min(n, (int)sizeof(buf) - 1));
+        if (!_writerUp.load()) {
+            write_file(buf, n);  // at boot, before the polling task runs
+            return;
+        }
+        std::lock_guard<std::mutex> lk(_wMx);
+        memcpy(_wBuf, buf, n);
+        _wLen = n;
+        _wSeq++;
     }
 
     void load() {
@@ -316,6 +342,24 @@ namespace {
         }
         scan_finish();
     }
+}
+
+void recov_flush() {
+    _writerUp = true;
+    char     buf[400];
+    int      n;
+    uint32_t seq;
+    {
+        std::lock_guard<std::mutex> lk(_wMx);
+        if (_wSeq == _wDone) {
+            return;
+        }
+        seq = _wSeq;
+        n   = _wLen;
+        memcpy(buf, _wBuf, n);
+    }
+    write_file(buf, n);
+    _wDone = seq;
 }
 
 void recov_init() {

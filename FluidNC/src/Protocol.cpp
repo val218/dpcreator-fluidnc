@@ -273,9 +273,15 @@ static void heap_monitor_poll() {
     }
     lastSlowSample = getCpuTicks();
 
-    if (size_t maxBlock = platform_max_free_block()) {
-        if (maxBlock < maxBlockLowWater) {
-            maxBlockLowWater = maxBlock;
+    // Not while the machine moves: the walk holds the heap spinlock for a long
+    // time (internal RAM and the 8 MB PSRAM heap), and a malloc() on the
+    // motion core meanwhile spins for that lock with interrupts masked -
+    // holding the step interrupt off (R3 Monitor, Dec 2026).
+    if ((state_is(State::Idle) || state_is(State::Alarm)) && !Job::active()) {
+        if (size_t maxBlock = platform_max_free_block()) {
+            if (maxBlock < maxBlockLowWater) {
+                maxBlockLowWater = maxBlock;
+            }
         }
     }
 
@@ -325,6 +331,8 @@ static void poll_once() {
         teach_poll();  // Record & Retrace: pending Add / Measure once Idle
         wd_mark(WD_POLL, "zadj_poll");
         zadj_poll();  // live Z adjust: job start/end, pending -> active
+        wd_mark(WD_POLL, "recov_flush (recovery record)");
+        recov_flush();  // the job recovery record to flash, off the motion task
         wd_mark(WD_POLL, "stats_poll");
         stats_poll();  // run / spindle hour counters
         wd_mark(WD_POLL, "motion_stats_poll");

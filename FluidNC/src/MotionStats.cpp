@@ -11,9 +11,29 @@
 #include "Machine/MachineConfig.h"
 #include "string_util.h"
 
+#include "WdTrace.h"             // wd_where(): what the watched loops were doing
+
 #include <Arduino.h>  // millis
 #include <cstdio>
 #include <cstring>
+#ifdef ESP_PLATFORM
+#    include <esp_timer.h>
+#    include <freertos/FreeRTOS.h>
+#    include <freertos/task.h>
+#    include <esp_idf_version.h>
+// FreeRTOS's current task per core (tasks.c); read from the ISR, no lock needed
+// for a snapshot. ESP-IDF 5 calls it pxCurrentTCBs, ESP-IDF 4 pxCurrentTCB.
+#    if ESP_IDF_VERSION_MAJOR >= 5
+extern "C" void* volatile pxCurrentTCBs[];
+#        define DPC_CURRENT_TCB pxCurrentTCBs
+#    else
+extern "C" void* volatile pxCurrentTCB[];
+#        define DPC_CURRENT_TCB pxCurrentTCB
+#    endif
+#endif
+#ifndef DRAM_ATTR
+#    define DRAM_ATTR
+#endif
 
 namespace MotionStats {
     volatile uint32_t isr_max_ticks = 0;
@@ -23,6 +43,39 @@ namespace MotionStats {
     volatile uint32_t late_max_ticks = 0;
     volatile uint32_t late_count     = 0;
     uint32_t          late_threshold = 24000;  // 100 us at 240 MHz; set from ticks_per_us in make_commands()
+    volatile uint32_t min_spacing_ticks = 0xFFFFFFFF;
+    volatile int32_t  last_rise         = 0;
+    volatile bool     rise_valid        = false;
+
+    // The last late step-ISR entries (over 100 us), for $SST
+    struct Late {
+        uint32_t    ms;        // time since boot
+        uint32_t    late;      // CPU ticks
+        uint8_t     core;
+        void*       task;      // the task running on that core when the ISR got in
+        const char* proto;     // the protocol task's mark (WdTrace)
+        const char* poll;      // the polling task's mark
+    };
+    constexpr int     LATE_N = 16;
+    DRAM_ATTR Late    late_ring[LATE_N];
+    volatile uint32_t late_seq = 0;  // events recorded (the ring keeps the last LATE_N)
+
+    void IRAM_ATTR lateEvent(uint32_t late_ticks) {
+        Late& e = late_ring[late_seq % LATE_N];
+        e.late  = late_ticks;
+#ifdef ESP_PLATFORM
+        e.ms   = uint32_t(esp_timer_get_time() / 1000);
+        e.core = uint8_t(xPortGetCoreID());
+        e.task = DPC_CURRENT_TCB[e.core];
+#else
+        e.ms   = 0;
+        e.core = 0;
+        e.task = nullptr;
+#endif
+        e.proto  = wd_where(WD_PROTO);
+        e.poll   = wd_where(WD_POLL);
+        late_seq = late_seq + 1;
+    }
 
     namespace {
         EnumSetting*       scurve = nullptr;
@@ -57,9 +110,11 @@ namespace MotionStats {
             isr_max_ticks  = 0;
             isr_sum_ticks  = 0;
             isr_passes     = 0;
-            underruns      = 0;
-            late_max_ticks = 0;
-            late_count     = 0;
+            underruns         = 0;
+            late_max_ticks    = 0;
+            late_count        = 0;
+            late_seq          = 0;
+            min_spacing_ticks = 0xFFFFFFFF;
         }
 
         Error stats(const char* value, AuthenticationLevel auth_level, Channel& out) {
@@ -71,7 +126,7 @@ namespace MotionStats {
                 }
                 return Error::InvalidValue;
             }
-            char     b[200];
+            char     b[320];
             bool     measured     = false;
             uint32_t engine_limit = engineLimit(&measured);
             // ENGINE_LIMIT: what the engine manages - the theory (pulse and
@@ -103,6 +158,36 @@ namespace MotionStats {
             snprintf(b, sizeof(b), "[STEP:UNDERRUNS=%u,ISR_LATE_MAX_US=%.1f,ISR_LATE_OVER_100US=%u,RECOVERY_SAVE=%s]\n", unsigned(underruns),
                      late_max_ticks / tpu, unsigned(late_count), recoverySaves() ? "ON" : "OFF");
             out.print(b);
+
+            // The firmware's own shortest step spacing (rising edge to rising
+            // edge, any step output); 2 x PULSE_US or more is expected.
+            if (min_spacing_ticks != 0xFFFFFFFF) {
+                snprintf(b, sizeof(b), "[STEP:MIN_STEP_SPACING_US=%.2f]\n", min_spacing_ticks / tpu);
+                out.print(b);
+            }
+
+            // The last late ISR entries: when (ms since boot), how late, the
+            // core, the task that was running there, where the protocol and
+            // polling loops were. A steady interval points at the culprit.
+            uint32_t n = late_seq;
+            uint32_t k = n < uint32_t(LATE_N) ? n : uint32_t(LATE_N);
+            for (uint32_t i = n - k; i != n; ++i) {
+                Late e = late_ring[i % LATE_N];
+                char task[20] = "-";
+#ifdef ESP_PLATFORM
+                if (e.task) {
+                    const char* nm = pcTaskGetName(static_cast<TaskHandle_t>(e.task));
+                    int         j  = 0;
+                    for (; nm && j < 16 && nm[j] >= 0x20 && nm[j] < 0x7f; ++j) {
+                        task[j] = nm[j];
+                    }
+                    task[j ? j : 1] = '\0';
+                }
+#endif
+                snprintf(b, sizeof(b), "[STEP:LATE=%u,MS=%u,US=%.0f,CORE=%u,TASK=%s,PROTO=%s,POLL=%s]\n", unsigned(i + 1), unsigned(e.ms),
+                         e.late / tpu, unsigned(e.core), task, e.proto ? e.proto : "-", e.poll ? e.poll : "-");
+                out.print(b);
+            }
 
             // Measured peaks, and what each axis needs at its max_rate_mm_per_min
             auto n_axis = Axes::_numberAxis;
