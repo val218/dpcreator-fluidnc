@@ -44,3 +44,17 @@ bool recov_command(const char* line);                           // $Job/... (pro
 void recov_position_lost();                                     // any task (alarm handling)
 void recov_axes_homed(uint32_t axes);                           // a homing cycle set these axes
 bool recov_pending();  // an interrupted job is kept (or a job runs): DPC-UP updates wait (DpcUp/DpcUpdate.cpp)
+
+// Where the record is kept ($SST line [STEP:REC_STORE=...]).
+struct RecStoreInfo {
+    bool     partition    = false;  // the "recovery" partition; false: recovery.txt on the local file system
+    uint32_t freeKb       = 0;      // erased room left
+    uint32_t sizeKb       = 0;
+    uint32_t erases       = 0;      // sector erases since boot
+    uint32_t forcedErases = 0;      // ... a save had to wait for (no erased room)
+    uint32_t stretch      = 1;      // save interval factor (room running low)
+    uint32_t lastUs       = 0;      // the last save into the partition
+    uint32_t maxUs        = 0;      // the longest since the stats reset
+};
+void recov_store_info(RecStoreInfo& info);
+void recov_store_reset_stats();

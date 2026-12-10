@@ -160,7 +160,7 @@ stepping:
     description: |
       Method used to generate step pulses in firmware. Controller board hardware is designed for either RMT or I2S stepping, so this must match what the board actually wires up -- stepping types cannot be mixed across motors. Choices come from stepTypes[] below.
 
-      RMT drives native GPIO step/direction pins directly using the ESP32 RMT peripheral, with no CPU delay loops; typically used on boards with few motors. TIMED has the same pin requirements as RMT but drives pins from the CPU with delay loops, so there's no reason to prefer it over RMT. I2S_STATIC and I2S_STREAM both drive motors over the I2S-output ("I2SO") shift register bus instead of native GPIOs, to support more motors with fewer pins; they are functionally identical to each other (two names for historical reasons) and require a valid i2so: section elsewhere in the config.
+      RMT drives native GPIO step/direction pins directly using the ESP32 RMT peripheral, with no CPU delay loops; typically used on boards with few motors. TIMED has the same pin requirements as RMT but drives pins from the CPU with delay loops, so there's no reason to prefer it over RMT. RMT_Queued (ESP32-S3, experimental) makes the RMT the step clock: steps are computed up to ~1 ms ahead and played out by the hardware with no timing jitter; the machine reacts to stops up to ~1 ms later. I2S_STATIC and I2S_STREAM both drive motors over the I2S-output ("I2SO") shift register bus instead of native GPIOs, to support more motors with fewer pins; they are functionally identical to each other (two names for historical reasons) and require a valid i2so: section elsewhere in the config.
 
   idle_ms:
     type: integer
@@ -180,6 +180,15 @@ stepping:
     tuning: typical
     description: |
       Duration, in microseconds, of the "on" part of each step pulse; it typically needs an equal "off" duration, so this caps the max step rate at roughly 1000000/(2*pulse_us + dir_delay_us) steps/sec. Too short a pulse won't be registered by some stepper drivers -- check the driver's datasheet if unsure.
+
+  pulse_ns:
+    type: integer
+    min: 0
+    max: 30000
+    default: '0'
+    tuning: typical
+    description: |
+      Step pulse "on" time in nanoseconds, for engine RMT on the ESP32-S3 only (0.1 us resolution, minimum 500); also RMT_Queued. Overrides pulse_us when non-zero, so the pulse can be e.g. 2800 ns instead of a whole 3 us: the max step rate is 1e9/(2*pulse_ns). Other engines ignore it (with a warning). Keep it above the driver's minimum pulse width (DM856: 2.5 us).
 
   dir_delay_us:
     type: integer

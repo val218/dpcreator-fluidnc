@@ -6,6 +6,7 @@ idf_component_register(SRCS AssertionFailed.cpp
                             i2c.cpp
                             littlefs.cpp
                             localfs.cpp
+                            recflash.cpp
                             nvs.cpp
                             PwmPin.cpp
                             random.cpp

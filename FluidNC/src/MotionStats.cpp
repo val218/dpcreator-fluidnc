@@ -12,6 +12,7 @@
 #include "string_util.h"
 
 #include "WdTrace.h"             // wd_where(): what the watched loops were doing
+#include "Recovery.h"            // recov_store_info(): where the record is kept
 
 #include <Arduino.h>  // millis
 #include <cstdio>
@@ -192,6 +193,7 @@ namespace MotionStats {
             rec_write_max     = 0;
             rec_write_slow    = 0;
             rec_write_count   = 0;
+            recov_store_reset_stats();
             rate_capped       = 0;
             min_spacing_ticks = 0xFFFFFFFF;
         }
@@ -211,11 +213,16 @@ namespace MotionStats {
             // ENGINE_LIMIT: what the engine manages - the theory (pulse and
             // direction times) until enough ISR passes are measured, then the
             // lower of the theory and 85 % of 1e6 / ISR_AVG_US. LIMIT_FROM says which.
-            snprintf(b, sizeof(b), "[STEP:ENGINE=%s,PULSE_US=%u,DIR_US=%u,ENGINE_LIMIT=%u,THEORY_LIMIT=%u,LIMIT_FROM=%s,SCURVE=%s]\n",
+            snprintf(b, sizeof(b), "[STEP:ENGINE=%s,PULSE_US=%u,DIR_US=%u,ENGINE_LIMIT=%u,THEORY_LIMIT=%u,LIMIT_FROM=%s,SCURVE=%s,PULSE_NS=%u]\n",
                      engineName(), unsigned(Machine::Stepping::_pulseUsecs), unsigned(Machine::Stepping::_directionDelayUsecs),
                      unsigned(engine_limit), unsigned(Machine::Stepping::maxPulsesPerSec()), measured ? "measured" : "theory",
-                     scurveMode() == 2 ? "Full" : scurveMode() == 1 ? "Light" : "Off");
+                     scurveMode() == 2 ? "Full" : scurveMode() == 1 ? "Light" : "Off", unsigned(Machine::Stepping::pulseNs()));
             out.print(b);
+            if (step_engine_stats) {
+                if (auto es = step_engine_stats()) {
+                    out.print(es);  // [STEP_QUEUE:...] (RMT_Queued)
+                }
+            }
 
             // The stepper ISR runs once per step event (more often at low rates,
             // with AMASS): its longest pass bounds the step event rate.
@@ -259,6 +266,20 @@ namespace MotionStats {
                 // (LittleFS cleanup, >= 20 ms), and the longest
                 snprintf(b, sizeof(b), "[STEP:REC_WRITES=%u,SLOW=%u,MAX_MS=%u,INTERVAL_S=%u]\n", unsigned(rec_write_count),
                          unsigned(rec_write_slow), unsigned(rec_write_max), unsigned(recoveryIntervalMs() / 1000));
+                out.print(b);
+                // Where the record is kept: the recovery partition (saves of
+                // well under 1 ms; FREE_KB of erased room, erased while the
+                // machine stands still; FORCED = erases a save had to wait for,
+                // STRETCH = interval factor while room runs low) or the file.
+                RecStoreInfo ri;
+                recov_store_info(ri);
+                if (ri.partition) {
+                    snprintf(b, sizeof(b), "[STEP:REC_STORE=partition,SIZE_KB=%u,FREE_KB=%u,ERASES=%u,FORCED=%u,STRETCH=%u,LAST_US=%u,MAX_US=%u]\n",
+                             unsigned(ri.sizeKb), unsigned(ri.freeKb), unsigned(ri.erases), unsigned(ri.forcedErases),
+                             unsigned(ri.stretch), unsigned(ri.lastUs), unsigned(ri.maxUs));
+                } else {
+                    snprintf(b, sizeof(b), "[STEP:REC_STORE=file]\n");
+                }
                 out.print(b);
             }
 
@@ -385,7 +406,7 @@ namespace MotionStats {
         // What the check depends on: pulse / direction times and each axis's need
         auto     n_axis = Axes::_numberAxis;
         uint32_t need[MAX_N_AXIS] {};
-        uint32_t sig = 2166136261u ^ Machine::Stepping::_pulseUsecs ^ (Machine::Stepping::_directionDelayUsecs << 8);
+        uint32_t sig = 2166136261u ^ Machine::Stepping::pulseNs() ^ (Machine::Stepping::_directionDelayUsecs << 16);
         for (axis_t a = X_AXIS; a < n_axis && a < MAX_N_AXIS; ++a) {
             auto ax = config->_axes->_axis[a];
             need[a] = ax ? uint32_t(ax->_stepsPerMm * ax->_maxRate / 60.0f) : 0;
