@@ -61,7 +61,16 @@ namespace {
     Scan  _scan;
     Macro _resumeMacro { "resume" };
 
-    const char* REC_FILE = "recovery.txt";  // on the local filesystem
+    // On the local filesystem, in a folder of its own: LittleFS keeps a
+    // folder's entries in one metadata block and now and then compacts it (an
+    // erase plus a copy of every entry). In the root that block also holds the
+    // WebUI files, config.yaml and the uploaded jobs, so the compaction that
+    // the record's 5-second rewrites keep triggering was slow (176-264 ms
+    // measured on the R3) - long enough to empty the step segment buffer. In
+    // its own folder the block holds just the record.
+    const char* REC_DIR      = "/.rec";
+    const char* REC_FILE     = "/.rec/recovery.txt";
+    const char* OLD_REC_FILE = "recovery.txt";  // before Dec 2026: read once, then removed
 
     const char* st_name(St s) {
         switch (s) {
@@ -129,7 +138,25 @@ namespace {
     uint32_t          _wDone = 0;           // ... written or superseded (under _wMx)
     std::atomic<bool> _writerUp { false };  // the polling task runs recov_flush()
 
+    void make_rec_dir() {
+        static bool made = false;
+        if (made) {
+            return;
+        }
+        std::error_code ec;
+        FluidPath       d { REC_DIR, LocalFS, ec };
+        if (!ec) {
+            stdfs::create_directories(d, ec);
+            FluidPath old { OLD_REC_FILE, LocalFS, ec };
+            if (!ec && stdfs::exists(old, ec)) {
+                stdfs::remove(old, ec);  // the record lives in REC_DIR from now on
+            }
+        }
+        made = true;
+    }
+
     void write_file(const char* buf, int n) {
+        make_rec_dir();
         uint32_t t0 = MotionStats::nowMs();
         try {
             FileStream f(REC_FILE, "w", LocalFS);
@@ -172,8 +199,12 @@ namespace {
     }
 
     void load() {
+        // the record's folder first, then where older firmware kept it
+        std::error_code ec;
+        FluidPath       cur { REC_FILE, LocalFS, ec };
+        const char*     file = (!ec && stdfs::exists(cur, ec)) ? REC_FILE : OLD_REC_FILE;
         try {
-            FileStream f(REC_FILE, "r", LocalFS);
+            FileStream f(file, "r", LocalFS);
             char       buf[400] = {};
             int        n        = f.read(buf, sizeof(buf) - 1);
             if (n <= 0) return;
