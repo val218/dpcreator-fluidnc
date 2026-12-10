@@ -132,7 +132,7 @@ namespace {
     uint32_t          _wDone = 0;           // ... written or superseded (under _wMx)
     std::atomic<bool> _writerUp { false };  // the polling task runs recov_flush()
 
-    // The record's home: the "recovery" flash partition (RecStore.h) when the
+    // The record's home: the "jobrec" flash partition (RecStore.h) when the
     // partition table has one - a save then only programs erased flash, well
     // under 1 ms, and erasing waits until the machine stands still. Without it
     // (8 MB layout, or a board updated over the network only, whose table is
@@ -537,7 +537,7 @@ void recov_init() {
     RecFlash* f = recflash_open();
     _useStore   = f && _store.begin(f);
     if (_useStore) {
-        log_info("Recovery: record in the recovery partition (" << _store.pages() / 4 << " KB, " << _store.free_pages() / 4
+        log_info("Recovery: record in the jobrec partition (" << _store.pages() / 4 << " KB, " << _store.free_pages() / 4
                                                                 << " KB erased)");
     }
     load();

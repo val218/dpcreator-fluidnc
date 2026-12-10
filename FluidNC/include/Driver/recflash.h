@@ -1,6 +1,6 @@
 #pragma once
 // The flash partition that holds the job recovery record (RecStore.h).
-// esp32: the data partition labelled "recovery" (16 MB R3 layout); host
+// esp32: the data partition labelled "jobrec" (16 MB R3 layout); host
 // builds: a file next to the program. nullptr when there is none - recovery
 // then keeps its record in the local file system, as before.
 class RecFlash;

@@ -25,7 +25,7 @@
 #include <string>
 #include <vector>
 
-// The flash under the store (esp32: the "recovery" partition; host: a file).
+// The flash under the store (esp32: the "jobrec" partition; host: a file).
 class RecFlash {
 public:
     virtual ~RecFlash() = default;

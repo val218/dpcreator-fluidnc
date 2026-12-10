@@ -24,14 +24,14 @@ bool createme = false;
 // A LittleFS that does not mount must not be formatted when the partition
 // table was just changed under it: the 16 MB R3 layout used to give the file
 // system 9.9 MB and now gives the last 1 MB to the job recovery record
-// ("recovery", right after it). LittleFS cannot shrink, so a 9.9 MB file
+// ("jobrec", right after it). LittleFS cannot shrink, so a 9.9 MB file
 // system refuses to mount in 8.9 MB - and formatting it would lose
 // config.yaml. So: a partition that still holds a LittleFS (its superblock
 // name "littlefs" sits at byte 8 of block 0 or 1) with the recovery partition
 // right behind it is left alone. Any other mount failure formats, as before.
 static bool littlefs_wont_fit(const char* label) {
     const esp_partition_t* fs  = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_ANY, label);
-    const esp_partition_t* rec = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, esp_partition_subtype_t(0x40), "recovery");
+    const esp_partition_t* rec = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, esp_partition_subtype_t(0x40), "jobrec");
     if (!fs || !rec || fs->address + fs->size != rec->address) {
         return false;
     }

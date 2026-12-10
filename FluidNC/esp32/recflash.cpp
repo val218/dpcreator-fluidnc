@@ -1,4 +1,4 @@
-// The "recovery" data partition for RecStore (see Driver/recflash.h).
+// The "jobrec" data partition (job recovery record) for RecStore (see Driver/recflash.h).
 #include "Driver/recflash.h"
 #include "RecStore.h"
 #include "esp_partition.h"
@@ -31,7 +31,7 @@ RecFlash* recflash_open() {
     if (_hold) {
         return nullptr;
     }
-    const esp_partition_t* p = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, REC_SUBTYPE, "recovery");
+    const esp_partition_t* p = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, REC_SUBTYPE, "jobrec");
     if (!p) {
         return nullptr;
     }
