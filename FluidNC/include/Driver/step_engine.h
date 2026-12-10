@@ -70,6 +70,10 @@ typedef struct step_engine {
 // below 1 us (RMT on the ESP32-S3) read it.
 extern uint32_t step_pulse_ns;
 
+// Optional, defined by engines that keep their own statistics (RMT_Queued):
+// one "[...]\n" line for $SST, or nullptr when that engine is not in use.
+const char* step_engine_stats() __attribute__((weak));
+
 // Registered step engines.
 extern std::vector<step_engine_t*> step_engines;
 

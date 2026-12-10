@@ -177,6 +177,13 @@ namespace Configuration {
 
     step_engine* Parser::stepEngineValue() const {
         auto token = string_util::trim(_token._value);
+        // An exact name first: "RMT" must not pick "RMT_Queued" or the other
+        // way round, whatever order the engines registered in.
+        for (auto const engine : step_engines) {
+            if (string_util::equal_ignore_case(token, engine->name)) {
+                return engine;
+            }
+        }
         for (auto const engine : step_engines) {
             if (string_util::starts_with_ignore_case(token, engine->name)) {
                 return engine;

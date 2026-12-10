@@ -24,6 +24,7 @@ namespace Machine {
     uint32_t Stepping::_idleMsecs           = 255;
     uint32_t Stepping::_pulseUsecs          = 4;
     uint32_t Stepping::_pulseNsecs          = 0;
+    bool     Stepping::_batched             = false;
     uint32_t Stepping::_directionDelayUsecs = 0;
     uint32_t Stepping::_disableDelayUsecs   = 0;
 
@@ -67,13 +68,17 @@ namespace Machine {
     }
 
     void Stepping::init() {
+        _batched      = strcmp(_engine->name, "RMT_Queued") == 0;
         step_pulse_ns = 0;
         if (_pulseNsecs) {
-            if (strcmp(_engine->name, "RMT") == 0) {
+            if (strncmp(_engine->name, "RMT", 3) == 0) {  // RMT and RMT_Queued
                 step_pulse_ns = _pulseNsecs;
             } else {
-                log_warn("stepping/pulse_ns works only with engine RMT; using pulse_us");
+                log_warn("stepping/pulse_ns works only with the RMT engines; using pulse_us");
             }
+        }
+        if (_batched) {
+            log_warn("Stepping: RMT_Queued is experimental - test it before use");
         }
         if (step_pulse_ns) {
             log_info("Stepping:" << _engine->name << " Pulse:" << step_pulse_ns << "ns Dsbl Delay:" << _disableDelayUsecs
@@ -224,7 +229,7 @@ void IRAM_ATTR Stepping::step(AxisMask step_mask, AxisMask dir_mask) {
             }
         }
     }
-    if (step_mask) {
+    if (step_mask && !_batched) {
         MotionStats::stepRise(getCpuTicks());  // $SST MIN_STEP_SPACING_US
     }
     _engine->finish_step();
@@ -281,6 +286,9 @@ void Stepping::group(Configuration::HandlerBase& handler) {
     // peripheral, with no CPU delay loops; typically used on boards with few motors.
     // TIMED has the same pin requirements as RMT but drives pins from the CPU with
     // delay loops, so there's no reason to prefer it over RMT.
+    // RMT_Queued (ESP32-S3, experimental) makes the RMT the step clock: steps are
+    // computed up to ~1 ms ahead and played out by the hardware with no timing
+    // jitter; the machine reacts to stops up to ~1 ms later.
     // I2S_STATIC and I2S_STREAM both drive motors over the I2S-output ("I2SO") shift
     // register bus instead of native GPIOs, to support more motors with fewer pins;
     // they are functionally identical to each other (two names for historical reasons)
@@ -309,7 +317,7 @@ void Stepping::group(Configuration::HandlerBase& handler) {
     // @default 0
     // @tuning typical
     // Step pulse "on" time in nanoseconds, for engine RMT on the ESP32-S3 only
-    // (0.1 us resolution, minimum 500). Overrides pulse_us when non-zero, so the
+    // (0.1 us resolution, minimum 500); also RMT_Queued. Overrides pulse_us when non-zero, so the
     // pulse can be e.g. 2800 ns instead of a whole 3 us: the max step rate is
     // 1e9/(2*pulse_ns). Other engines ignore it (with a warning). Keep it above
     // the driver's minimum pulse width (DM856: 2.5 us).

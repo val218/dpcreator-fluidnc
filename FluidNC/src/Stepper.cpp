@@ -276,7 +276,7 @@ bool IRAM_ATTR Stepper::pulse_func() {
         return false;
     }
     int32_t isr_t0 = getCpuTicks();  // $Stepping/Stats: how long a pass takes
-    if (isr_gap_valid) {
+    if (isr_gap_valid && !Stepping::_batched) {
         MotionStats::isrGap(uint32_t(isr_t0 - isr_last_entry), isr_period_now > isr_period_before ? isr_period_now : isr_period_before);
         isr_period_before = isr_period_now;
     }

@@ -182,6 +182,11 @@ namespace MotionStats {
                      unsigned(engine_limit), unsigned(Machine::Stepping::maxPulsesPerSec()), measured ? "measured" : "theory",
                      scurveMode() == 2 ? "Full" : scurveMode() == 1 ? "Light" : "Off", unsigned(Machine::Stepping::pulseNs()));
             out.print(b);
+            if (step_engine_stats) {
+                if (auto es = step_engine_stats()) {
+                    out.print(es);  // [STEP_QUEUE:...] (RMT_Queued)
+                }
+            }
 
             // The stepper ISR runs once per step event (more often at low rates,
             // with AMASS): its longest pass bounds the step event rate.
