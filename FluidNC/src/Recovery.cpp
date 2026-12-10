@@ -130,11 +130,12 @@ namespace {
     std::atomic<bool> _writerUp { false };  // the polling task runs recov_flush()
 
     void write_file(const char* buf, int n) {
-        MotionStats::noteRecoveryWrite();
+        uint32_t t0 = MotionStats::nowMs();
         try {
             FileStream f(REC_FILE, "w", LocalFS);
             f.write((const uint8_t*)buf, n);
         } catch (...) {}
+        MotionStats::noteRecoveryWrite(t0, MotionStats::nowMs() - t0);  // after close: the commit is in it
     }
 
     int format(char* buf, size_t cap) {
@@ -434,7 +435,7 @@ void recov_poll() {
             } else if (!hold) {
                 _holdSaved = false;
             }
-            if (saves && _r.line != _savedLine && millis() - _lastSaveMs > 5000) save_later();
+            if (saves && _r.line != _savedLine && millis() - _lastSaveMs > MotionStats::recoveryIntervalMs()) save_later();
         } else if (_eof == _file) {
             // Reached the end of the file: finished, nothing to recover.
             stats_job_end("done", _r.line);

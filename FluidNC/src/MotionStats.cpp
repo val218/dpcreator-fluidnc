@@ -58,11 +58,24 @@ namespace MotionStats {
         int32_t  line;    // line number of the block being prepared (-1: none)
         uint16_t queued;  // planner blocks waiting
         bool     prep;    // segment preparation was inside a block
+        // Taken when the underrun happened (ms before it; -1 = none yet):
+        int32_t  rec;     // the last recovery-record write started
+        int32_t  slow;    // the last slow one (>= SLOW_WRITE_MS: LittleFS cleanup)
+        int32_t  stats;   // the last SD hour-counter write
+        int32_t  job;     // the job started
     };
     constexpr int     UNDER_N = 16;
     DRAM_ATTR Under   under_ring[UNDER_N];
     volatile uint32_t under_seq = 0;
     volatile uint32_t job_start_ms = 0, job_end_ms = 0, rec_write_ms = 0, stats_write_ms = 0;
+    // Recovery-record writes: how long they take. A slow one is LittleFS
+    // compacting its metadata block (an erase) - what the step buffer has to
+    // ride out.
+    const uint32_t    SLOW_WRITE_MS   = 20;
+    volatile uint32_t slow_write_ms   = 0;  // when the last slow write started
+    volatile uint32_t rec_write_max   = 0;  // longest write, ms (reset with the stats)
+    volatile uint32_t rec_write_slow  = 0;  // slow writes (reset with the stats)
+    volatile uint32_t rec_write_count = 0;
 
     static inline uint32_t IRAM_ATTR now_ms() {
 #ifdef ESP_PLATFORM
@@ -72,16 +85,33 @@ namespace MotionStats {
 #endif
     }
 
+    static inline int32_t IRAM_ATTR ago(uint32_t now, uint32_t t) { return t && now >= t ? int32_t(now - t) : -1; }
+
     void IRAM_ATTR underrunEvent(int32_t line, uint32_t queued, bool prep) {
         Under& u = under_ring[under_seq % UNDER_N];
         u.ms     = now_ms();
+        u.rec    = ago(u.ms, rec_write_ms);
+        u.slow   = ago(u.ms, slow_write_ms);
+        u.stats  = ago(u.ms, stats_write_ms);
+        u.job    = ago(u.ms, job_start_ms);
         u.line   = line;
         u.queued = uint16_t(queued > 0xffff ? 0xffff : queued);
         u.prep   = prep;
         under_seq = under_seq + 1;
     }
     void noteJob(bool start) { (start ? job_start_ms : job_end_ms) = now_ms(); }
-    void noteRecoveryWrite() { rec_write_ms = now_ms(); }
+    void noteRecoveryWrite(uint32_t start_ms, uint32_t dur_ms) {
+        rec_write_ms    = start_ms ? start_ms : 1;
+        rec_write_count = rec_write_count + 1;
+        if (dur_ms > rec_write_max) {
+            rec_write_max = dur_ms;
+        }
+        if (dur_ms >= SLOW_WRITE_MS) {
+            slow_write_ms  = rec_write_ms;
+            rec_write_slow = rec_write_slow + 1;
+        }
+    }
+    uint32_t nowMs() { return now_ms(); }
     void noteStatsWrite() { stats_write_ms = now_ms(); }
 
     // The last late step-ISR entries (over 100 us), for $SST
@@ -117,6 +147,7 @@ namespace MotionStats {
     namespace {
         EnumSetting*       scurve = nullptr;
         EnumSetting*       recSave = nullptr;
+        IntSetting*        recInterval = nullptr;
         // at least this many ISR passes before the average counts as measured
         const uint32_t     MEASURED_PASSES = 20000;
         const enum_opt_t   scurveOptions = { { "Off", 0 }, { "Light", 1 }, { "Full", 2 } };
@@ -158,6 +189,9 @@ namespace MotionStats {
             late_count        = 0;
             late_seq          = 0;
             under_seq         = 0;
+            rec_write_max     = 0;
+            rec_write_slow    = 0;
+            rec_write_count   = 0;
             rate_capped       = 0;
             min_spacing_ticks = 0xFFFFFFFF;
         }
@@ -215,13 +249,17 @@ namespace MotionStats {
                 uint32_t k = n < uint32_t(UNDER_N) ? n : uint32_t(UNDER_N);
                 for (uint32_t i = n - k; i != n; ++i) {
                     Under u   = under_ring[i % UNDER_N];
-                    auto  rel = [&](uint32_t t) { return t && u.ms >= t ? long(u.ms - t) : -1L; };
                     long  end = job_end_ms > job_start_ms && job_end_ms >= u.ms ? long(job_end_ms - u.ms) : -1L;
-                    snprintf(b, sizeof(b), "[STEP:UNDERRUN=%u,MS=%u,JOB=%ld,END=%ld,REC=%ld,STATS=%ld,LINE=%ld,QUEUED=%u,PREP=%u]\n",
-                             unsigned(i + 1), unsigned(u.ms), rel(job_start_ms), end, rel(rec_write_ms), rel(stats_write_ms),
-                             long(u.line), unsigned(u.queued), unsigned(u.prep));
+                    snprintf(b, sizeof(b), "[STEP:UNDERRUN=%u,MS=%u,JOB=%ld,END=%ld,REC=%ld,CLEAN=%ld,STATS=%ld,LINE=%ld,QUEUED=%u,PREP=%u]\n",
+                             unsigned(i + 1), unsigned(u.ms), long(u.job), end, long(u.rec), long(u.slow), long(u.stats), long(u.line),
+                             unsigned(u.queued), unsigned(u.prep));
                     out.print(b);
                 }
+                // Recovery-record writes since the reset: how many, how many slow
+                // (LittleFS cleanup, >= 20 ms), and the longest
+                snprintf(b, sizeof(b), "[STEP:REC_WRITES=%u,SLOW=%u,MAX_MS=%u,INTERVAL_S=%u]\n", unsigned(rec_write_count),
+                         unsigned(rec_write_slow), unsigned(rec_write_max), unsigned(recoveryIntervalMs() / 1000));
+                out.print(b);
             }
 
             // Segments stretched because they asked for more than the engine can
@@ -310,7 +348,8 @@ namespace MotionStats {
     }
 
     int  scurveMode() { return scurve ? scurve->get() : 0; }
-    bool recoverySaves() { return !recSave || recSave->get() != 0; }
+    bool     recoverySaves() { return !recSave || recSave->get() != 0; }
+    uint32_t recoveryIntervalMs() { return uint32_t(recInterval ? recInterval->get() : 5) * 1000u; }
 
     uint32_t engineLimit(bool* measured) {
         uint32_t theory = Machine::Stepping::_engine ? Machine::Stepping::maxPulsesPerSec() : 0;
@@ -376,6 +415,10 @@ namespace MotionStats {
         // Job recovery writes the running line to flash every 5 s and at a hold.
         // OFF stops those writes while a job runs (A/B test for step-stream pauses).
         recSave = new EnumSetting("Job recovery saves while a job runs", EXTENDED, WG, NULL, "Recovery/Save", 1, &onoffOptions);
+        // Seconds between the periodic recovery saves while a job runs. Every
+        // ~28 saves LittleFS compacts the record's metadata block (an erase):
+        // fewer saves, fewer of those stalls; a power cut loses up to this much.
+        recInterval = new IntSetting("Seconds between job recovery saves", EXTENDED, WG, NULL, "Recovery/Interval", 5, 1, 600);
     }
 
     void make_commands() {
