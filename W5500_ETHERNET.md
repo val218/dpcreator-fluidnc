@@ -1324,10 +1324,18 @@ overlap a VFD command or an I/O module's poll on the wire.
   what the step interrupt actually ran). Without it a step rate
   above that kept the step interrupt running back to back and the interrupt
   watchdog restarted the board.
-  `[STEP:UNDERRUN=n,MS=…,JOB=…,END=…,REC=…,STATS=…,LINE=…,QUEUED=…,PREP=…]`:
-  the last 16 underruns - ms since boot, since the job started, before it
-  ended, since the last recovery-record write and SD hour-counter write
-  (-1 = none), the line being prepared, planner blocks queued.
+  `[STEP:UNDERRUN=n,MS=…,JOB=…,END=…,REC=…,CLEAN=…,STATS=…,LINE=…,QUEUED=…,PREP=…]`:
+  the last 16 underruns - ms since boot; then, taken when the underrun
+  happened, ms since the job started, before it ended, since the last
+  recovery-record write, the last *slow* one (CLEAN: >= 20 ms, LittleFS
+  compacting the record's metadata block) and the last SD hour-counter
+  write (-1 = none); the line being prepared, planner blocks queued.
+  `[STEP:REC_WRITES=…,SLOW=…,MAX_MS=…,INTERVAL_S=…]`: recovery-record
+  writes since the reset, how many were slow, the longest one.
+- `$Recovery/Interval` (seconds, default 5): time between the periodic
+  recovery saves while a job runs. Every ~28 saves LittleFS compacts the
+  record's metadata block; fewer saves mean fewer of those stalls, and a
+  power cut loses up to this much progress.
   `[STEP:MIN_STEP_SPACING_US=…]`: the shortest time between two step pulses
   (rising edge to rising edge, any output) as the firmware made them - at
   least 2 × PULSE_US is expected; compare with the R3 Monitor.
