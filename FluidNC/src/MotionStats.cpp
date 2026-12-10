@@ -12,6 +12,7 @@
 #include "string_util.h"
 
 #include "WdTrace.h"             // wd_where(): what the watched loops were doing
+#include "Recovery.h"            // recov_store_info(): where the record is kept
 
 #include <Arduino.h>  // millis
 #include <cstdio>
@@ -192,6 +193,7 @@ namespace MotionStats {
             rec_write_max     = 0;
             rec_write_slow    = 0;
             rec_write_count   = 0;
+            recov_store_reset_stats();
             rate_capped       = 0;
             min_spacing_ticks = 0xFFFFFFFF;
         }
@@ -259,6 +261,20 @@ namespace MotionStats {
                 // (LittleFS cleanup, >= 20 ms), and the longest
                 snprintf(b, sizeof(b), "[STEP:REC_WRITES=%u,SLOW=%u,MAX_MS=%u,INTERVAL_S=%u]\n", unsigned(rec_write_count),
                          unsigned(rec_write_slow), unsigned(rec_write_max), unsigned(recoveryIntervalMs() / 1000));
+                out.print(b);
+                // Where the record is kept: the recovery partition (saves of
+                // well under 1 ms; FREE_KB of erased room, erased while the
+                // machine stands still; FORCED = erases a save had to wait for,
+                // STRETCH = interval factor while room runs low) or the file.
+                RecStoreInfo ri;
+                recov_store_info(ri);
+                if (ri.partition) {
+                    snprintf(b, sizeof(b), "[STEP:REC_STORE=partition,SIZE_KB=%u,FREE_KB=%u,ERASES=%u,FORCED=%u,STRETCH=%u,LAST_US=%u,MAX_US=%u]\n",
+                             unsigned(ri.sizeKb), unsigned(ri.freeKb), unsigned(ri.erases), unsigned(ri.forcedErases),
+                             unsigned(ri.stretch), unsigned(ri.lastUs), unsigned(ri.maxUs));
+                } else {
+                    snprintf(b, sizeof(b), "[STEP:REC_STORE=file]\n");
+                }
                 out.print(b);
             }
 

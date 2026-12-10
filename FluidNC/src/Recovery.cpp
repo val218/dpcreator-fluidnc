@@ -23,6 +23,8 @@
 #include <Arduino.h>  // millis
 #include "MotionStats.h"  // $Recovery/Save
 #include "Stepper.h"      // buffered_us(): defer the periodic write
+#include "RecStore.h"     // the record in a partition of its own
+#include "Driver/recflash.h"
 #include <mutex>
 #include <atomic>
 #include <cstdio>
@@ -30,6 +32,7 @@
 #include <cstring>
 #include <cmath>
 #include <algorithm>
+#include <vector>
 
 namespace {
     enum class St { None, Running, Interrupted, Scanning, Resuming };
@@ -129,6 +132,17 @@ namespace {
     uint32_t          _wDone = 0;           // ... written or superseded (under _wMx)
     std::atomic<bool> _writerUp { false };  // the polling task runs recov_flush()
 
+    // The record's home: the "recovery" flash partition (RecStore.h) when the
+    // partition table has one - a save then only programs erased flash, well
+    // under 1 ms, and erasing waits until the machine stands still. Without it
+    // (8 MB layout, or a board updated over the network only, whose table is
+    // unchanged) the record stays in recovery.txt on the local file system.
+    RecStore _store;
+    bool     _useStore   = false;
+    uint32_t _saveMaxUs  = 0;  // longest save into the partition (erase included, if one was needed)
+    uint32_t _saveLastUs = 0;
+    uint32_t _forcedErases = 0;  // erases a save had to wait for (no erased room left)
+
     void write_file(const char* buf, int n) {
         uint32_t t0 = MotionStats::nowMs();
         try {
@@ -136,6 +150,31 @@ namespace {
             f.write((const uint8_t*)buf, n);
         } catch (...) {}
         MotionStats::noteRecoveryWrite(t0, MotionStats::nowMs() - t0);  // after close: the commit is in it
+    }
+
+    // Into the partition; erases first only when no erased room is left
+    // (normally the idle eraser in recov_flush() keeps room ready). A partition
+    // that cannot take the record any more: back to the file, so nothing is lost.
+    void write_record(const char* buf, int n) {
+        if (!_useStore) {
+            write_file(buf, n);
+            return;
+        }
+        uint32_t t0 = MotionStats::nowMs();
+        uint32_t u0 = micros();
+        if (!_store.fits(uint32_t(n))) {
+            _forcedErases++;
+            _store.erase_one();
+        }
+        bool ok     = _store.append(buf, uint32_t(n));
+        _saveLastUs = micros() - u0;
+        _saveMaxUs  = std::max(_saveMaxUs, _saveLastUs);
+        MotionStats::noteRecoveryWrite(t0, MotionStats::nowMs() - t0);
+        if (!ok) {
+            log_error("Recovery: the recovery partition does not take the record; using the file system");
+            _useStore = false;
+            write_file(buf, n);
+        }
     }
 
     int format(char* buf, size_t cap) {
@@ -152,7 +191,7 @@ namespace {
         int  n = format(buf, sizeof(buf));
         std::lock_guard<std::mutex> lk(_wMx);
         _wDone = _wSeq;  // a periodic record not written yet: this one is newer
-        write_file(buf, n);
+        write_record(buf, n);
     }
 
     // The periodic progress record: handed to the polling task.
@@ -171,33 +210,92 @@ namespace {
         _wSeq++;
     }
 
-    void load() {
+    // A record as saved: "REC1\n<state>\n<line>\n<reason>\n<path>\n". The
+    // fields are split at every newline, empty ones included: a job that is
+    // running has no reason yet, and before Dec 2026 strtok_r() skipped that
+    // empty field, so the record of a job cut off by a power loss was not
+    // recognised and nothing was offered for recovery.
+    bool parse(char* buf) {
+        char* f[5] = {};
+        char* p    = buf;
+        for (int i = 0; i < 5; i++) {
+            char* nl = strchr(p, '\n');
+            if (!nl) {
+                return false;
+            }
+            *nl  = '\0';
+            f[i] = p;
+            p    = nl + 1;
+        }
+        const char *tag = f[0], *st = f[1], *line = f[2], *why = f[3], *path = f[4];
+        if (strcmp(tag, "REC1") || !*path) {
+            return false;
+        }
+        if (!strcmp(st, "running")) {
+            // The controller restarted while the job ran: power loss or a crash.
+            _r.st     = St::Interrupted;
+            _r.reason = "power off / restart";
+        } else if (!strcmp(st, "interrupted")) {
+            _r.st     = St::Interrupted;
+            _r.reason = why;
+        } else {
+            return false;
+        }
+        _r.line = strtoul(line, nullptr, 10);
+        _r.path = path;
+        return true;
+    }
+
+    bool read_file(std::string& out) {
         try {
             FileStream f(REC_FILE, "r", LocalFS);
             char       buf[400] = {};
             int        n        = f.read(buf, sizeof(buf) - 1);
-            if (n <= 0) return;
-            buf[n] = '\0';
-            char* save;
-            char* tag   = strtok_r(buf, "\n", &save);
-            char* st    = strtok_r(nullptr, "\n", &save);
-            char* line  = strtok_r(nullptr, "\n", &save);
-            char* why   = strtok_r(nullptr, "\n", &save);
-            char* path  = strtok_r(nullptr, "\n", &save);
-            if (!tag || strcmp(tag, "REC1") || !st || !line || !why || !path) return;
-            if (!strcmp(st, "running")) {
-                // The controller restarted while the job ran: power loss or a crash.
-                _r.st     = St::Interrupted;
-                _r.reason = "power off / restart";
-            } else if (!strcmp(st, "interrupted")) {
-                _r.st     = St::Interrupted;
-                _r.reason = why;
-            } else {
-                return;
+            if (n <= 0) {
+                return false;
             }
-            _r.line = strtoul(line, nullptr, 10);
-            _r.path = path;
+            out.assign(buf, n);
+            return true;
         } catch (...) {}
+        return false;
+    }
+
+    void remove_file() {
+        std::error_code ec;
+        FluidPath       fp { REC_FILE, LocalFS, ec };
+        if (!ec) {
+            stdfs::remove(fp, ec);
+        }
+    }
+
+    void load() {
+        std::string rec;
+        if (_useStore) {
+            // recovery.txt next to the partition: written by firmware without
+            // partition support, so newer than anything in the partition (this
+            // firmware removes it once moved). Move it into the partition.
+            if (read_file(rec)) {
+                // At boot the machine stands still: erasing now is harmless
+                // (a freshly flashed partition holds old file system blocks).
+                if (!_store.fits(uint32_t(rec.size()))) {
+                    _store.erase_one();
+                }
+                if (_store.append(rec.data(), uint32_t(rec.size()))) {
+                    remove_file();
+                    log_info("Recovery: record moved from recovery.txt into the recovery partition");
+                }
+            } else {
+                _store.latest(rec);
+            }
+        } else {
+            read_file(rec);
+        }
+        if (rec.empty()) {
+            return;
+        }
+        std::vector<char> buf(rec.begin(), rec.end());
+        buf.push_back('\0');
+        parse(buf.data());
     }
 
     void scan_stop() {
@@ -372,28 +470,76 @@ namespace {
 static const uint32_t REC_MIN_BUFFERED_US = 80000;
 static const uint32_t REC_MAX_DEFER_MS    = 20000;
 
+// The save interval ($Recovery/Interval), stretched while the partition's
+// erased room runs low (a long job without a stop to erase in): x2 below half
+// free, x4 below a quarter, x8 below an eighth (RecStore::interval_factor()).
+static uint32_t recov_interval_ms() {
+    uint32_t ms = MotionStats::recoveryIntervalMs();
+    return _useStore ? ms * _store.interval_factor() : ms;
+}
+
+// Is the machine standing still, with nothing about to move? Then a sector
+// erase of the recovery partition (25-300 ms with the flash cache off) cannot
+// starve the step stream: nothing is being stepped. A jog or a job sent
+// meanwhile just starts that much later.
+static bool still_for(uint32_t ms) {
+    static uint32_t since = 0;
+    bool still = (state_is(State::Idle) || state_is(State::Alarm) || state_is(State::ConfigAlarm) || state_is(State::Sleep)) &&
+                 !Job::active() && plan_queued_blocks() == 0 && Stepper::buffered_us() == 0;
+    uint32_t now = millis();
+    if (!still) {
+        since = 0;
+        return false;
+    }
+    if (!since) {
+        since = now | 1;
+    }
+    return now - since >= ms;
+}
+
+static const uint32_t ERASE_STILL_MS = 1000;  // standing still this long before erasing
+static const uint32_t ERASE_GAP_MS   = 100;   // between two erases: the R3 stays responsive
+
 void recov_flush() {
     _writerUp = true;
     static uint32_t pendingSince = 0;
+    static uint32_t lastErase    = 0;
+    const bool still = still_for(ERASE_STILL_MS);  // every pass, so "since when" stays current
     std::lock_guard<std::mutex> lk(_wMx);
+    uint32_t now = millis();
     if (_wSeq == _wDone) {
         pendingSince = 0;
+        // Nothing to save: erase used sectors of the partition ahead of time,
+        // one per pass, only while the machine stands still.
+        if (_useStore && still && now - lastErase >= ERASE_GAP_MS && _store.has_dirty()) {
+            _store.erase_one();
+            lastErase = millis();
+        }
         return;
     }
-    uint32_t now = millis();
     if (!pendingSince) {
         pendingSince = now | 1;
     }
-    if (state_is(State::Cycle) && Stepper::buffered_us() < REC_MIN_BUFFERED_US && now - pendingSince < REC_MAX_DEFER_MS) {
+    // A save into erased partition flash takes well under a millisecond: no
+    // need to wait. A save that needs an erase first (no erased room left) or
+    // goes to the file system waits for enough buffered motion, as before.
+    bool slow = !_useStore || !_store.fits(uint32_t(_wLen));
+    if (slow && state_is(State::Cycle) && Stepper::buffered_us() < REC_MIN_BUFFERED_US && now - pendingSince < REC_MAX_DEFER_MS) {
         return;  // not enough motion buffered to ride out the flash write
     }
-    write_file(_wBuf, _wLen);
+    write_record(_wBuf, _wLen);
     _wDone       = _wSeq;
     pendingSince = 0;
 }
 
 void recov_init() {
     recov_position_lost();  // power-up: the machine may have been moved while off
+    RecFlash* f = recflash_open();
+    _useStore   = f && _store.begin(f);
+    if (_useStore) {
+        log_info("Recovery: record in the recovery partition (" << _store.pages() / 4 << " KB, " << _store.free_pages() / 4
+                                                                << " KB erased)");
+    }
     load();
     if (_r.st == St::Interrupted) {
         save();  // "running" -> "interrupted"
@@ -435,7 +581,7 @@ void recov_poll() {
             } else if (!hold) {
                 _holdSaved = false;
             }
-            if (saves && _r.line != _savedLine && millis() - _lastSaveMs > MotionStats::recoveryIntervalMs()) save_later();
+            if (saves && _r.line != _savedLine && millis() - _lastSaveMs > recov_interval_ms()) save_later();
         } else if (_eof == _file) {
             // Reached the end of the file: finished, nothing to recover.
             stats_job_end("done", _r.line);
@@ -561,4 +707,19 @@ void recov_axes_homed(uint32_t axes) {
 
 bool recov_pending() {
     return _r.st != St::None;  // interrupted, being worked on, or a job running
+}
+
+void recov_store_info(RecStoreInfo& i) {
+    i.partition    = _useStore;
+    i.freeKb       = _useStore ? _store.free_pages() / 4 : 0;
+    i.sizeKb       = _useStore ? _store.pages() / 4 : 0;
+    i.erases       = _useStore ? _store.erases() : 0;
+    i.forcedErases = _forcedErases;
+    i.stretch      = _useStore ? _store.interval_factor() : 1;
+    i.lastUs       = _saveLastUs;
+    i.maxUs        = _saveMaxUs;
+}
+
+void recov_store_reset_stats() {
+    _saveMaxUs = 0;
 }
