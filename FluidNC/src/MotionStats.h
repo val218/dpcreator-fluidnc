@@ -17,7 +17,8 @@
 
 namespace MotionStats {
     int  scurveMode();  // 0 Off, 1 Light, 2 Full
-    bool recoverySaves();  // $Recovery/Save
+    bool     recoverySaves();       // $Recovery/Save
+    uint32_t recoveryIntervalMs();  // $Recovery/Interval (s), as ms
     void make_settings();
     void make_commands();
     // Polling task: warns when an axis needs more steps/s at its max rate than the
@@ -56,7 +57,8 @@ namespace MotionStats {
     }
     // Task context: things an underrun may line up with ($SST UNDERRUN lines)
     void noteJob(bool start);       // a file job started / ended
-    void noteRecoveryWrite();       // the job recovery record went to flash
+    void     noteRecoveryWrite(uint32_t start_ms, uint32_t dur_ms);  // a job recovery record went to flash
+    uint32_t nowMs();                                               // the clock those use
     void noteStatsWrite();          // the hour counters went to the SD card
 
     // From the stepper ISR, at entry while stepping: the time since the previous
