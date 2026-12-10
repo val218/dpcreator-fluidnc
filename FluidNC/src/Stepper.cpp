@@ -331,7 +331,7 @@ bool IRAM_ATTR Stepper::pulse_func() {
             // An underrun when the cycle still has motion that is not in the
             // segment buffer yet: the steps stop until it is refilled.
             if (state_is(State::Cycle) && (pl_block != NULL || plan_has_blocks())) {
-                MotionStats::underrun();
+                MotionStats::underrun(pl_block ? pl_block->line_number : -1, plan_queued_blocks(), pl_block != NULL);
             }
             isr_gap_valid = false;
             MotionStats::stepStop();
@@ -511,6 +511,15 @@ void Stepper::rewind_restore() {
 
 void Stepper::rewind_forget() {
     rewind_saved = false;
+}
+
+// Motion time in the segment buffer (us): the recovery writer waits for
+// enough of it before a flash write (which stalls segment preparation).
+uint32_t Stepper::buffered_us() {
+    if (!Stepping::fStepperTimer) {
+        return 0;
+    }
+    return uint32_t(uint64_t(seg_time_in - seg_time_out) * 1000000u / Stepping::fStepperTimer);
 }
 
 bool Stepper::running() {
@@ -1071,6 +1080,12 @@ void Stepper::prep_buffer() {
         if (level == 0 && timerTicks < min_isr_ticks) {
             timerTicks = min_isr_ticks;  // faster than the engine can step: see min_isr_ticks
             MotionStats::rateCapped();
+        }
+        // The step event rate the ISR actually runs this segment at (timer
+        // ticks are whole numbers, AMASS divides the events): $SST PEAK_SENT
+        if (timerTicks) {
+            float sentRate = float(Machine::Stepping::fStepperTimer) / (float(timerTicks > 0xffff ? 0xffff : timerTicks) * float(1u << level));
+            MotionStats::segmentSent(sentRate, pl_block->steps, pl_block->step_event_count, Axes::_numberAxis);
         }
         prep_segment->amass_level = level;
         prep_segment->n_step <<= level;

@@ -18,6 +18,7 @@
 static plan_block_t* block_buffer = nullptr;  // A ring buffer for motion instructions
 static uint8_t       block_buffer_tail;       // Index of the block to process now
 static uint8_t       block_buffer_head;       // Index of the next block to be pushed
+static uint32_t      s_planner_blocks = 1;    // config->_planner_blocks, for the ISR
 static uint8_t       next_buffer_head;        // Index of the next buffer head
 static uint8_t       block_buffer_planned;    // Index of the optimally planned block
 
@@ -26,6 +27,7 @@ void plan_init() {
         delete[] block_buffer;
     }
     block_buffer = new plan_block_t[config->_planner_blocks];
+    s_planner_blocks = config->_planner_blocks;
 }
 
 // Define planner variables
@@ -281,6 +283,12 @@ plan_block_t* plan_get_system_motion_block() {
 // underrun count): two byte reads, no lock needed for a yes/no answer.
 bool IRAM_ATTR plan_has_blocks() {
     return block_buffer_head != block_buffer_tail;
+}
+
+// Blocks waiting in the planner (IRAM: the stepper ISR's underrun record)
+uint32_t IRAM_ATTR plan_queued_blocks() {
+    int32_t n = int32_t(block_buffer_head) - int32_t(block_buffer_tail);
+    return uint32_t(n < 0 ? n + int32_t(s_planner_blocks) : n);
 }
 
 // Returns address of first planner block, if available. Called by various main program functions.

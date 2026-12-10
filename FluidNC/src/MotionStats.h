@@ -29,12 +29,14 @@ namespace MotionStats {
     // From the segment generator (main / protocol task): one segment of n step
     // events (dominant axis) over dt minutes, at speed mm/min.
     // ramp: 'A' accelerating, 'C' cruise, 'D' decelerating; S: shaped.
+    // The rate a segment was actually stepped at (after RATE_CAPPED), for PEAK_SENT
+    void segmentSent(float rate, const uint32_t* axis_steps, uint32_t event_count, int n_axis);
     void segment(float dt_min, uint32_t n_events, const uint32_t* axis_steps, uint32_t event_count, int n_axis, float speed, char ramp,
                  bool shaped);
 
     // From the stepper ISR: how long one pass took, in CPU ticks
     extern volatile uint32_t isr_max_ticks;
-    extern volatile uint32_t isr_sum_ticks;
+    extern volatile uint64_t isr_sum_ticks;  // 64-bit: 26 M passes x ~1200 ticks overflowed 32 bits (ISR_AVG_US 0.32)
     extern volatile uint32_t isr_passes;
     inline void IRAM_ATTR isrTime(uint32_t ticks) {
         if (ticks > isr_max_ticks) {
@@ -47,7 +49,15 @@ namespace MotionStats {
     // From the stepper ISR: the segment buffer ran empty in Cycle while the
     // planner still had motion for it (the steps stop until it refills)
     extern volatile uint32_t underruns;
-    inline void IRAM_ATTR underrun() { underruns = underruns + 1; }
+    void underrunEvent(int32_t line, uint32_t queued, bool prepBlock);  // IRAM: the ring $SST prints
+    inline void IRAM_ATTR underrun(int32_t line, uint32_t queued, bool prepBlock) {
+        underruns = underruns + 1;
+        underrunEvent(line, queued, prepBlock);
+    }
+    // Task context: things an underrun may line up with ($SST UNDERRUN lines)
+    void noteJob(bool start);       // a file job started / ended
+    void noteRecoveryWrite();       // the job recovery record went to flash
+    void noteStatsWrite();          // the hour counters went to the SD card
 
     // From the stepper ISR, at entry while stepping: the time since the previous
     // entry (gap) and the timer period it should have been, both in CPU ticks.

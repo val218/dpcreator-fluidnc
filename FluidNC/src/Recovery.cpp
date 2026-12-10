@@ -22,6 +22,7 @@
 
 #include <Arduino.h>  // millis
 #include "MotionStats.h"  // $Recovery/Save
+#include "Stepper.h"      // buffered_us(): defer the periodic write
 #include <mutex>
 #include <atomic>
 #include <cstdio>
@@ -129,6 +130,7 @@ namespace {
     std::atomic<bool> _writerUp { false };  // the polling task runs recov_flush()
 
     void write_file(const char* buf, int n) {
+        MotionStats::noteRecoveryWrite();
         try {
             FileStream f(REC_FILE, "w", LocalFS);
             f.write((const uint8_t*)buf, n);
@@ -360,13 +362,33 @@ namespace {
     }
 }
 
+// A LittleFS write stops segment preparation for as long as the flash is
+// busy (now and then a block erase, tens of ms); the step ISR keeps going on
+// what is buffered. So while the machine moves, the periodic record waits
+// until the segment buffer holds at least REC_MIN_BUFFERED_US of motion -
+// at most REC_MAX_DEFER_MS, then it is written anyway (R3 Monitor, Dec 2026:
+// the remaining stress-job pauses all came with recovery saves on).
+static const uint32_t REC_MIN_BUFFERED_US = 80000;
+static const uint32_t REC_MAX_DEFER_MS    = 20000;
+
 void recov_flush() {
     _writerUp = true;
+    static uint32_t pendingSince = 0;
     std::lock_guard<std::mutex> lk(_wMx);
-    if (_wSeq != _wDone) {
-        write_file(_wBuf, _wLen);
-        _wDone = _wSeq;
+    if (_wSeq == _wDone) {
+        pendingSince = 0;
+        return;
     }
+    uint32_t now = millis();
+    if (!pendingSince) {
+        pendingSince = now | 1;
+    }
+    if (state_is(State::Cycle) && Stepper::buffered_us() < REC_MIN_BUFFERED_US && now - pendingSince < REC_MAX_DEFER_MS) {
+        return;  // not enough motion buffered to ride out the flash write
+    }
+    write_file(_wBuf, _wLen);
+    _wDone       = _wSeq;
+    pendingSince = 0;
 }
 
 void recov_init() {
