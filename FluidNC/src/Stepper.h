@@ -45,6 +45,7 @@ namespace Stepper {
 
     // Reloads step segment buffer. Called continuously by realtime execution system.
     void prep_buffer();
+    uint32_t buffered_us();  // motion time queued in the segment buffer
 
     // Called by planner_recalculate() when the executing block is updated by the new plan.
     bool update_plan_block_parameters();

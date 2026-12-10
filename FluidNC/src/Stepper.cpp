@@ -331,7 +331,7 @@ bool IRAM_ATTR Stepper::pulse_func() {
             // An underrun when the cycle still has motion that is not in the
             // segment buffer yet: the steps stop until it is refilled.
             if (state_is(State::Cycle) && (pl_block != NULL || plan_has_blocks())) {
-                MotionStats::underrun();
+                MotionStats::underrun(pl_block ? pl_block->line_number : -1, plan_queued_blocks(), pl_block != NULL);
             }
             isr_gap_valid = false;
             MotionStats::stepStop();
@@ -511,6 +511,15 @@ void Stepper::rewind_restore() {
 
 void Stepper::rewind_forget() {
     rewind_saved = false;
+}
+
+// Motion time in the segment buffer (us): the recovery writer waits for
+// enough of it before a flash write (which stalls segment preparation).
+uint32_t Stepper::buffered_us() {
+    if (!Stepping::fStepperTimer) {
+        return 0;
+    }
+    return uint32_t(uint64_t(seg_time_in - seg_time_out) * 1000000u / Stepping::fStepperTimer);
 }
 
 bool Stepper::running() {

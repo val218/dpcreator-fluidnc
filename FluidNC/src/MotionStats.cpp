@@ -37,7 +37,7 @@ extern "C" void* volatile pxCurrentTCB[];
 
 namespace MotionStats {
     volatile uint32_t isr_max_ticks = 0;
-    volatile uint32_t isr_sum_ticks = 0;
+    volatile uint64_t isr_sum_ticks = 0;
     volatile uint32_t isr_passes    = 0;
     volatile uint32_t underruns      = 0;
     volatile uint32_t late_max_ticks = 0;
@@ -50,6 +50,39 @@ namespace MotionStats {
     void setMinPeriod(uint32_t ticks, uint32_t hz) { min_period_us = hz ? ticks * 1e6f / hz : 0; }
     volatile int32_t  last_rise         = 0;
     volatile bool     rise_valid        = false;
+
+    // The last segment-buffer underruns, for $SST: when, against the job's
+    // start/end and the last recovery / stats writes, and what was queued
+    struct Under {
+        uint32_t ms;
+        int32_t  line;    // line number of the block being prepared (-1: none)
+        uint16_t queued;  // planner blocks waiting
+        bool     prep;    // segment preparation was inside a block
+    };
+    constexpr int     UNDER_N = 16;
+    DRAM_ATTR Under   under_ring[UNDER_N];
+    volatile uint32_t under_seq = 0;
+    volatile uint32_t job_start_ms = 0, job_end_ms = 0, rec_write_ms = 0, stats_write_ms = 0;
+
+    static inline uint32_t IRAM_ATTR now_ms() {
+#ifdef ESP_PLATFORM
+        return uint32_t(esp_timer_get_time() / 1000);
+#else
+        return millis();
+#endif
+    }
+
+    void IRAM_ATTR underrunEvent(int32_t line, uint32_t queued, bool prep) {
+        Under& u = under_ring[under_seq % UNDER_N];
+        u.ms     = now_ms();
+        u.line   = line;
+        u.queued = uint16_t(queued > 0xffff ? 0xffff : queued);
+        u.prep   = prep;
+        under_seq = under_seq + 1;
+    }
+    void noteJob(bool start) { (start ? job_start_ms : job_end_ms) = now_ms(); }
+    void noteRecoveryWrite() { rec_write_ms = now_ms(); }
+    void noteStatsWrite() { stats_write_ms = now_ms(); }
 
     // The last late step-ISR entries (over 100 us), for $SST
     struct Late {
@@ -124,6 +157,7 @@ namespace MotionStats {
             late_max_ticks    = 0;
             late_count        = 0;
             late_seq          = 0;
+            under_seq         = 0;
             rate_capped       = 0;
             min_spacing_ticks = 0xFFFFFFFF;
         }
@@ -151,10 +185,11 @@ namespace MotionStats {
 
             // The stepper ISR runs once per step event (more often at low rates,
             // with AMASS): its longest pass bounds the step event rate.
-            uint32_t passes = isr_passes, maxt = isr_max_ticks, sum = isr_sum_ticks;
+            uint32_t passes = isr_passes, maxt = isr_max_ticks;
+            uint64_t sum    = isr_sum_ticks;
             float    tpu    = ticks_per_us ? float(ticks_per_us) : 1.0f;
             if (passes) {
-                float    max_us    = maxt / tpu, avg_us = (float(sum) / passes) / tpu;
+                float    max_us    = maxt / tpu, avg_us = float(double(sum) / passes) / tpu;
                 uint32_t isr_limit = max_us > 0 ? uint32_t(1000000.0f / max_us) : 0;
                 snprintf(b, sizeof(b), "[STEP:ISR_MAX_US=%.2f,ISR_AVG_US=%.2f,ISR_PASSES=%u,ISR_LIMIT=%u]\n", max_us, avg_us,
                          unsigned(passes), unsigned(isr_limit));
@@ -172,6 +207,23 @@ namespace MotionStats {
 
             // The firmware's own shortest step spacing (rising edge to rising
             // edge, any step output); 2 x PULSE_US or more is expected.
+            // The last underruns: ms since boot, since the job started (JOB) or
+            // before it ended (-END), since the last recovery write (REC) and SD
+            // hour-counter write (STATS); -1 = none yet.
+            {
+                uint32_t n = under_seq;
+                uint32_t k = n < uint32_t(UNDER_N) ? n : uint32_t(UNDER_N);
+                for (uint32_t i = n - k; i != n; ++i) {
+                    Under u   = under_ring[i % UNDER_N];
+                    auto  rel = [&](uint32_t t) { return t && u.ms >= t ? long(u.ms - t) : -1L; };
+                    long  end = job_end_ms > job_start_ms && job_end_ms >= u.ms ? long(job_end_ms - u.ms) : -1L;
+                    snprintf(b, sizeof(b), "[STEP:UNDERRUN=%u,MS=%u,JOB=%ld,END=%ld,REC=%ld,STATS=%ld,LINE=%ld,QUEUED=%u,PREP=%u]\n",
+                             unsigned(i + 1), unsigned(u.ms), rel(job_start_ms), end, rel(rec_write_ms), rel(stats_write_ms),
+                             long(u.line), unsigned(u.queued), unsigned(u.prep));
+                    out.print(b);
+                }
+            }
+
             // Segments stretched because they asked for more than the engine can
             // step safely (above 1e6 / MIN_PERIOD_US steps/s): that motion ran slower.
             snprintf(b, sizeof(b), "[STEP:RATE_CAPPED=%u,MIN_PERIOD_US=%.2f,CAP_RATE=%u]\n", unsigned(rate_capped), min_period_us,
@@ -262,11 +314,12 @@ namespace MotionStats {
 
     uint32_t engineLimit(bool* measured) {
         uint32_t theory = Machine::Stepping::_engine ? Machine::Stepping::maxPulsesPerSec() : 0;
-        uint32_t passes = isr_passes, sum = isr_sum_ticks;
+        uint32_t passes = isr_passes;
+        uint64_t sum    = isr_sum_ticks;
         bool     m      = false;
         uint32_t lim    = theory;
         if (passes >= MEASURED_PASSES && sum && ticks_per_us) {
-            float    avg_us = (float(sum) / passes) / float(ticks_per_us);
+            float    avg_us = float(double(sum) / passes) / float(ticks_per_us);
             uint32_t meas   = avg_us > 0 ? uint32_t(0.85f * 1000000.0f / avg_us) : 0;
             if (meas && (!lim || meas < lim)) {
                 lim = meas;
