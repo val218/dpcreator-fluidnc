@@ -41,6 +41,8 @@ namespace MotionStats {
     volatile uint64_t isr_sum_ticks = 0;
     volatile uint32_t isr_passes    = 0;
     volatile uint32_t underruns      = 0;
+    volatile uint32_t isr_saturated  = 0;
+    volatile uint32_t isr_idle_min   = 0xFFFFFFFF;
     volatile uint32_t late_max_ticks = 0;
     volatile uint32_t late_count     = 0;
     uint32_t          late_threshold = 24000;  // 100 us at 240 MHz; set from ticks_per_us in make_commands()
@@ -186,6 +188,8 @@ namespace MotionStats {
             isr_sum_ticks  = 0;
             isr_passes     = 0;
             underruns         = 0;
+            isr_saturated     = 0;
+            isr_idle_min      = 0xFFFFFFFF;
             late_max_ticks    = 0;
             late_count        = 0;
             late_seq          = 0;
@@ -244,6 +248,18 @@ namespace MotionStats {
             // (the step timer interrupt held off). Both should stay 0.
             snprintf(b, sizeof(b), "[STEP:UNDERRUNS=%u,ISR_LATE_MAX_US=%.1f,ISR_LATE_OVER_100US=%u,RECOVERY_SAVE=%s]\n", unsigned(underruns),
                      late_max_ticks / tpu, unsigned(late_count), recoverySaves() ? "ON" : "OFF");
+            out.print(b);
+
+            // The motion core's headroom while stepping: IDLE_MIN_US = the least
+            // average time left between two ISR passes over a window of 32
+            // (interrupt exit and entry included); SATURATED = times that fell
+            // under 2 us and the guard stretched the period (without the guard
+            // the interrupt watchdog restarts the board). Should stay 0.
+            if (isr_idle_min != 0xFFFFFFFF) {
+                snprintf(b, sizeof(b), "[STEP:ISR_SATURATED=%u,IDLE_MIN_US=%.2f]\n", unsigned(isr_saturated), isr_idle_min / tpu);
+            } else {
+                snprintf(b, sizeof(b), "[STEP:ISR_SATURATED=%u,IDLE_MIN_US=-]\n", unsigned(isr_saturated));
+            }
             out.print(b);
 
             // The firmware's own shortest step spacing (rising edge to rising

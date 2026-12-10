@@ -90,6 +90,27 @@ static volatile uint32_t seg_time_out    = 0;  // ticks of the segments finished
 
 // $Stepping/Stats: pauses in the step stream. The ISR notes when it was
 // entered and the timer period that should separate it from the next entry.
+// Saturation guard. The min-LOW wait (timed_engine.cpp) and the pass
+// overhead can make a pass take longer than the period at the rate cap, and
+// then the ISR is re-entered as soon as it returns: the level-3 step
+// interrupt never lets the motion core's tasks or its tick run, and after
+// 300 ms the interrupt watchdog restarts the board (R3 Monitor, ec42a6c3,
+// stress job at the 111 kHz cap: int-watchdog, PC in start_unstep()). The
+// guard adds up the time between the end of one pass and the start of the
+// next (interrupt exit and entry included) over windows of B2B_WINDOW
+// passes; when that averages under B2B_IDLE_US, the core is saturated, and
+// the running segment's period is stretched by a quarter of the shortest
+// period (again while it keeps happening, up to 3x). The steps stay exact;
+// that part of the move runs a little slower. The next segment starts at its
+// own period again.
+static const uint32_t B2B_WINDOW  = 32;  // passes (~0.3 ms at the cap)
+static const uint32_t B2B_IDLE_US = 2;   // average time between passes below this: saturated
+static int32_t        isr_last_exit = 0;
+static uint32_t       win_passes    = 0;
+static uint32_t       win_idle      = 0;  // CPU ticks between passes in this window
+static uint32_t       sat_extra     = 0;  // timer ticks added to the running segment's period
+static uint32_t       b2b_idle_ticks = 0;  // B2B_WINDOW * B2B_IDLE_US in CPU ticks
+
 static uint32_t isr_cpu_per_timer = 0;      // CPU ticks per step timer tick
 static int32_t  isr_last_entry    = 0;
 static uint32_t isr_period_now    = 0;      // CPU ticks, the period last set
@@ -98,6 +119,7 @@ static bool     isr_gap_valid     = false;  // false after a stop: the next gap 
 
 void Stepper::init() {
     isr_cpu_per_timer = Stepping::fStepperTimer ? uint32_t(uint64_t(ticks_per_us) * 1000000u / Stepping::fStepperTimer) : 0;
+    b2b_idle_ticks    = B2B_WINDOW * B2B_IDLE_US * ticks_per_us;
     if (st_block_buffer) {
         delete[] st_block_buffer;
     }
@@ -280,6 +302,30 @@ bool IRAM_ATTR Stepper::pulse_func() {
         MotionStats::isrGap(uint32_t(isr_t0 - isr_last_entry), isr_period_now > isr_period_before ? isr_period_now : isr_period_before);
         isr_period_before = isr_period_now;
     }
+    // Saturation guard (see B2B_WINDOW): time left between passes, per window
+    if (isr_gap_valid && st.exec_segment) {
+        uint32_t idle = uint32_t(isr_t0 - isr_last_exit);
+        win_idle += idle < b2b_idle_ticks ? idle : b2b_idle_ticks;
+        if (++win_passes >= B2B_WINDOW) {
+            if (win_idle < b2b_idle_ticks) {
+                MotionStats::isr_saturated = MotionStats::isr_saturated + 1;
+                uint32_t step = min_isr_ticks / 4 ? min_isr_ticks / 4 : 1;
+                if (sat_extra < 8 * step) {  // at most 3x the shortest period in all
+                    sat_extra += step;
+                }
+                uint32_t period = uint32_t(st.exec_segment->isrPeriod) + sat_extra;
+                period          = period > 0xffff ? 0xffff : period;
+                Stepping::setTimerPeriod(period);
+                isr_period_now = period * isr_cpu_per_timer;
+            }
+            MotionStats::isrIdle(win_idle / B2B_WINDOW);
+            win_passes = 0;
+            win_idle   = 0;
+        }
+    } else {
+        win_passes = 0;
+        win_idle   = 0;
+    }
     isr_last_entry = isr_t0;
     isr_gap_valid  = isr_cpu_per_timer != 0;
     auto    n_axis = Axes::_numberAxis;
@@ -305,6 +351,7 @@ bool IRAM_ATTR Stepper::pulse_func() {
             // Initialize step segment timing per step and load number of steps to execute.
             Stepping::setTimerPeriod(st.exec_segment->isrPeriod);
             isr_period_now = st.exec_segment->isrPeriod * isr_cpu_per_timer;
+            sat_extra      = 0;  // a new segment starts at its own period (saturation guard)
             st.step_count = st.exec_segment->n_step;  // NOTE: Can sometimes be zero when moving slow.
             // If the new segment starts a new planner block, initialize stepper variables and counters.
             // NOTE: When the segment data index changes, this indicates a new planner block.
@@ -384,7 +431,8 @@ bool IRAM_ATTR Stepper::pulse_func() {
     }
 
     Stepping::unstep();
-    MotionStats::isrTime(uint32_t(getCpuTicks() - isr_t0));
+    isr_last_exit = getCpuTicks();
+    MotionStats::isrTime(uint32_t(isr_last_exit - isr_t0));
     return true;
 }
 
