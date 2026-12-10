@@ -132,6 +132,11 @@ void IRAM stepTimerStop() {
     timer_ll_enable_alarm(&TIMERG0, TIMER_0, false);
 }
 
+uint32_t IRAM stepTimerCount() {
+    timer_ll_trigger_soft_capture(&TIMERG0, TIMER_0);
+    return uint32_t(timer_ll_get_counter_value(&TIMERG0, TIMER_0));
+}
+
 uint32_t stepTimerInit(bool (*callback)(void)) {
     timer_ll_enable_intr(&TIMERG0, TIMER_LL_EVENT_ALARM(TIMER_0), false);
     timer_ll_enable_counter(&TIMERG0, TIMER_0, false);
