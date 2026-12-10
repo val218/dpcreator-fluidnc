@@ -1,4 +1,4 @@
-name: Build FluidNC 4.1.1 W5500 (ESP32-S3 + ESP32 WROOM-32)
+name: Build FluidNC 4.1.1 W5500 (ESP32-S3)
 
 on:
   push:
@@ -110,47 +110,6 @@ jobs:
           cp .pio/build/wifi_s3_link/firmware.elf debug/link-fluidnc-firmware.elf
           ls -l out/link-fluidnc-*
 
-      # ESP32 (WROOM-32) install option: same dpCREATOR firmware for the many
-      # FluidNC boards on the original ESP32 (4 MB flash, no PSRAM, no W5500,
-      # Wi-Fi only). It never blocks the R3 (S3) release: if it fails, the
-      # release goes out without the wroom32-* files.
-      - name: Build firmware (wifi, ESP32 WROOM-32)
-        id: wroom32
-        continue-on-error: true
-        shell: bash
-        env:
-          # Its own PlatformIO home: the ESP32 build uses platform-espressif32
-          # 6.9.0 (core 2.0.17), the S3 the pioarduino platform; both are named
-          # "espressif32" and must not share one install.
-          PLATFORMIO_CORE_DIR: ${{ github.workspace }}/.pio-esp32
-        run: |
-          set -o pipefail
-          pio run -e wifi 2>&1 | tee build-wroom32.log || {
-            grep -iE "error|undefined|multiple definition|ld:|relocation|first defined|overflow|exception" build-wroom32.log | grep -v "^Compiling\|^Archiving\|^Indexing" | head -10 | while IFS= read -r l; do echo "::warning title=WROOM-32 build::$l"; done
-            exit 1
-          }
-          grep -E "^(RAM|Flash):" build-wroom32.log | while IFS= read -r l; do echo "::notice title=WROOM-32 size::$l"; done
-
-      - name: Build merged flash image (ESP32 WROOM-32)
-        id: wroom32_merged
-        if: steps.wroom32.outcome == 'success'
-        continue-on-error: true
-        env:
-          # starter config.yaml without pins (the R3 config's pins do not exist on ESP32)
-          PLATFORMIO_DATA_DIR: FluidNC/data_esp32
-          PLATFORMIO_CORE_DIR: ${{ github.workspace }}/.pio-esp32
-        run: pio run -e wifi -t build_merged
-
-      - name: Collect ESP32 WROOM-32 binaries
-        if: steps.wroom32.outcome == 'success'
-        run: |
-          B=.pio/build/wifi
-          for f in firmware bootloader partitions littlefs merged-flash; do
-            if [ -f $B/$f.bin ]; then cp $B/$f.bin out/wroom32-$f.bin; fi
-          done
-          cp $B/firmware.elf debug/wroom32-firmware.elf
-          ls -l out debug
-
       # dpCREATOR head camera (camera/): an ESP32 camera module as the WebUI's
       # camera crosshair. Never blocks the release.
       - name: Build head camera firmware (ESP32-S3 camera boards)
@@ -190,7 +149,7 @@ jobs:
       # Network updates (System update in the WebUI) take only signed files:
       # firmware.bin.sig = ECDSA P-256 / SHA-256, hex (tools/fw_sign.sh). The
       # key is the secret DPC_FW_SIGN_KEY; without it no .sig is published and
-      # the WebUI offers USB only. WROOM-32 has one program slot: USB only.
+      # the WebUI offers USB only.
       - name: Sign firmware for network updates
         env:
           KEY: ${{ secrets.DPC_FW_SIGN_KEY }}
@@ -246,4 +205,4 @@ jobs:
           gh release delete w5500-latest -y --cleanup-tag || true
           gh release create w5500-latest out/* --prerelease --target "$GITHUB_SHA" \
             --title "dpCREATOR FluidNC 4.1.1 W5500 - latest build ($SHORT)" \
-            --notes "Latest build of branch fluidnc-4.1.1-w5500 (commit $SHORT), replaced on every push. merged-flash.bin = fresh board at 0x0 (overwrites config.yaml); firmware.bin = update at 0x10000 over USB, together with boot_app0.bin at 0xE000; or over the network from the WebUI's System update (firmware.bin.sig). Set the login password over USB with \$Auth/Set=<password> or on the first WebUI visit. The dpCREATOR WebUI is installed separately from dpcreator.eu. ESP32 (WROOM-32) boards: wroom32-merged-flash.bin = fresh board at 0x0 (starter config.yaml without pins, Wi-Fi only, no W5500); wroom32-firmware.bin = update at 0x10000 over USB. R3 with 16 MB flash, 16 MB layout (8.9 MB file system + 1 MB job recovery partition): r3-16m-merged-flash.bin = fresh board at 0x0; moving an R3 to it keeps config.yaml: r3-16m-bootloader.bin at 0x0, r3-16m-partitions.bin at 0x8000, r3-16m-firmware.bin at 0x10000 (nothing else - the file system grows at the next start); updates then use r3-16m-firmware.bin at 0x10000, or the WebUI's System update (r3-16m-firmware.bin.sig). Only for 16 MB chips. Head camera (WebUI camera crosshair): camera-s3-eye-flash.bin (ESP32-S3-EYE, Freenove ESP32-S3 CAM), camera-xiao-s3-flash.bin (XIAO ESP32S3 Sense), camera-esp32cam-flash.bin (AI-Thinker ESP32-CAM), each at 0x0 on the camera board. See W5500_ETHERNET.md."
+            --notes "Latest build of branch fluidnc-4.1.1-w5500 (commit $SHORT), replaced on every push. merged-flash.bin = fresh board at 0x0 (overwrites config.yaml); firmware.bin = update at 0x10000 over USB, together with boot_app0.bin at 0xE000; or over the network from the WebUI's System update (firmware.bin.sig). Set the login password over USB with \$Auth/Set=<password> or on the first WebUI visit. The dpCREATOR WebUI is installed separately from dpcreator.eu. R3 with 16 MB flash, 16 MB layout (8.9 MB file system + 1 MB job recovery partition): r3-16m-merged-flash.bin = fresh board at 0x0; moving an R3 to it keeps config.yaml: r3-16m-bootloader.bin at 0x0, r3-16m-partitions.bin at 0x8000, r3-16m-firmware.bin at 0x10000 (nothing else - the file system grows at the next start); updates then use r3-16m-firmware.bin at 0x10000, or the WebUI's System update (r3-16m-firmware.bin.sig). Only for 16 MB chips. Head camera (WebUI camera crosshair): camera-s3-eye-flash.bin (ESP32-S3-EYE, Freenove ESP32-S3 CAM), camera-xiao-s3-flash.bin (XIAO ESP32S3 Sense), camera-esp32cam-flash.bin (AI-Thinker ESP32-CAM), each at 0x0 on the camera board. See W5500_ETHERNET.md."
