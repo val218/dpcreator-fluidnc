@@ -240,7 +240,11 @@ void ram_guard_poll(bool walk) {
     if (fails != s_reported_fails) {
         uint32_t n       = fails - s_reported_fails;
         s_reported_fails = fails;
-        log_warn("Internal RAM ran out: " << n << " SPI transfer(s) had to wait (" << ram_report() << ")");
+        // ram_report(walk): no heap walk while the machine moves. This warning
+        // used to walk twice (internal and DMA largest block) on the motion
+        // core in the middle of a job: two step-ISR hold-offs of ~250 us
+        // (R3 Monitor, ec42a6c3: LATE US=245/247, PROTO=viz_poll).
+        log_warn("Internal RAM ran out: " << n << " SPI transfer(s) had to wait (" << ram_report(walk) << ")");
         char note[40];
         snprintf(note, sizeof(note), "!RAM low: dma %u free", (unsigned)dma_free);
         crash_trail_note(note);
@@ -252,13 +256,15 @@ bool ram_tight() {
     return s_tight;
 }
 
-RamInfo ram_info() {
+// walk = false: no largest-block reads (they walk the heap with its spinlock
+// held; see ram_guard_poll()); the largest blocks then read 0.
+RamInfo ram_info(bool walk) {
     RamInfo i;
     i.int_free     = heap_caps_get_free_size(CAP_INT);
-    i.int_largest  = heap_caps_get_largest_free_block(CAP_INT);
+    i.int_largest  = walk ? heap_caps_get_largest_free_block(CAP_INT) : 0;
     i.int_min_free = heap_caps_get_minimum_free_size(CAP_INT);
     i.dma_free     = heap_caps_get_free_size(CAP_DMA);
-    i.dma_largest  = heap_caps_get_largest_free_block(CAP_DMA);
+    i.dma_largest  = walk ? heap_caps_get_largest_free_block(CAP_DMA) : 0;
     i.psram_free   = heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
     i.alloc_fails  = s_fails.load();
     i.rescued      = s_rescued.load();
@@ -274,15 +280,21 @@ static uint32_t pool_hits() {
 #endif
 }
 
-std::string ram_report() {
-    RamInfo i = ram_info();
-    char    b[200];
+std::string ram_report(bool walk) {
+    RamInfo i = ram_info(walk);
+    char    largest[16];
+    if (walk) {
+        snprintf(largest, sizeof(largest), "%u KB", (unsigned)(i.int_largest / 1024));
+    } else {
+        snprintf(largest, sizeof(largest), "not read (moving)");
+    }
+    char b[220];
     snprintf(b,
              sizeof(b),
-             "internal %u KB free (lowest %u KB), largest block %u KB, DMA %u KB, PSRAM %u KB, DMA alloc fails %u (saved %u, static %u), reserve %s",
+             "internal %u KB free (lowest %u KB), largest block %s, DMA %u KB, PSRAM %u KB, DMA alloc fails %u (saved %u, static %u), reserve %s",
              (unsigned)(i.int_free / 1024),
              (unsigned)(i.int_min_free / 1024),
-             (unsigned)(i.int_largest / 1024),
+             largest,
              (unsigned)(i.dma_free / 1024),
              (unsigned)(i.psram_free / 1024),
              (unsigned)i.alloc_fails,
