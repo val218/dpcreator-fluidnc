@@ -3959,43 +3959,43 @@ user_inputs:
       Analog input slot 3.
 
   analog0_scale:
-    type: pin
+    type: float
     default: '1.0'
     description: |
       M66 E0 L0 returns percent x scale + offset (percent: 0-100 of the ADC range).
 
   analog0_offset:
-    type: pin
+    type: float
     default: '0.0'
     description: |
 
   analog1_scale:
-    type: pin
+    type: float
     default: '1.0'
     description: |
 
   analog1_offset:
-    type: pin
+    type: float
     default: '0.0'
     description: |
 
   analog2_scale:
-    type: pin
+    type: float
     default: '1.0'
     description: |
 
   analog2_offset:
-    type: pin
+    type: float
     default: '0.0'
     description: |
 
   analog3_scale:
-    type: pin
+    type: float
     default: '1.0'
     description: |
 
   analog3_offset:
-    type: pin
+    type: float
     default: '0.0'
     description: |
 
