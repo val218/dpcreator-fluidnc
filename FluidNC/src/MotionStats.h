@@ -39,10 +39,22 @@ namespace MotionStats {
     extern volatile uint32_t isr_max_ticks;
     extern volatile uint64_t isr_sum_ticks;  // 64-bit: 26 M passes x ~1200 ticks overflowed 32 bits (ISR_AVG_US 0.32)
     extern volatile uint32_t isr_passes;
+    // What the pass did besides stepping, for the longest pass of each kind
+    // ($SST ISR_MAX_DIR_US / _SEG_US / _STEP_US): a DIR pin changed, a new
+    // segment was loaded, or neither.
+    static const uint8_t PASS_DIR = 1, PASS_SEG = 2;
+    extern volatile uint8_t  pass_kind;
+    extern volatile uint32_t isr_max_kind[3];  // [0] plain, [1] DIR changed, [2] segment loaded (no DIR change)
     inline void IRAM_ATTR isrTime(uint32_t ticks) {
         if (ticks > isr_max_ticks) {
             isr_max_ticks = ticks;
         }
+        uint8_t k = pass_kind;
+        k         = (k & PASS_DIR) ? 1 : (k & PASS_SEG) ? 2 : 0;
+        if (ticks > isr_max_kind[k]) {
+            isr_max_kind[k] = ticks;
+        }
+        pass_kind     = 0;
         isr_sum_ticks = isr_sum_ticks + ticks;
         isr_passes    = isr_passes + 1;
     }

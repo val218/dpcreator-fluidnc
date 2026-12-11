@@ -38,6 +38,8 @@ extern "C" void* volatile pxCurrentTCB[];
 
 namespace MotionStats {
     volatile uint32_t isr_max_ticks = 0;
+    volatile uint8_t  pass_kind       = 0;
+    volatile uint32_t isr_max_kind[3] = {};
     volatile uint64_t isr_sum_ticks = 0;
     volatile uint32_t isr_passes    = 0;
     volatile uint32_t underruns      = 0;
@@ -186,6 +188,9 @@ namespace MotionStats {
                 p = 0;
             }
             isr_max_ticks  = 0;
+            for (auto& m : isr_max_kind) {
+                m = 0;
+            }
             isr_sum_ticks  = 0;
             isr_passes     = 0;
             underruns         = 0;
@@ -246,6 +251,12 @@ namespace MotionStats {
                 snprintf(b, sizeof(b), "[STEP:ISR_MAX_US=-,ISR_PASSES=0]\n");
             }
             out.print(b);
+                // The longest pass by what it did: changed a DIR pin (includes the
+                // DIR setup time on engines that wait it out), loaded a new
+                // segment, or only stepped.
+                snprintf(b, sizeof(b), "[STEP:ISR_MAX_DIR_US=%.2f,ISR_MAX_SEG_US=%.2f,ISR_MAX_STEP_US=%.2f]\n", isr_max_kind[1] / tpu,
+                         isr_max_kind[2] / tpu, isr_max_kind[0] / tpu);
+                out.print(b);
 
             // Pauses in the step stream: segment buffer underruns (the steps
             // stop until the segment generator catches up) and late ISR entries

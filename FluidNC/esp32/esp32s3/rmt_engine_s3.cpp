@@ -26,10 +26,20 @@
 // Dec 2026):
 //   - HIGH time  = pulse_us (done by the RMT)
 //   - LOW time  >= pulse_us between two pulses on the same output, even when
-//                  the step ISR ran late (start_step() waits for it)
-//   - DIR never changes while a STEP pulse is HIGH, and dir_delay_us is
-//     waited once after a DIR change, before the next STEP edge
+//                  the step ISR ran late
+//   - DIR never changes while a STEP pulse is HIGH, and dir_delay_us passes
+//     after a DIR change before the next STEP edge
 // so the maximum rate is 1 / (2 * pulse), like Timed.
+//
+// The LOW time after a late ISR and the DIR setup time are not spun out in
+// the ISR: each channel's program is {idle for a lead time, active for the
+// pulse}, and the lead (normally 0.1 us) is set to what is still missing, so
+// the RMT starts the pulse that much later by itself. The step ISR stays
+// short on reversals (the 5 us DIR setup used to be a spin: R3 Monitor, RMT
+// ISR_MAX 10-11 us). The only spins left: a DIR change or a new pulse while
+// the previous pulse is still going (after a late ISR, at most one pulse +
+// lead), and the GPIO fallback motors (5th or later), which use the Timed
+// method throughout.
 //
 // stepping/pulse_ns (RMT only) sets the pulse in ns, at the RMT's 0.1 us
 // resolution, e.g. 2800 ns: 178 kHz max instead of 166 kHz at pulse_us: 3.
@@ -95,7 +105,18 @@ static inline int32_t IRAM_ATTR nsToCpuTicks(uint32_t ns) {
 }
 
 static uint32_t _n_channels = 0;
+static uint32_t _n_gpio     = 0;  // GPIO fallback STEP pins (no RMT channel left)
 static bool     _chan_inverted[RMT_N_TX_CHANNELS];
+
+// Each channel's program: mem[0] = {idle level for the lead, active level for
+// the pulse}, mem[1] = end marker. _sym_pulse[] holds mem[0] without the lead;
+// _chan_lead[] the lead (RMT ticks) programmed now, rewritten only when the
+// lead changes.
+static uint32_t _sym_pulse[RMT_N_TX_CHANNELS];
+static uint32_t _chan_lead[RMT_N_TX_CHANNELS];
+static uint32_t _pulse_rmt    = 0;  // pulse in RMT ticks (0.1 us)
+static int32_t  _rmt_tick_cpu = 24;  // CPU ticks per RMT tick (240 MHz / 10 MHz)
+static uint32_t _lead_rmt     = 1;   // lead for the pulses of this pass, RMT ticks (>= 1)
 
 // Bookkeeping for the timing rules above (CPU ticks, written in the ISR and
 // in the foreground reset path - hence volatile).
@@ -105,6 +126,8 @@ static volatile bool    _gpioPulsePending = false;
 static volatile int32_t _gpioPulseEnd;
 static volatile bool    _lowPending = false;  // a pulse ended (or ends) ...
 static volatile int32_t _lowEnd;              // ... and its LOW time ends here
+static volatile bool    _dirPending = false;  // a DIR pin changed ...
+static volatile int32_t _dirReady;            // ... and STEP may rise from here on
 
 // Wait until `end`, but never longer than `max_ticks`: a mark from a step
 // long ago is in the past, or - after the 32-bit CPU tick counter wrapped
@@ -144,20 +167,24 @@ static void rmt_group_init() {
     rmt_ll_clear_interrupt_status(&RMT, 0xFFFFFFFF);
 }
 
-// One pulse: `level_active` for pulse_us, then the end marker (duration 0).
-// The channel then idles at its fixed idle level.
+// One pulse: the idle level for the lead (1 tick = 0.1 us normally), then the
+// active level for pulse_us, then the end marker (duration 0). The channel
+// then idles at its fixed idle level.
 static void rmt_load_pulse(uint32_t ch) {
     bool              inverted = _chan_inverted[ch];
     rmt_symbol_word_t sym;
     sym.val       = 0;
-    sym.duration0 = (_pulse_ns * RMT_TICKS_PER_US + 999) / 1000;  // round up to 0.1 us
-    sym.level0    = inverted ? 0 : 1;
-    sym.duration1 = 0;  // end of transmission
-    sym.level1    = inverted ? 1 : 0;
+    sym.duration0 = 0;                 // the lead, OR-ed in by set_step_pin()
+    sym.level0    = inverted ? 1 : 0;  // idle
+    sym.duration1 = _pulse_rmt;
+    sym.level1    = inverted ? 0 : 1;  // active
+    _sym_pulse[ch] = sym.val;
+    _chan_lead[ch] = 1;
 
     volatile uint32_t* mem = &RMTMEM[ch * SOC_RMT_MEM_WORDS_PER_CHANNEL];
-    mem[0]                 = sym.val;
-    mem[1]                 = 0;  // second end marker, in case the first is skipped
+    mem[0]                 = _sym_pulse[ch] | 1;
+    mem[1]                 = 0;  // end of transmission
+    mem[2]                 = 0;  // second end marker, in case the first is skipped
 }
 
 static uint32_t init_engine(uint32_t dir_delay_us, uint32_t pulse_delay_us, uint32_t& frequency, bool (*callback)(void)) {
@@ -173,6 +200,11 @@ static uint32_t init_engine(uint32_t dir_delay_us, uint32_t pulse_delay_us, uint
     if (step_pulse_ns) {
         // stepping/pulse_ns: 0.5 .. 30 us
         _pulse_ns = step_pulse_ns < 500 ? 500 : step_pulse_ns;
+    }
+    _pulse_rmt    = (_pulse_ns * RMT_TICKS_PER_US + 999) / 1000;  // round up to 0.1 us
+    _rmt_tick_cpu = int32_t(ticks_per_us / RMT_TICKS_PER_US);
+    if (_rmt_tick_cpu < 1) {
+        _rmt_tick_cpu = 1;
     }
 
     rmt_group_init();
@@ -190,6 +222,7 @@ static uint32_t init_step_pin(pinnum_t step_pin, bool step_inverted) {
         // The pin is already an output (StandardStepper::init()); just make
         // sure it starts at its idle level.
         gpio_write(step_pin, step_inverted);
+        _n_gpio++;
         return step_pin + (step_inverted ? GPIO_INV : 0);
     }
 
@@ -229,31 +262,76 @@ static uint32_t init_step_pin(pinnum_t step_pin, bool step_inverted) {
     return RMT_ID + ch;
 }
 
+// Longest a pulse (with its lead) can still be going: lead up to the DIR
+// setup or a LOW time, plus the pulse, plus a margin.
+static inline int32_t IRAM_ATTR max_busy_ticks() {
+    return nsToCpuTicks(2 * _pulse_ns + _dir_delay_us * 1000 + 1000);
+}
+
 // The pulse that was started last must be LOW (finished) before a DIR pin
 // changes. Normally it ended long ago; this only waits after a late ISR.
 static void IRAM_ATTR set_dir_pin(pinnum_t pin, bool level) {
     if (_rmtPulseActive) {
         _rmtPulseActive = false;
-        spin_bounded(_rmtPulseEnd, nsToCpuTicks(_pulse_ns + 1000));
+        spin_bounded(_rmtPulseEnd, max_busy_ticks());
     }
     gpio_write(pin, level);
 }
 
 // Some drivers need time between a DIR change and the next STEP edge
-// (DM856: 5 us). Done once, only when a DIR pin changed.
+// (DM856: 5 us). RMT outputs: noted here, the pulses of this pass start that
+// much later by themselves (the lead, start_step()). With a GPIO fallback
+// motor, spun out as before.
 static void IRAM_ATTR finish_dir() {
-    if (_dir_delay_us) {
-        delay_us(_dir_delay_us);
+    if (!_dir_delay_us) {
+        return;
     }
+    if (_n_gpio) {
+        delay_us(_dir_delay_us);
+        return;
+    }
+    _dirReady   = getCpuTicks() + int32_t(_dir_delay_us * ticks_per_us);
+    _dirPending = true;
 }
 
-// Minimum LOW time: if the previous pulse ended less than pulse_us ago (the
-// ISR ran late and this one is on time), wait for the rest of the LOW time,
-// otherwise the driver would see two pulses merged into one.
+// Before the pulses of this pass: the previous pulse must be over before its
+// channel is restarted (only after a late ISR; at most one pulse + lead), then
+// the lead covers what is still missing of the minimum LOW time (pulse_us
+// after the previous pulse) and of the DIR setup time.
 static void IRAM_ATTR start_step() {
+    if (_rmtPulseActive) {
+        int32_t left = _rmtPulseEnd - getCpuTicks();
+        if (left > 0) {
+            spin_bounded(_rmtPulseEnd, max_busy_ticks());
+        }
+    }
+    int32_t now  = getCpuTicks();
+    int32_t lead = 0;
+    int32_t maxw = max_busy_ticks();
+    // Both stay pending until a pulse actually starts (finish_step()): a pass
+    // can change DIR without a step (AMASS), and the next pulse must still
+    // wait out the rest of the DIR setup.
     if (_lowPending) {
-        _lowPending = false;
-        spin_bounded(_lowEnd, nsToCpuTicks(2 * _pulse_ns + 1000));
+        int32_t l = _lowEnd - now;
+        if (l > 0 && l <= maxw) {
+            lead = l;
+        }
+    }
+    if (_dirPending) {
+        int32_t l = _dirReady - now;
+        if (l > 0 && l <= maxw && l > lead) {
+            lead = l;
+        }
+    }
+    if (_n_gpio && lead > 0) {
+        // GPIO fallback motors cannot be delayed by the RMT: spin, as Timed
+        spinUntil(now + lead);
+        lead = 0;
+    }
+    // In RMT ticks, rounded up, plus the 1-tick minimum lead
+    _lead_rmt = 1 + uint32_t((lead + _rmt_tick_cpu - 1) / _rmt_tick_cpu);
+    if (_lead_rmt > 0x7FFF) {
+        _lead_rmt = 0x7FFF;
     }
 }
 
@@ -282,6 +360,11 @@ static void IRAM_ATTR set_step_pin(pinnum_t id, bool level) {
     if (level == _chan_inverted[ch]) {
         return;
     }
+    // The lead for this pass (normally the same as last time: no write)
+    if (_chan_lead[ch] != _lead_rmt) {
+        _chan_lead[ch]                              = _lead_rmt;
+        RMTMEM[ch * SOC_RMT_MEM_WORDS_PER_CHANNEL] = _sym_pulse[ch] | _lead_rmt;
+    }
     // Rewind the channel's read pointer, then latch and start it: two plain
     // stores (the WT bits self-clear), no read-modify-write.
     RMT.chnconf0[ch].val = _conf0_rewind[ch];
@@ -290,12 +373,17 @@ static void IRAM_ATTR set_step_pin(pinnum_t id, bool level) {
 }
 
 static void IRAM_ATTR finish_step() {
-    int32_t end = getCpuTicks() + nsToCpuTicks(_pulse_ns);
+    int32_t now = getCpuTicks();
+    int32_t end = now + nsToCpuTicks(_pulse_ns);
     if (_stepped_rmt) {
+        // The RMT pulses started (lead + pulse) after their kick, which was
+        // before now: this end is on the late side, never early.
+        int32_t rend    = now + int32_t(_lead_rmt + _pulse_rmt) * _rmt_tick_cpu;
         _stepped_rmt    = false;
-        _rmtPulseEnd    = end;
+        _dirPending     = false;  // this pulse waited out the DIR setup (its lead)
+        _rmtPulseEnd    = rend;
         _rmtPulseActive = true;
-        _lowEnd         = end + nsToCpuTicks(_pulse_ns);
+        _lowEnd         = rend + nsToCpuTicks(_pulse_ns);
         _lowPending     = true;
     }
     if (_stepped_gpio) {

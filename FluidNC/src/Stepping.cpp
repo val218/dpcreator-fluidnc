@@ -205,7 +205,8 @@ void IRAM_ATTR Stepping::step(AxisMask step_mask, AxisMask dir_mask) {
         // pulse: once, after all the DIR pins changed (it ran once per axis,
         // also for axes whose direction stayed the same).
         _engine->finish_dir();
-        previous_dir_mask = dir_mask;
+        previous_dir_mask      = dir_mask;
+        MotionStats::pass_kind = MotionStats::pass_kind | MotionStats::PASS_DIR;
     }
 
     _engine->start_step();
@@ -345,6 +346,17 @@ void Stepping::group(Configuration::HandlerBase& handler) {
     // for other processing (feedhold/override latency is roughly 10ms * segments);
     // leave at the default unless fine-tuning a specialized application.
     handler.item("segments", _segments, 6, 20);
+}
+
+// The engine makes the pulse in hardware (RMT): the step ISR does not spin
+// for the HIGH or LOW time, so the shortest step period is the pulse plus the
+// minimum LOW time, with no extra margin for the spin (Stepper::init()).
+bool Stepping::hardwarePulse() {
+    if (!_engine || !_engine->name) {
+        return false;
+    }
+    const char* n = _engine->name;
+    return (n[0] | 0x20) == 'r' && (n[1] | 0x20) == 'm' && (n[2] | 0x20) == 't';
 }
 
 uint32_t Stepping::maxPulsesPerSec() {

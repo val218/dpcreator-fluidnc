@@ -96,20 +96,30 @@ static volatile uint32_t seg_time_out    = 0;  // ticks of the segments finished
 // interrupt never lets the motion core's tasks or its tick run, and after
 // 300 ms the interrupt watchdog restarts the board (R3 Monitor, ec42a6c3,
 // stress job at the 111 kHz cap: int-watchdog, PC in start_unstep()). The
-// guard adds up the time between the end of one pass and the start of the
-// next (interrupt exit and entry included) over windows of B2B_WINDOW
-// passes; when that averages under B2B_IDLE_US, the core is saturated, and
-// the running segment's period is stretched by a quarter of the shortest
-// period (again while it keeps happening, up to 3x). The steps stay exact;
-// that part of the move runs a little slower. The next segment starts at its
-// own period again.
-static const uint32_t B2B_WINDOW  = 32;  // passes (~0.3 ms at the cap)
-static const uint32_t B2B_IDLE_US = 2;   // average time between passes below this: saturated
-static int32_t        isr_last_exit = 0;
-static uint32_t       win_passes    = 0;
-static uint32_t       win_idle      = 0;  // CPU ticks between passes in this window
-static uint32_t       sat_extra     = 0;  // timer ticks added to the running segment's period
-static uint32_t       b2b_idle_ticks = 0;  // B2B_WINDOW * B2B_IDLE_US in CPU ticks
+// guard watches windows of B2B_WINDOW passes. The core is saturated when
+//   - the passes fell behind the timer: entry to entry took longer than the
+//     period, on average over the window, by more than B2B_BEHIND_NS (on
+//     time, the timer sets the pace exactly; running back to back, each
+//     pass's own length does - independent of the interrupt overhead), or
+//   - the time between the end of one pass and the start of the next
+//     (interrupt exit and entry included) averaged under B2B_IDLE_NS.
+// Then the running segment's period is stretched by a quarter of the
+// shortest period (again while it keeps happening, up to 3x). The steps stay
+// exact; that part of the move runs a little slower. The next segment starts
+// at its own period again.
+// 1ac07409 (idle test only, 2 us) still restarted twice in the streamed
+// back-and-forth at the 111 kHz cap: the behind-the-timer test does not
+// depend on how long the interrupt entry and exit take.
+static const uint32_t B2B_WINDOW     = 32;    // passes (~0.3 ms at the cap)
+static const uint32_t B2B_IDLE_NS    = 2500;  // average time between passes below this: saturated
+static const uint32_t B2B_BEHIND_NS  = 250;   // average lateness per pass above this: saturated
+static int32_t        isr_last_exit  = 0;
+static uint32_t       win_passes     = 0;
+static uint32_t       win_idle       = 0;  // CPU ticks between passes in this window
+static int32_t        win_behind     = 0;  // CPU ticks the entries came later than the period, summed
+static uint32_t       sat_extra      = 0;  // timer ticks added to the running segment's period
+static uint32_t       b2b_idle_ticks = 0;  // B2B_WINDOW * B2B_IDLE_NS in CPU ticks
+static int32_t        b2b_behind_ticks = 0;  // B2B_WINDOW * B2B_BEHIND_NS in CPU ticks
 
 static uint32_t isr_cpu_per_timer = 0;      // CPU ticks per step timer tick
 static int32_t  isr_last_entry    = 0;
@@ -119,14 +129,17 @@ static bool     isr_gap_valid     = false;  // false after a stop: the next gap 
 
 void Stepper::init() {
     isr_cpu_per_timer = Stepping::fStepperTimer ? uint32_t(uint64_t(ticks_per_us) * 1000000u / Stepping::fStepperTimer) : 0;
-    b2b_idle_ticks    = B2B_WINDOW * B2B_IDLE_US * ticks_per_us;
+    b2b_idle_ticks    = B2B_WINDOW * B2B_IDLE_NS * ticks_per_us / 1000;
+    b2b_behind_ticks  = int32_t(B2B_WINDOW * B2B_BEHIND_NS * ticks_per_us / 1000);
     if (st_block_buffer) {
         delete[] st_block_buffer;
     }
     seg_cap         = uint32_t(Stepping::_segments) > SEG_CAPACITY ? uint32_t(Stepping::_segments) : SEG_CAPACITY;
     seg_time_budget = uint32_t(Stepping::_segments - 1) * (Stepping::fStepperTimer / ACCELERATION_TICKS_PER_SECOND);
     {
-        uint64_t ns   = uint64_t(2 * Stepping::pulseNs()) + uint64_t(ISR_MARGIN_US) * 1000;
+        // RMT: pulse + minimum LOW (the hardware makes both; the ISR does not
+        // spin them out). Timed: plus ISR_MARGIN_US for the spin's overhead.
+        uint64_t ns   = uint64_t(2 * Stepping::pulseNs()) + (Stepping::hardwarePulse() ? 0 : uint64_t(ISR_MARGIN_US) * 1000);
         min_isr_ticks = uint32_t((uint64_t(Stepping::fStepperTimer) * ns + 999999999) / 1000000000);
         uint32_t eng  = Stepping::maxPulsesPerSec();  // the engine's own limit, if lower
         if (eng && Stepping::fStepperTimer / eng > min_isr_ticks) {
@@ -157,6 +170,20 @@ typedef struct {
     volatile segment_t*  exec_segment;      // Pointer to the segment being executed
 } stepper_t;
 static stepper_t st;
+
+// The Bresenham counters of a block stopped part way (feed hold), kept while
+// other motion runs in between - the rewind's moves, its Z height changes,
+// safety-door parking - and given back when that block resumes. Before, the
+// ISR started the rest of the block with fresh counters (half the step event
+// count): an axis that steps on fewer events than the main one could then get
+// one step more or fewer over the block, and the job ended one step off
+// (rewind host test: X 0.013 mm at 80 steps/mm, mostly on arc chords).
+// A plain hold and resume never reloads the block, so its counters stay.
+static uint8_t       held_block = 0xff;         // st_block index of the stopped block
+static uint32_t      held_counter[MAX_N_AXIS];  // its counters when it stopped
+static bool          held_captured = false;     // taken at the first in-between motion after the hold
+static volatile bool held_resume   = false;     // the block is about to continue: give them back
+
 
 // Step segment ring buffer indices
 static volatile uint32_t segment_buffer_tail;
@@ -210,6 +237,32 @@ typedef struct {
 
 } st_prep_t;
 static st_prep_t prep;
+
+// Before motion runs in between: keep the stopped block's counters (once
+// per hold; a second in-between motion would only see its own counters).
+static void capture_held_counters() {
+    if (held_captured || !prep.recalculate_flag.holdPartialBlock || st.exec_block_index != prep.st_block_index) {
+        return;
+    }
+    held_block = st.exec_block_index;
+    for (axis_t axis = X_AXIS; axis < MAX_N_AXIS; axis++) {
+        held_counter[axis] = st.counter[axis];
+    }
+    held_captured = true;
+}
+
+// The stopped block continues next: the ISR gives its counters back when it
+// loads that block again.
+static void resume_held_counters() {
+    if (held_captured && prep.recalculate_flag.holdPartialBlock && prep.st_block_index == held_block) {
+        held_resume = true;
+    }
+}
+
+static void forget_held_counters() {
+    held_captured = false;
+    held_resume   = false;
+}
 
 /* "The Stepper Driver Interrupt" - This timer interrupt is the workhorse, employing
    the venerable Bresenham line algorithm to manage and exactly synchronize multi-axis moves.
@@ -303,12 +356,17 @@ bool IRAM_ATTR Stepper::pulse_func() {
         isr_period_before = isr_period_now;
     }
 #ifdef ESP32  // a real interrupt; the host builds call pulse_func() back to back on purpose
-    // Saturation guard (see B2B_WINDOW): time left between passes, per window
+    // Saturation guard (see B2B_WINDOW): time left between passes, and
+    // whether the passes keep up with the timer, per window
     if (isr_gap_valid && st.exec_segment) {
         uint32_t idle = uint32_t(isr_t0 - isr_last_exit);
         win_idle += idle < b2b_idle_ticks ? idle : b2b_idle_ticks;
+        int32_t per    = int32_t(isr_period_now);
+        int32_t behind = int32_t(isr_t0 - isr_last_entry) - per;
+        behind         = behind > per ? per : behind < -per ? -per : behind;
+        win_behind += behind;
         if (++win_passes >= B2B_WINDOW) {
-            if (win_idle < b2b_idle_ticks) {
+            if (win_idle < b2b_idle_ticks || win_behind > b2b_behind_ticks) {
                 MotionStats::isr_saturated = MotionStats::isr_saturated + 1;
                 uint32_t step = min_isr_ticks / 4 ? min_isr_ticks / 4 : 1;
                 if (sat_extra < 8 * step) {  // at most 3x the shortest period in all
@@ -322,10 +380,12 @@ bool IRAM_ATTR Stepper::pulse_func() {
             MotionStats::isrIdle(win_idle / B2B_WINDOW);
             win_passes = 0;
             win_idle   = 0;
+            win_behind = 0;
         }
     } else {
         win_passes = 0;
         win_idle   = 0;
+        win_behind = 0;
     }
 #endif
     isr_last_entry = isr_t0;
@@ -350,6 +410,7 @@ bool IRAM_ATTR Stepper::pulse_func() {
         if (segment_buffer_head != segment_buffer_tail) {
             // Initialize new step segment and load number of steps to execute
             st.exec_segment = &segment_buffer[segment_buffer_tail];
+            MotionStats::pass_kind = MotionStats::pass_kind | MotionStats::PASS_SEG;
             // Initialize step segment timing per step and load number of steps to execute.
             Stepping::setTimerPeriod(st.exec_segment->isrPeriod);
             isr_period_now = st.exec_segment->isrPeriod * isr_cpu_per_timer;
@@ -360,9 +421,18 @@ bool IRAM_ATTR Stepper::pulse_func() {
             if (st.exec_block_index != st.exec_segment->st_block_index) {
                 st.exec_block_index = st.exec_segment->st_block_index;
                 st.exec_block       = &st_block_buffer[st.exec_block_index];
-                // Initialize Bresenham line and distance counters
-                for (axis_t axis = X_AXIS; axis < n_axis; axis++) {
-                    st.counter[axis] = st.exec_block->step_event_count >> 1;
+                if (held_resume && st.exec_block_index == held_block) {
+                    // The rest of a block stopped part way: where its counters were
+                    for (axis_t axis = X_AXIS; axis < n_axis; axis++) {
+                        st.counter[axis] = held_counter[axis];
+                    }
+                    held_resume   = false;
+                    held_captured = false;
+                } else {
+                    // Initialize Bresenham line and distance counters
+                    for (axis_t axis = X_AXIS; axis < n_axis; axis++) {
+                        st.counter[axis] = st.exec_block->step_event_count >> 1;
+                    }
                 }
             }
 
@@ -471,6 +541,7 @@ void Stepper::reset() {
     // Initialize stepper algorithm variables.
     memset(&prep, 0, sizeof(st_prep_t));
     memset(&st, 0, sizeof(stepper_t));
+    forget_held_counters();
     st.exec_segment     = NULL;
     pl_block            = NULL;  // Planner block pointer used by segment buffer
     segment_buffer_tail = 0;
@@ -496,6 +567,8 @@ bool Stepper::update_plan_block_parameters() {
 
 // Changes the run state of the step segment buffer to execute the special parking motion.
 void Stepper::parking_setup_buffer() {
+    capture_held_counters();
+    st.exec_block_index = 0xff;  // the parking block always starts with fresh counters (see rewind_save())
     // Store step execution data of partially completed block, if necessary.
     if (prep.recalculate_flag.holdPartialBlock) {
         prep.last_st_block_index  = prep.st_block_index;
@@ -521,9 +594,11 @@ void Stepper::parking_restore_buffer() {
         prep.recalculate_flag.holdPartialBlock = 1;
         prep.recalculate_flag.recalculate      = 1;
         prep.req_mm_increment                  = REQ_MM_INCREMENT_SCALAR / prep.step_per_mm;  // Recompute this value.
+        resume_held_counters();
     } else {
         prep.recalculate_flag = {};
     }
+    st.exec_block_index = 0xff;  // the next block is loaded as new (see rewind_save())
 
     pl_block = NULL;  // Set to reload next block.
 }
@@ -535,6 +610,14 @@ static st_block_t rewind_st_block;
 static bool       rewind_saved = false;
 
 void Stepper::rewind_save() {
+    capture_held_counters();
+    // The ISR resets its Bresenham counters only when the block index changes.
+    // A motion in between (a rewind Z move, parking) can leave the ISR on the
+    // very index the next motion's first block gets: that block then ran on
+    // the previous one's counters and ended a step off on each axis (rewind
+    // with a Z change: back at 882,607,9 instead of 881,608,8). The ISR is
+    // idle here; the next block always loads as new.
+    st.exec_block_index = 0xff;
     rewind_prep     = prep;
     rewind_st_block = *(st_block_t*)&st_block_buffer[prep.st_block_index];
     rewind_saved    = true;
@@ -553,6 +636,7 @@ void Stepper::rewind_restore() {
     st.exec_block_index = 0xff;  // the interrupt reloads the block and its counters
     if (prep.recalculate_flag.holdPartialBlock) {
         prep.recalculate_flag.recalculate = 1;  // its rest of the block, from rest
+        resume_held_counters();
     } else {
         prep.recalculate_flag = {};
     }
@@ -561,6 +645,7 @@ void Stepper::rewind_restore() {
 
 void Stepper::rewind_forget() {
     rewind_saved = false;
+    forget_held_counters();
 }
 
 // Motion time in the segment buffer (us): the recovery writer waits for
