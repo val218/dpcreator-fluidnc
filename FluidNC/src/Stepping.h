@@ -124,6 +124,7 @@ namespace Machine {
         static void unblock(axis_t axis, motor_t motor);
 
         static uint32_t maxPulsesPerSec();
+        static bool     hardwarePulse();  // RMT: the pulse is made in hardware, not spun out in the ISR
 
         static AxisMask direction_mask;
 

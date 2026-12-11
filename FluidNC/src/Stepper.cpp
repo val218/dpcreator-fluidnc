@@ -96,20 +96,30 @@ static volatile uint32_t seg_time_out    = 0;  // ticks of the segments finished
 // interrupt never lets the motion core's tasks or its tick run, and after
 // 300 ms the interrupt watchdog restarts the board (R3 Monitor, ec42a6c3,
 // stress job at the 111 kHz cap: int-watchdog, PC in start_unstep()). The
-// guard adds up the time between the end of one pass and the start of the
-// next (interrupt exit and entry included) over windows of B2B_WINDOW
-// passes; when that averages under B2B_IDLE_US, the core is saturated, and
-// the running segment's period is stretched by a quarter of the shortest
-// period (again while it keeps happening, up to 3x). The steps stay exact;
-// that part of the move runs a little slower. The next segment starts at its
-// own period again.
-static const uint32_t B2B_WINDOW  = 32;  // passes (~0.3 ms at the cap)
-static const uint32_t B2B_IDLE_US = 2;   // average time between passes below this: saturated
-static int32_t        isr_last_exit = 0;
-static uint32_t       win_passes    = 0;
-static uint32_t       win_idle      = 0;  // CPU ticks between passes in this window
-static uint32_t       sat_extra     = 0;  // timer ticks added to the running segment's period
-static uint32_t       b2b_idle_ticks = 0;  // B2B_WINDOW * B2B_IDLE_US in CPU ticks
+// guard watches windows of B2B_WINDOW passes. The core is saturated when
+//   - the passes fell behind the timer: entry to entry took longer than the
+//     period, on average over the window, by more than B2B_BEHIND_NS (on
+//     time, the timer sets the pace exactly; running back to back, each
+//     pass's own length does - independent of the interrupt overhead), or
+//   - the time between the end of one pass and the start of the next
+//     (interrupt exit and entry included) averaged under B2B_IDLE_NS.
+// Then the running segment's period is stretched by a quarter of the
+// shortest period (again while it keeps happening, up to 3x). The steps stay
+// exact; that part of the move runs a little slower. The next segment starts
+// at its own period again.
+// 1ac07409 (idle test only, 2 us) still restarted twice in the streamed
+// back-and-forth at the 111 kHz cap: the behind-the-timer test does not
+// depend on how long the interrupt entry and exit take.
+static const uint32_t B2B_WINDOW     = 32;    // passes (~0.3 ms at the cap)
+static const uint32_t B2B_IDLE_NS    = 2500;  // average time between passes below this: saturated
+static const uint32_t B2B_BEHIND_NS  = 250;   // average lateness per pass above this: saturated
+static int32_t        isr_last_exit  = 0;
+static uint32_t       win_passes     = 0;
+static uint32_t       win_idle       = 0;  // CPU ticks between passes in this window
+static int32_t        win_behind     = 0;  // CPU ticks the entries came later than the period, summed
+static uint32_t       sat_extra      = 0;  // timer ticks added to the running segment's period
+static uint32_t       b2b_idle_ticks = 0;  // B2B_WINDOW * B2B_IDLE_NS in CPU ticks
+static int32_t        b2b_behind_ticks = 0;  // B2B_WINDOW * B2B_BEHIND_NS in CPU ticks
 
 static uint32_t isr_cpu_per_timer = 0;      // CPU ticks per step timer tick
 static int32_t  isr_last_entry    = 0;
@@ -119,14 +129,17 @@ static bool     isr_gap_valid     = false;  // false after a stop: the next gap 
 
 void Stepper::init() {
     isr_cpu_per_timer = Stepping::fStepperTimer ? uint32_t(uint64_t(ticks_per_us) * 1000000u / Stepping::fStepperTimer) : 0;
-    b2b_idle_ticks    = B2B_WINDOW * B2B_IDLE_US * ticks_per_us;
+    b2b_idle_ticks    = B2B_WINDOW * B2B_IDLE_NS * ticks_per_us / 1000;
+    b2b_behind_ticks  = int32_t(B2B_WINDOW * B2B_BEHIND_NS * ticks_per_us / 1000);
     if (st_block_buffer) {
         delete[] st_block_buffer;
     }
     seg_cap         = uint32_t(Stepping::_segments) > SEG_CAPACITY ? uint32_t(Stepping::_segments) : SEG_CAPACITY;
     seg_time_budget = uint32_t(Stepping::_segments - 1) * (Stepping::fStepperTimer / ACCELERATION_TICKS_PER_SECOND);
     {
-        uint64_t ns   = uint64_t(2 * Stepping::pulseNs()) + uint64_t(ISR_MARGIN_US) * 1000;
+        // RMT: pulse + minimum LOW (the hardware makes both; the ISR does not
+        // spin them out). Timed: plus ISR_MARGIN_US for the spin's overhead.
+        uint64_t ns   = uint64_t(2 * Stepping::pulseNs()) + (Stepping::hardwarePulse() ? 0 : uint64_t(ISR_MARGIN_US) * 1000);
         min_isr_ticks = uint32_t((uint64_t(Stepping::fStepperTimer) * ns + 999999999) / 1000000000);
         uint32_t eng  = Stepping::maxPulsesPerSec();  // the engine's own limit, if lower
         if (eng && Stepping::fStepperTimer / eng > min_isr_ticks) {
@@ -303,12 +316,17 @@ bool IRAM_ATTR Stepper::pulse_func() {
         isr_period_before = isr_period_now;
     }
 #ifdef ESP32  // a real interrupt; the host builds call pulse_func() back to back on purpose
-    // Saturation guard (see B2B_WINDOW): time left between passes, per window
+    // Saturation guard (see B2B_WINDOW): time left between passes, and
+    // whether the passes keep up with the timer, per window
     if (isr_gap_valid && st.exec_segment) {
         uint32_t idle = uint32_t(isr_t0 - isr_last_exit);
         win_idle += idle < b2b_idle_ticks ? idle : b2b_idle_ticks;
+        int32_t per    = int32_t(isr_period_now);
+        int32_t behind = int32_t(isr_t0 - isr_last_entry) - per;
+        behind         = behind > per ? per : behind < -per ? -per : behind;
+        win_behind += behind;
         if (++win_passes >= B2B_WINDOW) {
-            if (win_idle < b2b_idle_ticks) {
+            if (win_idle < b2b_idle_ticks || win_behind > b2b_behind_ticks) {
                 MotionStats::isr_saturated = MotionStats::isr_saturated + 1;
                 uint32_t step = min_isr_ticks / 4 ? min_isr_ticks / 4 : 1;
                 if (sat_extra < 8 * step) {  // at most 3x the shortest period in all
@@ -322,10 +340,12 @@ bool IRAM_ATTR Stepper::pulse_func() {
             MotionStats::isrIdle(win_idle / B2B_WINDOW);
             win_passes = 0;
             win_idle   = 0;
+            win_behind = 0;
         }
     } else {
         win_passes = 0;
         win_idle   = 0;
+        win_behind = 0;
     }
 #endif
     isr_last_entry = isr_t0;
@@ -350,6 +370,7 @@ bool IRAM_ATTR Stepper::pulse_func() {
         if (segment_buffer_head != segment_buffer_tail) {
             // Initialize new step segment and load number of steps to execute
             st.exec_segment = &segment_buffer[segment_buffer_tail];
+            MotionStats::pass_kind = MotionStats::pass_kind | MotionStats::PASS_SEG;
             // Initialize step segment timing per step and load number of steps to execute.
             Stepping::setTimerPeriod(st.exec_segment->isrPeriod);
             isr_period_now = st.exec_segment->isrPeriod * isr_cpu_per_timer;
