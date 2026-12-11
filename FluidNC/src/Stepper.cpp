@@ -302,6 +302,7 @@ bool IRAM_ATTR Stepper::pulse_func() {
         MotionStats::isrGap(uint32_t(isr_t0 - isr_last_entry), isr_period_now > isr_period_before ? isr_period_now : isr_period_before);
         isr_period_before = isr_period_now;
     }
+#ifdef ESP32  // a real interrupt; the host builds call pulse_func() back to back on purpose
     // Saturation guard (see B2B_WINDOW): time left between passes, per window
     if (isr_gap_valid && st.exec_segment) {
         uint32_t idle = uint32_t(isr_t0 - isr_last_exit);
@@ -326,6 +327,7 @@ bool IRAM_ATTR Stepper::pulse_func() {
         win_passes = 0;
         win_idle   = 0;
     }
+#endif
     isr_last_entry = isr_t0;
     isr_gap_valid  = isr_cpu_per_timer != 0;
     auto    n_axis = Axes::_numberAxis;

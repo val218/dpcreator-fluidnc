@@ -43,6 +43,7 @@ namespace MotionStats {
     volatile uint32_t underruns      = 0;
     volatile uint32_t isr_saturated  = 0;
     volatile uint32_t isr_idle_min   = 0xFFFFFFFF;
+    volatile uint32_t axis_pulses[6] = {};
     volatile uint32_t late_max_ticks = 0;
     volatile uint32_t late_count     = 0;
     uint32_t          late_threshold = 24000;  // 100 us at 240 MHz; set from ticks_per_us in make_commands()
@@ -200,6 +201,9 @@ namespace MotionStats {
             recov_store_reset_stats();
             rate_capped       = 0;
             min_spacing_ticks = 0xFFFFFFFF;
+            for (auto& p : axis_pulses) {
+                p = 0;
+            }
         }
 
         Error stats(const char* value, AuthenticationLevel auth_level, Channel& out) {
@@ -308,6 +312,13 @@ namespace MotionStats {
                 snprintf(b, sizeof(b), "[STEP:MIN_STEP_SPACING_US=%.2f]\n", min_spacing_ticks / tpu);
                 out.print(b);
             }
+            // Step pulses the firmware sent per axis since the stats reset, both
+            // directions (Y2 gets Y's), for comparing with the pulses counted at
+            // the drivers (R3 Monitor): the same job must give the same counts
+            // on every engine.
+            snprintf(b, sizeof(b), "[STEP:PULSES,X=%u,Y=%u,Z=%u,A=%u]\n", unsigned(axis_pulses[0]), unsigned(axis_pulses[1]),
+                     unsigned(axis_pulses[2]), unsigned(axis_pulses[3]));
+            out.print(b);
 
             // The last late ISR entries: when (ms since boot), how late, the
             // core, the task that was running there, where the protocol and
