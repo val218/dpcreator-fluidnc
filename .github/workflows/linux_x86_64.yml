@@ -268,7 +268,7 @@ jobs:
       - name: Rewind check (handwheel rewind moves smoothly, Continue, reset while rewinding)
         run: python3 tools/rewind_test.py .pio/build/linux_x86_64/program rewind
 
-      - name: Hold / resume check (a job stopped part way ends exactly where it would: resume, rewind + Continue, rewind with a Z change)
+      - name: Hold / resume check (a job stopped part way ends exactly where it would - resume, rewind + Continue, rewind with a Z change)
         run: mkdir -p holdresume && python3 tools/hold_resume_test.py .pio/build/linux_x86_64/program holdresume
 
       - name: Recovery check (record in the recovery partition, power cut mid-job, fallback to recovery.txt, move into the partition)
