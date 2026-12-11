@@ -105,7 +105,7 @@ class Prog:
 def recovery(env=None):
     """Boot, report the recovery state, quit."""
     pr = Prog(env)
-    l = pr.ask("$Job/Recovery", r"\[MSG:Recovery:")
+    l = pr.ask("$Job/Recovery", r"\[MSG:Recovery:", wait=5.0)
     pr.quit()
     return l, pr
 

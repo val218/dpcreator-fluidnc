@@ -47,6 +47,27 @@ namespace MotionStats {
         isr_passes    = isr_passes + 1;
     }
 
+    // From Stepping::step(): step pulses sent per axis, both directions
+    // ($SST PULSES; compare with the R3 Monitor's pulse counts)
+    extern volatile uint32_t axis_pulses[6];
+    inline void IRAM_ATTR pulse(int axis) {
+        if (axis < 6) {
+            axis_pulses[axis] = axis_pulses[axis] + 1;
+        }
+    }
+
+    // From the stepper ISR (saturation guard in Stepper::pulse_func()): the
+    // times the period was stretched because the passes left the motion core
+    // almost no time ($SST ISR_SATURATED), and the least average time between
+    // passes over a window, in CPU ticks ($SST IDLE_MIN_US)
+    extern volatile uint32_t isr_saturated;
+    extern volatile uint32_t isr_idle_min;
+    inline void IRAM_ATTR isrIdle(uint32_t avg_ticks) {
+        if (avg_ticks < isr_idle_min) {
+            isr_idle_min = avg_ticks;
+        }
+    }
+
     // From the stepper ISR: the segment buffer ran empty in Cycle while the
     // planner still had motion for it (the steps stop until it refills)
     extern volatile uint32_t underruns;

@@ -41,6 +41,9 @@ namespace MotionStats {
     volatile uint64_t isr_sum_ticks = 0;
     volatile uint32_t isr_passes    = 0;
     volatile uint32_t underruns      = 0;
+    volatile uint32_t isr_saturated  = 0;
+    volatile uint32_t isr_idle_min   = 0xFFFFFFFF;
+    volatile uint32_t axis_pulses[6] = {};
     volatile uint32_t late_max_ticks = 0;
     volatile uint32_t late_count     = 0;
     uint32_t          late_threshold = 24000;  // 100 us at 240 MHz; set from ticks_per_us in make_commands()
@@ -186,6 +189,8 @@ namespace MotionStats {
             isr_sum_ticks  = 0;
             isr_passes     = 0;
             underruns         = 0;
+            isr_saturated     = 0;
+            isr_idle_min      = 0xFFFFFFFF;
             late_max_ticks    = 0;
             late_count        = 0;
             late_seq          = 0;
@@ -196,6 +201,9 @@ namespace MotionStats {
             recov_store_reset_stats();
             rate_capped       = 0;
             min_spacing_ticks = 0xFFFFFFFF;
+            for (auto& p : axis_pulses) {
+                p = 0;
+            }
         }
 
         Error stats(const char* value, AuthenticationLevel auth_level, Channel& out) {
@@ -246,6 +254,18 @@ namespace MotionStats {
                      late_max_ticks / tpu, unsigned(late_count), recoverySaves() ? "ON" : "OFF");
             out.print(b);
 
+            // The motion core's headroom while stepping: IDLE_MIN_US = the least
+            // average time left between two ISR passes over a window of 32
+            // (interrupt exit and entry included); SATURATED = times that fell
+            // under 2 us and the guard stretched the period (without the guard
+            // the interrupt watchdog restarts the board). Should stay 0.
+            if (isr_idle_min != 0xFFFFFFFF) {
+                snprintf(b, sizeof(b), "[STEP:ISR_SATURATED=%u,IDLE_MIN_US=%.2f]\n", unsigned(isr_saturated), isr_idle_min / tpu);
+            } else {
+                snprintf(b, sizeof(b), "[STEP:ISR_SATURATED=%u,IDLE_MIN_US=-]\n", unsigned(isr_saturated));
+            }
+            out.print(b);
+
             // The firmware's own shortest step spacing (rising edge to rising
             // edge, any step output); 2 x PULSE_US or more is expected.
             // The last underruns: ms since boot, since the job started (JOB) or
@@ -292,6 +312,13 @@ namespace MotionStats {
                 snprintf(b, sizeof(b), "[STEP:MIN_STEP_SPACING_US=%.2f]\n", min_spacing_ticks / tpu);
                 out.print(b);
             }
+            // Step pulses the firmware sent per axis since the stats reset, both
+            // directions (Y2 gets Y's), for comparing with the pulses counted at
+            // the drivers (R3 Monitor): the same job must give the same counts
+            // on every engine.
+            snprintf(b, sizeof(b), "[STEP:PULSES,X=%u,Y=%u,Z=%u,A=%u]\n", unsigned(axis_pulses[0]), unsigned(axis_pulses[1]),
+                     unsigned(axis_pulses[2]), unsigned(axis_pulses[3]));
+            out.print(b);
 
             // The last late ISR entries: when (ms since boot), how late, the
             // core, the task that was running there, where the protocol and

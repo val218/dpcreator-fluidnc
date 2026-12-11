@@ -215,6 +215,7 @@ void IRAM_ATTR Stepping::step(AxisMask step_mask, AxisMask dir_mask) {
         if (bitnum_is_true(step_mask, axis)) {
             auto increment = bitnum_is_true(dir_mask, axis) ? -1 : 1;
             axis_steps[axis] += increment;
+            MotionStats::pulse(axis);  // $SST PULSES
             for (size_t motor = 0; motor < MAX_MOTORS_PER_AXIS; motor++) {
                 auto m = axis_motors[axis][motor];
                 if (m && !m->blocked && !m->limited) {
@@ -286,9 +287,9 @@ void Stepping::group(Configuration::HandlerBase& handler) {
     // peripheral, with no CPU delay loops; typically used on boards with few motors.
     // TIMED has the same pin requirements as RMT but drives pins from the CPU with
     // delay loops, so there's no reason to prefer it over RMT.
-    // RMT_Queued (ESP32-S3, experimental) makes the RMT the step clock: steps are
-    // computed up to ~1 ms ahead and played out by the hardware with no timing
-    // jitter; the machine reacts to stops up to ~1 ms later.
+    // RMT_Queued (ESP32-S3, experimental, not in the release builds) makes the RMT
+    // the step clock: steps are computed up to ~1 ms ahead and played out by the
+    // hardware with no timing jitter; the machine reacts to stops up to ~1 ms later.
     // I2S_STATIC and I2S_STREAM both drive motors over the I2S-output ("I2SO") shift
     // register bus instead of native GPIOs, to support more motors with fewer pins;
     // they are functionally identical to each other (two names for historical reasons)

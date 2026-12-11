@@ -46,12 +46,12 @@ struct RamInfo {
     uint32_t rescued;       // ... of those, saved by waiting / the reserve
     bool     reserve_held;  // the reserve is in place
 };
-RamInfo     ram_info();
+RamInfo     ram_info(bool walk = true);  // walk = false: largest blocks not read (no heap walk)
 uint32_t    psram_total_kb();  // 0: no PSRAM (wrong module, or it did not start)
 // The firmware needs PSRAM (ESP32-S3 module with 8 MB octal PSRAM, "R8").
 // One line for the boot log / WebUI; empty when the board has it.
 const char* psram_problem();
-std::string ram_report();  // one line for $Heap/Show and logs
+std::string ram_report(bool walk = true);  // one line for $Heap/Show and logs; walk as ram_info()
 
 // The previous run's numbers, kept in RTC RAM across a crash restart.
 // Empty string when there is nothing (power-on, or first boot after flashing).
