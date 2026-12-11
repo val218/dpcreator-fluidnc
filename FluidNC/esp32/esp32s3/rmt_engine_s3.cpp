@@ -308,16 +308,17 @@ static void IRAM_ATTR start_step() {
     int32_t now  = getCpuTicks();
     int32_t lead = 0;
     int32_t maxw = max_busy_ticks();
+    // Both stay pending until a pulse actually starts (finish_step()): a pass
+    // can change DIR without a step (AMASS), and the next pulse must still
+    // wait out the rest of the DIR setup.
     if (_lowPending) {
-        _lowPending = false;
-        int32_t l   = _lowEnd - now;
+        int32_t l = _lowEnd - now;
         if (l > 0 && l <= maxw) {
             lead = l;
         }
     }
     if (_dirPending) {
-        _dirPending = false;
-        int32_t l   = _dirReady - now;
+        int32_t l = _dirReady - now;
         if (l > 0 && l <= maxw && l > lead) {
             lead = l;
         }
@@ -379,6 +380,7 @@ static void IRAM_ATTR finish_step() {
         // before now: this end is on the late side, never early.
         int32_t rend    = now + int32_t(_lead_rmt + _pulse_rmt) * _rmt_tick_cpu;
         _stepped_rmt    = false;
+        _dirPending     = false;  // this pulse waited out the DIR setup (its lead)
         _rmtPulseEnd    = rend;
         _rmtPulseActive = true;
         _lowEnd         = rend + nsToCpuTicks(_pulse_ns);
