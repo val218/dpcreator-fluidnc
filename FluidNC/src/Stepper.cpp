@@ -171,6 +171,20 @@ typedef struct {
 } stepper_t;
 static stepper_t st;
 
+// The Bresenham counters of a block stopped part way (feed hold), kept while
+// other motion runs in between - the rewind's moves, its Z height changes,
+// safety-door parking - and given back when that block resumes. Before, the
+// ISR started the rest of the block with fresh counters (half the step event
+// count): an axis that steps on fewer events than the main one could then get
+// one step more or fewer over the block, and the job ended one step off
+// (rewind host test: X 0.013 mm at 80 steps/mm, mostly on arc chords).
+// A plain hold and resume never reloads the block, so its counters stay.
+static uint8_t       held_block = 0xff;         // st_block index of the stopped block
+static uint32_t      held_counter[MAX_N_AXIS];  // its counters when it stopped
+static bool          held_captured = false;     // taken at the first in-between motion after the hold
+static volatile bool held_resume   = false;     // the block is about to continue: give them back
+
+
 // Step segment ring buffer indices
 static volatile uint32_t segment_buffer_tail;
 static volatile uint32_t segment_buffer_head;
@@ -223,6 +237,32 @@ typedef struct {
 
 } st_prep_t;
 static st_prep_t prep;
+
+// Before motion runs in between: keep the stopped block's counters (once
+// per hold; a second in-between motion would only see its own counters).
+static void capture_held_counters() {
+    if (held_captured || !prep.recalculate_flag.holdPartialBlock || st.exec_block_index != prep.st_block_index) {
+        return;
+    }
+    held_block = st.exec_block_index;
+    for (axis_t axis = X_AXIS; axis < MAX_N_AXIS; axis++) {
+        held_counter[axis] = st.counter[axis];
+    }
+    held_captured = true;
+}
+
+// The stopped block continues next: the ISR gives its counters back when it
+// loads that block again.
+static void resume_held_counters() {
+    if (held_captured && prep.recalculate_flag.holdPartialBlock && prep.st_block_index == held_block) {
+        held_resume = true;
+    }
+}
+
+static void forget_held_counters() {
+    held_captured = false;
+    held_resume   = false;
+}
 
 /* "The Stepper Driver Interrupt" - This timer interrupt is the workhorse, employing
    the venerable Bresenham line algorithm to manage and exactly synchronize multi-axis moves.
@@ -381,9 +421,18 @@ bool IRAM_ATTR Stepper::pulse_func() {
             if (st.exec_block_index != st.exec_segment->st_block_index) {
                 st.exec_block_index = st.exec_segment->st_block_index;
                 st.exec_block       = &st_block_buffer[st.exec_block_index];
-                // Initialize Bresenham line and distance counters
-                for (axis_t axis = X_AXIS; axis < n_axis; axis++) {
-                    st.counter[axis] = st.exec_block->step_event_count >> 1;
+                if (held_resume && st.exec_block_index == held_block) {
+                    // The rest of a block stopped part way: where its counters were
+                    for (axis_t axis = X_AXIS; axis < n_axis; axis++) {
+                        st.counter[axis] = held_counter[axis];
+                    }
+                    held_resume   = false;
+                    held_captured = false;
+                } else {
+                    // Initialize Bresenham line and distance counters
+                    for (axis_t axis = X_AXIS; axis < n_axis; axis++) {
+                        st.counter[axis] = st.exec_block->step_event_count >> 1;
+                    }
                 }
             }
 
@@ -492,6 +541,7 @@ void Stepper::reset() {
     // Initialize stepper algorithm variables.
     memset(&prep, 0, sizeof(st_prep_t));
     memset(&st, 0, sizeof(stepper_t));
+    forget_held_counters();
     st.exec_segment     = NULL;
     pl_block            = NULL;  // Planner block pointer used by segment buffer
     segment_buffer_tail = 0;
@@ -517,6 +567,8 @@ bool Stepper::update_plan_block_parameters() {
 
 // Changes the run state of the step segment buffer to execute the special parking motion.
 void Stepper::parking_setup_buffer() {
+    capture_held_counters();
+    st.exec_block_index = 0xff;  // the parking block always starts with fresh counters (see rewind_save())
     // Store step execution data of partially completed block, if necessary.
     if (prep.recalculate_flag.holdPartialBlock) {
         prep.last_st_block_index  = prep.st_block_index;
@@ -542,9 +594,11 @@ void Stepper::parking_restore_buffer() {
         prep.recalculate_flag.holdPartialBlock = 1;
         prep.recalculate_flag.recalculate      = 1;
         prep.req_mm_increment                  = REQ_MM_INCREMENT_SCALAR / prep.step_per_mm;  // Recompute this value.
+        resume_held_counters();
     } else {
         prep.recalculate_flag = {};
     }
+    st.exec_block_index = 0xff;  // the next block is loaded as new (see rewind_save())
 
     pl_block = NULL;  // Set to reload next block.
 }
@@ -556,6 +610,14 @@ static st_block_t rewind_st_block;
 static bool       rewind_saved = false;
 
 void Stepper::rewind_save() {
+    capture_held_counters();
+    // The ISR resets its Bresenham counters only when the block index changes.
+    // A motion in between (a rewind Z move, parking) can leave the ISR on the
+    // very index the next motion's first block gets: that block then ran on
+    // the previous one's counters and ended a step off on each axis (rewind
+    // with a Z change: back at 882,607,9 instead of 881,608,8). The ISR is
+    // idle here; the next block always loads as new.
+    st.exec_block_index = 0xff;
     rewind_prep     = prep;
     rewind_st_block = *(st_block_t*)&st_block_buffer[prep.st_block_index];
     rewind_saved    = true;
@@ -574,6 +636,7 @@ void Stepper::rewind_restore() {
     st.exec_block_index = 0xff;  // the interrupt reloads the block and its counters
     if (prep.recalculate_flag.holdPartialBlock) {
         prep.recalculate_flag.recalculate = 1;  // its rest of the block, from rest
+        resume_held_counters();
     } else {
         prep.recalculate_flag = {};
     }
@@ -582,6 +645,7 @@ void Stepper::rewind_restore() {
 
 void Stepper::rewind_forget() {
     rewind_saved = false;
+    forget_held_counters();
 }
 
 // Motion time in the segment buffer (us): the recovery writer waits for
