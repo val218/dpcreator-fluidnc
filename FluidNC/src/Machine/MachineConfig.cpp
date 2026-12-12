@@ -320,8 +320,11 @@ namespace Machine {
             for (int i = 0; i < wd_report_count(); i++) {
                 log_error("Watchdog: " << wd_report_line(i));
             }
-            if (*isr_trace_report()) {
-                log_error(isr_trace_report());
+            if (isr_trace_kept()) {
+                log_error(isr_trace_report(0));
+                log_error(isr_trace_report(1));
+            } else {
+                log_error("ISR trace: not kept over the restart");
             }
         }
         if (streak >= 3) {

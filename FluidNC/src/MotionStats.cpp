@@ -11,6 +11,7 @@
 #include "Machine/MachineConfig.h"
 #include "string_util.h"
 
+#include "Driver/isr_trace.h"    // isr_trace_live()
 #include "WdTrace.h"             // wd_where(): what the watched loops were doing
 #include "Recovery.h"            // recov_store_info(): where the record is kept
 
@@ -276,6 +277,9 @@ namespace MotionStats {
                 snprintf(b, sizeof(b), "[STEP:ISR_SATURATED=%u,IDLE_MIN_US=-]\n", unsigned(isr_saturated));
             }
             out.print(b);
+            // Since boot (isr_trace.h): pulse-end spins skipped, the longest
+            // back-to-back run, the longest pass seen from the other core
+            out.print(isr_trace_live());
 
             // The firmware's own shortest step spacing (rising edge to rising
             // edge, any step output); 2 x PULSE_US or more is expected.

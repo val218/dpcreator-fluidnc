@@ -1370,34 +1370,70 @@ void isr_trace_snapshot() {
 #ifndef ESP32
     return;  // host builds: their tick count sleeps on every read
 #endif
+    uint32_t now = uint32_t(xTaskGetTickCount() * portTICK_PERIOD_MS);
+    // A pass that does not end: the pass count stands still while a pass is
+    // in progress. Seen from this core, so it is measured even while the
+    // step interrupt's core is held (the interrupt watchdog fires at 300 ms).
+    {
+        static uint32_t lastPasses = 0, sameSince = 0;
+        static bool     logged     = false;
+        uint32_t        p          = isr_trace.passes;
+        if (isr_trace.in_pass && p == lastPasses) {
+            if (!sameSince) {
+                sameSince = now;
+            }
+            uint32_t ms        = now - sameSince;
+            isr_trace.stuck_ms = ms;
+            if (ms >= 2 && ms > isr_trace.stuck_max_ms) {
+                isr_trace.stuck_max_ms = ms;
+            }
+            if (ms >= 20 && !logged) {
+                logged = true;
+                log_error("Step interrupt: one pass running for " << ms << " ms (pass " << p << ")");
+            }
+        } else {
+            lastPasses         = p;
+            sameSince          = 0;
+            isr_trace.stuck_ms = 0;
+            logged             = false;
+        }
+    }
     static uint32_t last = 0;
-    uint32_t        now  = uint32_t(xTaskGetTickCount() * portTICK_PERIOD_MS);
     if (now - last < 25) {
         return;
     }
-    last         = now;
-    uint32_t i   = (isr_trace.snap_i + 1) & 1;
+    last                     = now;
+    uint32_t i               = (isr_trace.snap_i + 1) & 1;
     isr_trace.snap_ms[i]     = now;
     isr_trace.snap_passes[i] = isr_trace.passes;
     isr_trace.snap_i         = i;
 }
 
-const char* isr_trace_report() {
-    static char b[260];
+bool isr_trace_kept() { return isr_prev_valid; }
+
+const char* isr_trace_live() {
+    static char b[160];
+    snprintf(b, sizeof(b), "[STEP:TRACE_PASSES=%u,BAD_PULSE_END=%u,B2B_MAX=%u,STUCK_MAX_MS=%u]\n", unsigned(isr_trace.passes),
+             unsigned(isr_trace.bad_end), unsigned(isr_trace.b2b_max), unsigned(isr_trace.stuck_max_ms));
+    return b;
+}
+
+const char* isr_trace_report(int part) {
+    static char b[200];
     if (!isr_prev_valid) {
         return "";
     }
-    const IsrTrace& t  = isr_prev;
-    uint32_t        i  = t.snap_i & 1, j = i ^ 1;
-    uint32_t        dt = t.snap_ms[i] - t.snap_ms[j];
-    uint32_t        dp = t.snap_passes[i] - t.snap_passes[j];
-    // passes after the newest snapshot: still stepping fast (back to back) or stuck in one pass
-    uint32_t after = t.passes - t.snap_passes[i];
-    snprintf(b, sizeof(b),
-             "Step ISR before the restart: passes=%u, last 25 ms: %u passes in %u ms, %u after; in_pass=%u, "
-             "pulse_end-entry=%d ticks, period=%u, stretch=%u, back-to-back run=%u (max %u), bad pulse ends=%u (last %d)",
-             unsigned(t.passes), unsigned(dp), unsigned(dt), unsigned(after), unsigned(t.in_pass), int(t.pulse_end - t.entry),
-             unsigned(t.period), unsigned(t.sat_extra), unsigned(t.b2b_run), unsigned(t.b2b_max), unsigned(t.bad_end),
-             int(t.bad_end_left));
+    const IsrTrace& t = isr_prev;
+    if (part == 0) {
+        uint32_t i = t.snap_i & 1, j = i ^ 1;
+        // passes in the last 25 ms snapshot, and after it (still stepping fast, or stuck in one pass)
+        snprintf(b, sizeof(b), "ISR1 passes=%u last25ms=%u/%ums after=%u in_pass=%u stuck=%ums stuck_max=%ums",
+                 unsigned(t.passes), unsigned(t.snap_passes[i] - t.snap_passes[j]), unsigned(t.snap_ms[i] - t.snap_ms[j]),
+                 unsigned(t.passes - t.snap_passes[i]), unsigned(t.in_pass), unsigned(t.stuck_ms), unsigned(t.stuck_max_ms));
+    } else {
+        snprintf(b, sizeof(b), "ISR2 end-entry=%d spin=%d period=%u stretch=%u b2b=%u/%u bad_end=%u/%d", int(t.pulse_end - t.entry),
+                 int(t.spin_left), unsigned(t.period), unsigned(t.sat_extra), unsigned(t.b2b_run), unsigned(t.b2b_max),
+                 unsigned(t.bad_end), int(t.bad_end_left));
+    }
     return b;
 }

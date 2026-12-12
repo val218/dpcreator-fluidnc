@@ -1629,8 +1629,10 @@ Error execute_line(const char* line, Channel& channel, AuthenticationLevel auth_
                 std::string m = std::string("[MSG:CrashWdt:") + wd_report_line(i) + "]\n";
                 channel.print(m.c_str());
             }
-            if (*isr_trace_report()) {  // what the step interrupt was doing (isr_trace.h)
-                std::string m = std::string("[MSG:CrashIsr:") + isr_trace_report() + "]\n";
+        }
+        if (isr_trace_kept()) {  // what the step interrupt was doing before this boot (isr_trace.h), any restart
+            for (int part = 0; part < 2; part++) {
+                std::string m = std::string("[MSG:CrashIsr:") + isr_trace_report(part) + "]\n";
                 channel.print(m.c_str());
             }
         }
