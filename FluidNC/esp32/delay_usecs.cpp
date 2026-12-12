@@ -64,3 +64,7 @@ void IRAM_ATTR spinUntil(int32_t endTicks) {
 int32_t IRAM_ATTR getCpuTicks() {
     return XTHAL_GET_CCOUNT();
 }
+
+void IRAM_ATTR setCpuTicks(int32_t ticks) {
+    asm volatile("wsr.ccount %0\n\trsync" : : "a"(ticks) : "memory");
+}

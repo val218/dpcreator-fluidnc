@@ -50,6 +50,12 @@ static void IRAM_ATTR finish_dir() {
 static volatile int32_t _stepLowEndTime;
 static volatile bool    _stepLowPending = false;
 
+// Ticks from now until end, in wrapping arithmetic (never a raw compare of
+// two tick values: the counter wraps every 17.9 s).
+static inline int32_t IRAM_ATTR ticks_left(int32_t end) {
+    return (int32_t)((uint32_t)end - (uint32_t)getCpuTicks());
+}
+
 static void IRAM_ATTR start_step() {
     if (_stepLowPending) {
         _stepLowPending = false;
@@ -57,7 +63,7 @@ static void IRAM_ATTR start_step() {
         // ago (motion stopped meanwhile) is in the past - or, after the 32-bit
         // CPU tick counter wrapped (~18 s at 240 MHz), looks far in the future:
         // never wait longer than one pulse time.
-        int32_t left = _stepLowEndTime - getCpuTicks();
+        int32_t left = ticks_left(_stepLowEndTime);
         if (left > 0 && left <= usToCpuTicks(_pulse_delay_us)) {
             spinUntil(_stepLowEndTime);
         }
@@ -88,7 +94,7 @@ static bool IRAM_ATTR start_unstep() {
         // kept the step interrupt from returning (4593d258 and earlier:
         // int-watchdog restarts with the PC here). Counted, kept for the
         // crash report (isr_trace.h).
-        int32_t left = _stepPulseEndTime - getCpuTicks();
+        int32_t left = ticks_left(_stepPulseEndTime);
         if (left > 0) {
             if (left <= usToCpuTicks(_pulse_delay_us)) {
                 isr_trace.spin_left = left;
@@ -107,6 +113,13 @@ static bool IRAM_ATTR start_unstep() {
 static void IRAM_ATTR finish_unstep() {
     _stepLowEndTime = usToEndTicks(_pulse_delay_us);
     _stepLowPending = true;
+}
+
+// $Test/TickWrap moved the cycle counter at the start of a pass: keep the
+// LOW-time mark the same distance ahead (the pulse end is set later in the pass).
+void IRAM_ATTR step_engine_tick_shift(uint32_t delta) {
+    _stepLowEndTime   = (int32_t)((uint32_t)_stepLowEndTime + delta);
+    _stepPulseEndTime = (int32_t)((uint32_t)_stepPulseEndTime + delta);
 }
 
 static uint32_t max_pulses_per_sec() {
