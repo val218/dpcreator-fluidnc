@@ -1,3 +1,4 @@
+#include "Jog.h"  // jog_make_settings()
 #include "Machine/MachineConfig.h"
 #include "SettingsDefinitions.h"
 #include "Camera.h"
@@ -126,6 +127,7 @@ void make_settings() {
     // |EXP:<channel>,<inputs>,<outputs>,<flags> in the status report: live state of
     // the dpCREATOR IO expanders (see ExpanderMonitor.h). A change reports at once.
     MotionStats::make_settings();  // Stepping/SCurve
+    jog_make_settings();           // dpCREATOR: Jog/KeepAlive
 
         report_expander = new EnumSetting("IO expander state in status report", EXTENDED, WG, NULL, "Report/Expander", 0, &onoffOptions);
 }

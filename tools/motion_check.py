@@ -83,6 +83,9 @@ class Board:
         self.lines = []
         threading.Thread(target=self._read, daemon=True).start()
         time.sleep(1.5)
+        # No homing here: the position counts from power-up (DpcPosition.h) - say it is right, or jobs are refused
+        self.p.stdin.write(b"$DPC/Position/Trust\n")
+        self.p.stdin.flush()
 
     def _read(self):
         buf = b""

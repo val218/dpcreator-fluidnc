@@ -75,6 +75,7 @@ def mpos(s):
     return tuple(float(v) for v in m.groups()) if m else None
 
 time.sleep(2.5)
+send("$DPC/Position/Trust\n")  # no homing here: say the position is right, or jobs are refused (DpcPosition.h)
 try:
     # 1. Smooth rewind
     send("$SD/Run=/rw.nc\n")
@@ -154,6 +155,14 @@ try:
     check(any("ALARM:3" in l for t, l in lines), "reset while rewinding: ALARM:3")
     send("$X\n")
     time.sleep(0.5)
+    # A reset while moving loses the position (DpcPosition.h): the next job is
+    # refused until the zero is set again or the operator trusts it
+    n = len(lines)
+    send("$SD/Run=/rw.nc\n")
+    time.sleep(0.5)
+    check(any("error:140" in l for t, l in lines[n:]), "after the reset: a job is refused (position lost)")
+    send("$DPC/Position/Trust\n")
+    time.sleep(0.3)
     send("$SD/Run=/rw.nc\n")
     time.sleep(1.0)
     end = wait_state("Idle", 60)

@@ -83,8 +83,24 @@ protected:
     bool                    _queue_at_line_start = true;   // last queued byte ended a line (or queue empty)
     bool                    _queue_discarding    = false;  // dropping the rest of an over-limit line
     bool                    _queue_overflow_logged = false;  // one debug line per overflow episode
+    size_t                  _queue_newlines        = 0;      // dpCREATOR: line ends in _queue (lines_received())
+    bool                    _queue_lastCR          = false;  // the last byte queued was a CR (CR-LF is one line end)
+    bool                    _pop_lastCR            = false;  // the last byte taken out was a CR
     // Enqueue one non-realtime input byte, applying the whole-line drop policy.
     void queue_push(uint8_t byte);
+
+    std::atomic<bool> _rxSeen { false };  // dpCREATOR: a byte came in (jog keep-alive, Jog.h)
+
+public:
+    // dpCREATOR: a byte (a realtime one too) came in since the last call -
+    // a flag, not a clock read per byte (jog keep-alive, Jog.h)
+    bool take_rx_seen() { return _rxSeen.exchange(false, std::memory_order_relaxed); }
+    // dpCREATOR: lines received but not executed yet - the queued ones, a
+    // partial one in the queue, and the one being assembled (Jog.h: the jogs
+    // received before a jog cancel are dropped).
+    size_t lines_received() const;
+
+protected:
 
     // Send interval reports while idle too, not only while in motion.
     bool _report_when_idle = false;

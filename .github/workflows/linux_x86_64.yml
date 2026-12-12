@@ -274,8 +274,11 @@ jobs:
       - name: Recovery check (record in the recovery partition, power cut mid-job, fallback to recovery.txt, move into the partition)
         run: mkdir -p recovery && python3 tools/recovery_test.py .pio/build/linux_x86_64/program recovery
 
-      - name: Homed state check (status H field, the homed axes query, E-stop moving vs at rest, safe Z lift when not homed, recovery of a job run before homing)
+      - name: Homed state check (status H field, the homed axes query, E-stop moving vs at rest, safe Z lift when not homed, recovery of a job run before homing, position not trusted)
         run: mkdir -p homed && python3 tools/homed_state_test.py .pio/build/linux_x86_64/program homed
+
+      - name: Jog cancel check (jog lines received before a jog cancel are dropped, jog keep-alive)
+        run: mkdir -p jogcancel && python3 tools/jog_cancel_test.py .pio/build/linux_x86_64/program jogcancel
 
       - name: Update engine and commissioning checks (staging, inventory, WebUI files, DPC-UP/1 sender, config validation)
         run: |

@@ -17,7 +17,10 @@
 # 5. Home Z, E-stop while Idle: alarm, |H:Z stays.
 # 6. A job started before homing, power cut: after homing, the recovery asks
 #    for the zero again (RecoveryReady:rezero); $Job/Zeroed; then ok.
-# 7. A job started after homing, power cut: homing again is enough.
+# 7. A job started after homing Z, power cut: X Y (no homing) need the zero again.
+# 8. Position not trusted: lost at boot / alarm 3, a job refused (error:140),
+#    a macro still runs, homing / G10 L20 (active WCS) / G92 / Trust clear it,
+#    an E-stop at rest does not set it.
 import os, re, signal, subprocess, sys, threading, time
 
 prog, d = os.path.abspath(sys.argv[1]), sys.argv[2]
@@ -67,6 +70,9 @@ axes:
 open(d + "/native_localfs/config.yaml", "w").write(cfg)
 g = ["G21 G91"] + ["G1 X%d F600" % (1 if i % 2 == 0 else -1) for i in range(300)] + ["G90", "M2"]
 open(d + "/native_sd/long.nc", "w").write("\n".join(g) + "\n")
+open(d + "/native_sd/short.nc", "w").write("G21 G91\nG1 X1 F600\nG1 X-1\nG90\nM2\n")
+os.makedirs(d + "/native_sd/.dpc", exist_ok=True)
+open(d + "/native_sd/.dpc/m.nc", "w").write("G4 P0.1\n")
 
 fails = []
 
@@ -177,6 +183,8 @@ class Prog:
         self.wait_state("Idle", 5)
         self.switch = False
         setpin(LIMIT, False)
+        if not ok:
+            print("     (homing output: %s)" % [l for l in self.lines[n:] if not l.startswith("<")][-8:])
         return ok
 
     def cut(self):
@@ -265,6 +273,7 @@ try:
 
     # 6. A job started before homing, cut off; homing alone is not enough
     pr = Prog()
+    pr.ask("$DPC/Position/Trust", r"^ok")  # X/Y have no homing: say the position is right
     pr.ask("$Recovery/Interval=1", r"^ok", 1)
     pr.send("$SD/Run=/long.nc\n")
     time.sleep(4)
@@ -280,12 +289,16 @@ try:
     pr.ask("$Job/Zeroed", r"RecoveryReady", 3)
     l = pr.ask("$Job/Recovery", r"RecoveryReady", 3)
     check(l == "[MSG:RecoveryReady:ok]", "after $Job/Zeroed: ok (%s)" % l)
+    l = pr.ask("$DPC/Position", r"JSON")
+    check('"lost":""' in l, "$Job/Zeroed also trusts the position (%s)" % l)
     pr.ask("$Job/Discard", r"Recovery", 3)
     pr.quit()
 
-    # 7. A job started after homing, cut off: homing again is enough (as before)
+    # 7. A job started after homing Z, cut off: Z homes again, but X and Y
+    #    (no homing) lost their position - the zero again on X Y, then ok
     pr = Prog()
     check(pr.home_z(), "$HZ finishes (5)")
+    pr.ask("G10 L20 P1 X0 Y0", r"^ok")
     pr.ask("$Recovery/Interval=1", r"^ok", 1)
     pr.send("$SD/Run=/long.nc\n")
     time.sleep(4)
@@ -293,8 +306,60 @@ try:
     pr = Prog()
     check(pr.home_z(), "$HZ finishes (6)")
     l = pr.ask("$Job/Recovery", r"RecoveryReady", 3)
-    check(l == "[MSG:RecoveryReady:ok]", "ran homed: homing again is enough (%s)" % l)
+    check(l == "[MSG:RecoveryReady:rezero]", "ran homed, X Y without homing: asks for their zero (%s)" % l)
+    l = pr.ask("$Job/Resume=10", r"RecoveryErr", 3)
+    check("position lost on XY" in l, "resume names the axes (%s)" % l)
+    pr.ask("G10 L20 P1 X0 Y0", r"^ok")
+    l = pr.ask("$Job/Recovery", r"RecoveryReady", 3)
+    check(l == "[MSG:RecoveryReady:ok]", "X Y zero set again: ok (%s)" % l)
     pr.ask("$Job/Discard", r"Recovery", 3)
+    pr.quit()
+
+    # 8. Position not trusted (DpcPosition.h)
+    pr = Prog()
+    l = pr.ask("$DPC/Position", r"JSON")
+    check(l == '[JSON:{"lost":"XYZ","since":"restart"}]', "boot: every axis lost since restart (%s)" % l)
+    l = pr.ask("$SD/Run=/short.nc", r"^error|PosLost|Position lost", 3)
+    n = len(pr.lines)
+    time.sleep(0.3)
+    txt = "\n".join(pr.lines[-20:])
+    check("Position lost on XYZ" in txt and "error:140" in txt, "a job is refused while lost (%s)" % l)
+    l = pr.ask("$SD/Run=/.dpc/m.nc", r"^ok|^error", 3)
+    check(l == "ok", "a macro still runs while lost (%s)" % l)
+    time.sleep(1.0)  # the macro (a G4) finishes
+    pr.wait_state("Idle", 5)
+    check(pr.home_z(), "$HZ finishes (7)")
+    l = pr.ask("$DPC/Position", r"JSON")
+    check('"lost":"XY"' in l, "homing Z: Z trusted (%s)" % l)
+    n = len(pr.lines)
+    pr.ask("G10 L20 P1 X0", r"^ok")
+    check("[MSG:DPC:PosLost:Y]" in pr.lines[n:], "G10 L20 X: X trusted, message (%s)" % pr.lines[n:])
+    pr.ask("G10 L20 P2 Y0", r"^ok")
+    l = pr.ask("$DPC/Position", r"JSON")
+    check('"lost":"Y"' in l, "G10 on a WCS that is not active: Y still lost (%s)" % l)
+    pr.ask("G92 Y0", r"^ok")
+    l = pr.ask("$DPC/Position", r"JSON")
+    check(l == '[JSON:{"lost":"","since":""}]', "G92 Y: all trusted (%s)" % l)
+    pr.ask("G92.1", r"^ok")
+    pr.send("$SD/Run=/long.nc\n")
+    s = pr.wait_state("Run", 3)
+    check(s.startswith("<Run"), "a job runs when trusted (%s)" % s[:20])
+    time.sleep(0.5)
+    pr.send("\x18")  # reset while moving: alarm 3
+    time.sleep(1.0)
+    l = pr.ask("$DPC/Position", r"JSON")
+    check(l == '[JSON:{"lost":"XYZ","since":"alarm 3"}]', "reset while moving: every axis lost, alarm 3 (%s)" % l)
+    pr.ask("$X", r"^ok")
+    n = len(pr.lines)
+    pr.ask("$DPC/Position/Trust", r"^ok")
+    check("[MSG:DPC:PosLost:]" in pr.lines[n:], "$DPC/Position/Trust: all trusted, message")
+    setpin(ESTOP, True)
+    pr.wait_state("Alarm", 3)
+    l = pr.ask("$DPC/Position", r"JSON")
+    check('"lost":""' in l, "E-stop at rest: still trusted (%s)" % l)
+    setpin(ESTOP, False)
+    pr.send("\x18")
+    time.sleep(1.0)
     pr.quit()
 finally:
     setpin(LIMIT, False)

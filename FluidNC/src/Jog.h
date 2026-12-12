@@ -14,3 +14,26 @@ const int JOG_LINE_NUMBER = 0;
 // Sets up valid jog motion received from g-code parser, checks for soft-limits, and executes the jog.
 // cancelledInflight will be set to true if was not added to parser due to a cancelJog.
 Error jog_execute(plan_line_data_t* pl_data, parser_block_t* gc_block, bool* cancelledInflight);
+
+// dpCREATOR: after a jog cancel (0x85), the $J= lines received before it
+// but not planned yet are dropped (answered "ok", as FluidNC answers a jog
+// cancelled in flight): a sender that queued several jogs (back and forth)
+// otherwise ran the rest after Stop - into the end of the axis (WebUI safety
+// audit, R3). Exact, no time window: the lines the cancelling channel had
+// received when the 0x85 came (Channel::lines_received()), and a line already
+// handed to the protocol task before it (its cancel number).
+class Channel;
+void     jog_cancel_received(Channel& channel);              // the realtime 0x85, any state
+bool     jog_drop_received(Channel& channel, const char* line);  // polling task, each line: true = drop
+uint32_t jog_cancel_number();                                // stamped on a line handed to the protocol task
+bool     jog_drop_queued(uint32_t number, const char* line); // protocol task: true = drop
+
+// dpCREATOR: jog keep-alive (dead-man), $Jog/KeepAlive=<ms> (0 = off, the
+// default). A continuous jog is a long move the client cancels on release; if
+// the network stalls, the cancel comes late. With it on, a jog stops (as a
+// jog cancel) when nothing - any byte, a "?" status poll is enough - came from
+// the channel that started it for that long. Send "?" every ~150 ms while a
+// jog button is held.
+void jog_make_settings();
+void jog_started(Channel& channel);  // a $J= line was planned
+void jog_keepalive_poll();           // polling task, every pass

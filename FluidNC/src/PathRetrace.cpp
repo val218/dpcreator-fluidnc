@@ -11,6 +11,7 @@
 #include "GCode.h"
 #include "Machine/MachineConfig.h"
 #include "Machine/Homing.h"  // lift_mpos_z()
+#include "DpcPosition.h"     // RunFrom refused while lost
 #include "Serial.h"            // allChannels
 #include "RealtimeCmd.h"       // Cmd::JogCancel
 #include "Settings.h"          // execute_line
@@ -324,6 +325,11 @@ static void scan_modal(const char* line, ModalState& m) {
 
 static void retrace_run_from_line(int target_line, const char* filepath) {
     if (target_line < 1) { rt_msg("RunFrom:invalid line"); return; }
+    if (DpcPosition::lost_axes()) {  // dpCREATOR: as $SD/Run (DpcPosition.h)
+        std::string m = "RunFrom:position lost on " + DpcPosition::lost_letters() + " - home or set the zero again, or $DPC/Position/Trust";
+        rt_msg(m.c_str());
+        return;
+    }
 
     // Use FluidNC's file system - try localfs path
     FILE* f = fopen(filepath, "r");

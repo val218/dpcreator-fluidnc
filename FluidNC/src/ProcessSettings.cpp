@@ -26,6 +26,8 @@
 #include "Driver/watchdog.h"  // feed_watchdog()
 #include "Machine/Axes.h"
 #include "Machine/Homing.h"  // $Homed
+#include "DpcPosition.h"     // $DPC/Position
+#include "Jog.h"  // dpCREATOR: jog lines after a jog cancel
 #include "GCode.h"           // gc_spindle_info ($Spindle)
 #include "Regexpr.h"
 #include "WebUI/Authentication.h"
@@ -1238,6 +1240,7 @@ void make_user_commands() {
     new ReportCommand("I", "Build/Info", get_report_build_info, anyState);
     new ReportCommand("BID", "Board/ID", showBoardId, anyState);
     new ReportCommand("HMD", "Homed", showHomed, anyState);
+    DpcPosition::register_commands();  // $DPC/Position, $DPC/Position/Trust
     new ReportCommand("SPN", "Spindle", showSpindle, anyState);
     new UserCommand("RST", "Settings/Restore", restore_settings, notIdleOrAlarm, WA);
 
@@ -1478,6 +1481,12 @@ static Error run_command_inline(const char* line, Channel& channel, Authenticati
 }
 
 Error execute_line(const char* line, Channel& channel, AuthenticationLevel auth_level, bool on_protocol_task) {
+    // dpCREATOR: a $J= line received before a jog cancel (Jog.h). Every line
+    // of the channel counts, empty ones too, so this comes first.
+    if (!on_protocol_task && jog_drop_received(channel, line)) {
+        log_debug_to(channel, "Jog dropped: received before a jog cancel");
+        return Error::Ok;
+    }
     // Empty or comment line. For syncing purposes.
     if (line[0] == 0) {
         return Error::Ok;

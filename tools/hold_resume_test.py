@@ -99,6 +99,7 @@ def check(ok, what):
 
 try:
     time.sleep(2.5)
+    send("$DPC/Position/Trust\n")  # no homing here: say the position is right, or jobs are refused (DpcPosition.h)
     # The job alone, as the reference
     send("$SD/Run=/hr.nc\n")
     time.sleep(1.0)

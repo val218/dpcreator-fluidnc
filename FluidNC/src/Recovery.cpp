@@ -17,6 +17,7 @@
 #include "Logging.h"
 #include "Machine/MachineConfig.h"
 #include "Machine/Homing.h"
+#include "DpcPosition.h"
 #include "Settings.h"  // coords[] (safe lift)
 #include "GCode.h"     // gc_state
 #include "Machine/Axes.h"
@@ -101,6 +102,7 @@ namespace {
         if (Machine::Homing::unhomed_axes()) return "unhomed";
         if (!position_ok()) return homing_axes() ? "unhomed" : "rezero";
         if (need_zero()) return "rezero";
+        if (DpcPosition::lost_axes()) return "rezero";  // an axis without homing lost its position (DpcPosition.h)
         if (!state_is(State::Idle)) return "busy";
         return "ok";
     }
@@ -648,7 +650,7 @@ bool recov_command(const char* line) {
         return true;
     }
     if (strcasecmp(cmd, "Zeroed") == 0) {
-        if (homing_axes() && !need_zero()) {
+        if (homing_axes() && !need_zero() && !DpcPosition::lost_axes()) {
             report_err("this machine homes - press Home");
         } else if (homing_axes() && (Machine::Homing::unhomed_axes() || !position_ok())) {
             report_err("home the machine first, then set X/Y/Z zero again and confirm");
@@ -657,6 +659,7 @@ bool recov_command(const char* line) {
         } else {
             _posLost   = false;
             _r.unhomed = false;  // in RAM only: after another restart, home and zero again
+            DpcPosition::trust();
             log_info("Recovery: the operator confirmed the zero");
         }
         report_ready();
@@ -719,6 +722,12 @@ bool recov_command(const char* line) {
         if (!position_ok() || need_zero()) {
             report_err(need_zero() ? "the job ran before the machine was homed: set X/Y/Z zero again, then confirm"
                                    : "position lost: set X/Y/Z zero again, then confirm");
+            report_ready();
+            return true;
+        }
+        if (DpcPosition::lost_axes()) {
+            std::string m = "position lost on " + DpcPosition::lost_letters() + ": set the zero again, then confirm";
+            report_err(m.c_str());
             report_ready();
             return true;
         }

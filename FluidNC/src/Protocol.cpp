@@ -31,6 +31,8 @@
 #include "Recovery.h"      // job recovery
 #include "ZAdjust.h"
 #include "Rewind.h"
+#include "DpcPosition.h"
+#include "Jog.h"  // dpCREATOR: jog lines after a jog cancel
 #include "Stats.h"
 #include "Driver/restart.h"
 #include "Driver/watchdog.h"
@@ -193,6 +195,7 @@ bool poll_task_drain_one_message() {
 // control of the previous single-slot handoff.
 struct LineItem {
     Channel* channel;  // source; holds a processing_ref until the line is acked
+    uint32_t cancels;  // dpCREATOR: jog_cancel_number() when queued (Jog.h)
     char     line[Channel::maxLine];
 };
 static constexpr UBaseType_t CMD_QUEUE_DEPTH = 1;
@@ -201,6 +204,7 @@ QueueHandle_t                cmd_queue        = nullptr;
 bool cmd_queue_defer(const char* line, Channel& channel) {
     LineItem item;
     item.channel = &channel;
+    item.cancels = jog_cancel_number();
     strncpy(item.line, line, Channel::maxLine - 1);
     item.line[Channel::maxLine - 1] = '\0';
     return xQueueSend(cmd_queue, &item, 0) == pdTRUE;
@@ -313,6 +317,7 @@ static void poll_once() {
         // returns a line-oriented command if one is ready.
         wd_mark(WD_POLL, "pollChannels (realtime input)");
         pollChannels();
+        jog_keepalive_poll();  // dpCREATOR: stop a jog whose sender went quiet (Jog.h)
 
         // Ship queued log output (formerly the dedicated "output" task).
         wd_mark(WD_POLL, "drain_output (sending to channels)");
@@ -584,7 +589,10 @@ void protocol_main_loop() {
                 // holds the processing ref this dispatch will skip releasing
                 // below on Error::Deferred.
                 Job::dispatch_channel = channel;
-                Error status_code     = execute_line(item.line, *out_channel, AuthenticationLevel::LEVEL_GUEST, true);
+                // dpCREATOR: a jog queued before a jog cancel is dropped (Jog.h)
+                Error status_code = jog_drop_queued(item.cancels, item.line)
+                                        ? Error::Ok
+                                        : execute_line(item.line, *out_channel, AuthenticationLevel::LEVEL_GUEST, true);
                 Job::dispatch_channel = nullptr;
 
                 // Error::Deferred means the line started a job (M6's
@@ -803,6 +811,7 @@ static void protocol_do_alarm(void* alarmVoid) {
             if (!atRest) {
                 recov_position_lost();
                 Homing::lose_homed();  // |H: empty - the pendant / WebUI no longer lift to G53 Z0
+                DpcPosition::lost(("alarm " + std::to_string(int(lastAlarm))).c_str());
             }
             break;
         default:

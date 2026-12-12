@@ -75,6 +75,7 @@ const std::map<Error, const char*> ErrorNames = {
     { Error::BadPinSpecification, "Bad Pin Specification" },
     { Error::BadRuntimeConfigSetting, "Bad Runtime Config Setting" },
     { Error::JogCancelled, "Jog Cancelled" },
+    { Error::PositionLost, "Position lost - home or set the zero" },
     { Error::ConfigurationInvalid, "Configuration is invalid. Check boot messages for ERR's." },
     { Error::UploadFailed, "File Upload Failed" },
     { Error::DownloadFailed, "File Download Failed" },

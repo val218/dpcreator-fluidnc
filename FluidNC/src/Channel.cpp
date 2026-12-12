@@ -116,6 +116,9 @@ void Channel::flushRx() {
     while (_queue.size()) {
         _queue.pop();
     }
+    _queue_newlines        = 0;
+    _queue_lastCR          = false;
+    _pop_lastCR            = false;
     _queue_at_line_start   = true;
     _queue_discarding      = false;
     _queue_overflow_logged = false;
@@ -157,6 +160,10 @@ void Channel::queue_push(uint8_t byte) {
     } else {
         _queue.push(byte);
         _queue_at_line_start = is_newline;
+        if (byte == '\r' || (byte == '\n' && !_queue_lastCR)) {
+            _queue_newlines++;  // a line end as lineComplete() sees it: CR, LF or CR-LF
+        }
+        _queue_lastCR = byte == '\r';
     }
     xSemaphoreGive(_queue_mutex);
 
@@ -172,6 +179,13 @@ size_t Channel::queued_bytes() const {
     return size;
 }
 
+size_t Channel::lines_received() const {
+    xSemaphoreTake(_queue_mutex, portMAX_DELAY);
+    size_t n = _queue_newlines + (_queue_at_line_start ? 0 : 1);
+    xSemaphoreGive(_queue_mutex);
+    return n + (_linelen ? 1 : 0);
+}
+
 bool Channel::try_pop_queued_byte(uint8_t& byte) {
     xSemaphoreTake(_queue_mutex, portMAX_DELAY);
     if (_queue.empty()) {
@@ -180,7 +194,12 @@ bool Channel::try_pop_queued_byte(uint8_t& byte) {
     }
     byte = _queue.front();
     _queue.pop();
+    if ((byte == '\r' || (byte == '\n' && !_pop_lastCR)) && _queue_newlines) {
+        _queue_newlines--;
+    }
+    _pop_lastCR = byte == '\r';
     if (_queue.empty()) {
+        _queue_newlines        = 0;
         // Fully drained: reset framing state and re-arm the overflow warning.
         _queue_at_line_start   = true;
         _queue_discarding      = false;
@@ -378,6 +397,7 @@ void Channel::handleRealtimeCharacter(uint8_t ch) {
 }
 
 void Channel::push(uint8_t byte) {
+    _rxSeen.store(true, std::memory_order_relaxed);  // dpCREATOR: jog keep-alive (Jog.h)
     if (is_realtime_command(byte)) {
         handleRealtimeCharacter(byte);
     } else {
@@ -410,6 +430,7 @@ Error       Channel::pollLine(char* line) {
             if (ch < 0) {
                 break;
             }
+            _rxSeen.store(true, std::memory_order_relaxed);  // dpCREATOR: jog keep-alive (Jog.h)
         }
         _active = true;
         if (realtimeOkay(ch) && is_realtime_command(ch)) {
