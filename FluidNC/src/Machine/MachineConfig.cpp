@@ -275,11 +275,18 @@ namespace Machine {
 #else
     static uint32_t s_crash_magic, s_crash_streak;
 #endif
-    static uint32_t crash_streak_update() {
+    // Only crashes soon after boot make a crash loop. A crash after the
+    // machine had run a while is not one: 24844021 crashed in the step ISR
+    // after 2.5 h, 21 min and 84 min, and the third of those booted on the
+    // default config with no network (Ethernet and the pendant gone).
+    static const uint32_t CRASH_LOOP_RAN_S = 120;
+
+    static uint32_t crash_streak_update(uint32_t ran_s) {
         const uint32_t MAGIC  = 0xC0A5F00D;
         uint32_t       streak = 0;
         if (restart_was_panic()) {
-            streak = (s_crash_magic == MAGIC && s_crash_streak < 100) ? s_crash_streak + 1 : 1;
+            bool soon = ran_s == 0 || ran_s < CRASH_LOOP_RAN_S;  // 0: unknown, count it
+            streak    = (soon && s_crash_magic == MAGIC && s_crash_streak < 100) ? s_crash_streak + 1 : 1;
         }
         s_crash_magic  = MAGIC;
         s_crash_streak = streak;
@@ -298,12 +305,13 @@ namespace Machine {
 #ifdef ARDUINO_ARCH_ESP32
         ram_guard_init();    // internal RAM reserve + the previous run's RAM numbers
 #endif
-        uint32_t streak = crash_streak_update();
         restart_log_boot();   // persistent history: why, how long it ran, a crash stays unread until $Crash/Clear
+        uint32_t ran_s  = restart_log_count() ? restart_log_get(0)->ran_s : 0;  // the run that just ended
+        uint32_t streak = crash_streak_update(ran_s);
         isr_trace_boot();     // the step interrupt's trace of the run before (isr_trace.h)
         DpcPosition::boot();  // every axis: the position counts from power-up
         if (streak > 0) {
-            log_error("Restarted after a crash (" << streak << " in a row)");
+            log_error("Restarted after a crash (" << streak << " in a row, ran " << ran_s << " s)");
             backtrace_t bt;
             if (backtrace_get(&bt)) {
                 char buf[16];
@@ -329,7 +337,7 @@ namespace Machine {
             }
         }
         if (streak >= 3) {
-            log_error("Skipping configuration file due to repeated panics");
+            log_error("Skipping configuration file: " << streak << " crashes within " << CRASH_LOOP_RAN_S << " s of boot in a row");
             log_info("Using default configuration");
             load_yaml(defaultConfig);
             set_state(State::ConfigAlarm);

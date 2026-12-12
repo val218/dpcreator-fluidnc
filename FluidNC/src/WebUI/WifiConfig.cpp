@@ -744,7 +744,15 @@ namespace WebUI {
                 return;
             }
 
-            switch (_mode->get()) {
+            // Ethernet stood in for by WiFi (no ethernet: section, e.g. the
+            // default config after a crash loop): WiFi set to Off or to a
+            // network that is not there left the board with no network at
+            // all. Here it is always the saved network, else the access point.
+            auto mode = _mode->get();
+            if (ethernetFallbackToWiFi() && mode != WiFiAP) {
+                mode = WiFiFallback;
+            }
+            switch (mode) {
                 case WiFiOff:
                     log_info("WiFi is disabled");
                     return;
