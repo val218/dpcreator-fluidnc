@@ -5,6 +5,7 @@
 #include "Report.h"
 #include "System.h"
 #include "Machine/Macros.h"  // macroNEvent
+#include "Jog.h"             // jog_cancel_received()
 
 // Act upon a realtime character
 void execute_realtime_command(Cmd command, Channel& channel) {
@@ -26,6 +27,7 @@ void execute_realtime_command(Cmd command, Channel& channel) {
             protocol_send_event(&safetyDoorEvent);
             break;
         case Cmd::JogCancel:
+            jog_cancel_received(channel);  // dpCREATOR: drop the $J= lines already received (Jog.h)
             if (state_is(State::Jog)) {  // Block all other states from invoking motion cancel.
                 protocol_send_event(&motionCancelEvent);
             }

@@ -10,6 +10,8 @@
 #include "Report.h"
 #include "GCode.h"
 #include "Machine/MachineConfig.h"
+#include "Machine/Homing.h"  // lift_mpos_z()
+#include "DpcPosition.h"     // RunFrom refused while lost
 #include "Serial.h"            // allChannels
 #include "RealtimeCmd.h"       // Cmd::JogCancel
 #include "Settings.h"          // execute_line
@@ -175,8 +177,11 @@ static void retrace_safe_z() {
     if (blk && !rt_z_lifted) {
         for (int i = 0; i < RT_AXES; i++) rt_saved_pos[i] = blk->pos[i];
     }
+    // Z not homed: G53 Z0 is only the power-up height and may be below the
+    // tool - 10 mm above the work Z zero instead, never down (Homing.h).
+    float safeZ = Machine::Homing::lift_mpos_z(get_wco()[Z_AXIS], RT_SAFE_Z);  // the work Z zero, as WPos shows it
     char cmd[48];
-    snprintf(cmd, sizeof(cmd), "$J=G53 G90 G21 Z%.1f F5000", RT_SAFE_Z);
+    snprintf(cmd, sizeof(cmd), "$J=G53 G90 G21 Z%.3f F5000", safeZ);
     rt_dollar(cmd);
     rt_z_lifted = true;
     rt_msg("ZLifted");
@@ -320,6 +325,11 @@ static void scan_modal(const char* line, ModalState& m) {
 
 static void retrace_run_from_line(int target_line, const char* filepath) {
     if (target_line < 1) { rt_msg("RunFrom:invalid line"); return; }
+    if (DpcPosition::lost_axes()) {  // dpCREATOR: as $SD/Run (DpcPosition.h)
+        std::string m = "RunFrom:position lost on " + DpcPosition::lost_letters() + " - home or set the zero again, or $DPC/Position/Trust";
+        rt_msg(m.c_str());
+        return;
+    }
 
     // Use FluidNC's file system - try localfs path
     FILE* f = fopen(filepath, "r");

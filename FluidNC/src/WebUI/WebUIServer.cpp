@@ -282,6 +282,9 @@ namespace WebUI {
     uint16_t WebUI_Server::_port                 = 0;
     // System update routes (defined further down)
     static void upd_info(AsyncWebServerRequest* request);
+    static void prefs_get(AsyncWebServerRequest* request);
+    static void prefs_post(AsyncWebServerRequest* request);
+    static void prefs_body(AsyncWebServerRequest* request, uint8_t* data, size_t len, size_t index, size_t total);
     static void upd_answer(AsyncWebServerRequest* request);
     static void upd_upload(AsyncWebServerRequest* request, String filename, size_t index, uint8_t* data, size_t len, bool final);
     bool     WebUI_Server::_schedule_reboot      = false;
@@ -434,6 +437,10 @@ namespace WebUI {
         _webserver->on("/dpc/auth/change", HTTP_POST, handle_dpc_auth_change);
         _webserver->on("/dpc/auth/logout", HTTP_ANY, handle_dpc_auth_logout);
         _webserver->on("/dpc/auth/key", HTTP_GET, handle_dpc_auth_key);
+        // The WebUI update card's settings (before /dpc/update, which would
+        // also match /dpc/update/... and come first)
+        _webserver->on("/dpc/update/prefs", HTTP_GET, prefs_get);
+        _webserver->on("/dpc/update/prefs", HTTP_POST, prefs_post, nullptr, prefs_body);
         // System update (FwUpdate.h)
         _webserver->on("/dpc/update", HTTP_GET, upd_info);
         _webserver->on("/dpc/update", HTTP_POST, upd_answer, upd_upload);
@@ -802,6 +809,60 @@ namespace WebUI {
                         // DPC-UP/1: send the manifest's "sig" (and "ver" exactly as in the manifest)
                         ",\"proto\":1,\"type\":" + std::to_string(DPC_DEV_TYPE) + ",\"hw\":\"" DPC_R3_HW "\"}";
         request->send(200, "application/json", j.c_str());
+    }
+    // GET/POST /dpc/update/prefs: the WebUI update card's settings, a JSON
+    // object of up to 2 KB kept on the local file system (behind the login,
+    // like every /dpc/ route). GET: the object, {} when none was saved.
+    static const char* PREFS_FILE = "/dpc_update_prefs.json";
+    static const size_t PREFS_MAX = 2048;
+    static std::string  prefs_buf;
+    static bool         prefs_big = false;
+    static void prefs_get(AsyncWebServerRequest* request) {
+        std::string j;
+        try {
+            FileStream f(PREFS_FILE, "r", LocalFS);
+            char       b[PREFS_MAX + 1] = {};
+            int        n = f.read(b, PREFS_MAX);
+            if (n > 0) {
+                j.assign(b, n);
+            }
+        } catch (...) {}
+        request->send(200, "application/json", j.empty() ? "{}" : j.c_str());
+    }
+    static void prefs_body(AsyncWebServerRequest* request, uint8_t* data, size_t len, size_t index, size_t total) {
+        if (index == 0) {
+            prefs_buf.clear();
+            prefs_big = total > PREFS_MAX;
+        }
+        if (!prefs_big && prefs_buf.size() + len <= PREFS_MAX) {
+            prefs_buf.append((const char*)data, len);
+        } else {
+            prefs_big = true;
+        }
+    }
+    static void prefs_post(AsyncWebServerRequest* request) {
+        std::string j = prefs_buf;
+        prefs_buf.clear();
+        if (prefs_big) {
+            prefs_big = false;
+            request->send(413, "application/json", "{\"error\":\"more than 2 KB\"}");
+            return;
+        }
+        size_t a = j.find_first_not_of(" \t\r\n");
+        size_t b = j.find_last_not_of(" \t\r\n");
+        if (a == std::string::npos || j[a] != '{' || j[b] != '}') {
+            request->send(400, "application/json", "{\"error\":\"a JSON object is expected\"}");
+            return;
+        }
+        j = j.substr(a, b - a + 1);
+        try {
+            FileStream f(PREFS_FILE, "w", LocalFS);
+            f.write((const uint8_t*)j.data(), j.size());
+        } catch (...) {
+            request->send(500, "application/json", "{\"error\":\"cannot write the settings\"}");
+            return;
+        }
+        request->send(200, "application/json", "{\"ok\":true}");
     }
 #ifdef ARDUINO_ARCH_ESP32
     static void upd_restart(void*) { esp_restart(); }

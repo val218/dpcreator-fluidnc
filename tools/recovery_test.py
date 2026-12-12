@@ -56,6 +56,7 @@ class Prog:
         self.lines = []
         threading.Thread(target=self.rd, daemon=True).start()
         time.sleep(2.0)
+        self.send("$DPC/Position/Trust\n")  # no homing here: say the position is right, or jobs are refused (DpcPosition.h)
 
     def rd(self):
         b = b""

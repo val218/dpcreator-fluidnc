@@ -5,6 +5,7 @@
 
 // RS274/NGC parser.
 
+#include "DpcPosition.h"  // dpCREATOR: G10 / G92 set the zero again
 #include "GCode.h"
 #include "Automation.h"
 
@@ -1720,6 +1721,7 @@ Error gc_execute_line(const char* input_line, Channel& channel) {
         Error status            = jog_execute(pl_data, &gc_block, &cancelledInflight);
         if (status == Error::Ok && !cancelledInflight) {
             copyAxes(gc_state.position, gc_block.values.xyz);
+            jog_started(channel);  // dpCREATOR: jog keep-alive watches this channel (Jog.h)
         }
         // JogCancelled is not reported as a GCode error
         return status == Error::JogCancelled ? Error::Ok : status;
@@ -2017,6 +2019,7 @@ Error gc_execute_line(const char* input_line, Channel& channel) {
             // Update system coordinate system if currently active.
             if (gc_state.modal.coord_select == coord_select) {
                 copyAxes(gc_state.coord_system, coord_data);
+                DpcPosition::found(axis_words);  // dpCREATOR: the zero set again on these axes
             }
             break;
         case NonModal::GoHome0:
@@ -2040,6 +2043,7 @@ Error gc_execute_line(const char* input_line, Channel& channel) {
             break;
         case NonModal::SetCoordinateOffset:
             copyAxes(gc_state.coord_offset, gc_block.values.xyz);
+            DpcPosition::found(axis_words);  // dpCREATOR: G92 sets the zero again on these axes
             gc_ngc_changed(CoordIndex::G92);
             gc_wco_changed();
             break;

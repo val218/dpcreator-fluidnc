@@ -2,6 +2,7 @@
 // Copyright (c) 2014 Luc Lebosse. All rights reserved.
 // Use of this source code is governed by a GPLv3 license that can be found in the LICENSE file.
 
+#include "DpcPosition.h"  // job_allowed()
 #include "Settings.h"
 #include "WebUI/Authentication.h"
 #include "Configuration/JsonGenerator.h"
@@ -366,6 +367,13 @@ static Error runFile(const Volume& fs, const char* parameter, AuthenticationLeve
     const bool isMacro = macrolib_is_macro_path(theFile->path());
     // A file already waits for the pendant to show its preview: a second Run
     // ran at once, and the first then started on its own after it.
+    // dpCREATOR: a job while the position is not trusted (DpcPosition.h).
+    // Macros, and a file run from inside a job, still run.
+    if (!isMacro && !nested && !DpcPosition::job_allowed(out)) {
+        delete theFile;
+        Job::restore();
+        return Error::PositionLost;
+    }
     if (!isMacro && viz_job_pending()) {
         delete theFile;
         log_error_to(out, "A job is starting - wait for it, or cancel it first");

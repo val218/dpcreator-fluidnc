@@ -4,6 +4,7 @@
 #include "Parameters.h"
 #include "Error.h"
 #ifndef UNIT_TEST
+#    include "Machine/Homing.h"  // _dpc_safe_z, _dpc_homed_z
 #    include "Settings.h"
 #    include "Report.h"
 #    include "System.h"
@@ -275,6 +276,17 @@ bool get_system_param(const std::string& name, float& result) {
     }
     if (std::find(unsupported_sys.begin(), unsupported_sys.end(), sysn) != unsupported_sys.end()) {
         result = 0.0;
+        return true;
+    }
+    if (sysn == "_dpc_safe_z") {
+        // dpCREATOR: machine Z for a safe lift (G53 G0 Z#<_dpc_safe_z>): 0 (the
+        // top) when Z is homed; otherwise 10 mm above the work Z zero, never
+        // below the tool's height now (Homing::lift_mpos_z()).
+        result = to_inches(Z_AXIS, Machine::Homing::lift_mpos_z(get_wco()[Z_AXIS], 0.0f));
+        return true;
+    }
+    if (sysn == "_dpc_homed_z") {  // 1: Z homed since boot (|H:)
+        result = bitnum_is_true(Machine::Homing::homed_since_boot(), Z_AXIS) ? 1 : 0;
         return true;
     }
     if (sysn == "_spindle_on") {

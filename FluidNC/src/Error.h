@@ -78,6 +78,7 @@ enum class Error : uint8_t {
     Deferred                     = 115,  // Internal: handed to cmd_queue, ack comes later
     AnotherInterfaceBusy         = 120,
     JogCancelled                 = 130,
+    PositionLost                 = 140,  // dpCREATOR: a job while the position is not trusted (DpcPosition.h)
     BadPinSpecification          = 150,
     BadRuntimeConfigSetting      = 151,
     ConfigurationInvalid         = 152,
