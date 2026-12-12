@@ -609,8 +609,8 @@ static Error go_to_sleep(const char* value, AuthenticationLevel auth_level, Chan
 // The chip ID identifies the board (WebUI licence installs from dpcreator.eu);
 // api is the level of the dpCREATOR commands this firmware has, so a WebUI can
 // tell when it is older than the firmware.
-static constexpr int DPC_API_LEVEL = 6;  // 2: $Spindle, spindle tools:/offset_mm; 3: compact pendant previews (VZ2); 4: $Measure/Save; 5: $VFD/State, $Modbus/Read|Write|Raw|Scan; 6: $Update/List, /dpc/update
-// $Homed -> [MSG:HomedAxes:<axes homed since power-up / reset>:of=<axes that home>]
+static constexpr int DPC_API_LEVEL = 7;  // 2: $Spindle, spindle tools:/offset_mm; 3: compact pendant previews (VZ2); 4: $Measure/Save; 5: $VFD/State, $Modbus/Read|Write|Raw|Scan; 6: $Update/List, /dpc/update; 7: |H: homed since boot, $Homed fixed
+// $Homed -> [MSG:HomedAxes:<axes homed since boot, as |H:>:of=<axes that home>]
 // The WebUI asks after connecting: machine positions only mean "where on the
 // bed" once the axes have homed. (The live [MSG:Homed:..] only comes at the end
 // of a homing cycle, so a page opened later could not know.)
@@ -625,7 +625,10 @@ static Error showHomed(const char* value, AuthenticationLevel auth_level, Channe
             continue;
         }
         homing += Machine::Axes::axisName(axis);
-        if (Machine::Homing::axis_is_homed(axis)) {
+        // Homed since boot (as |H: in the status report). axis_is_homed() was
+        // true from power-up with start: must_home: false (the R3 default):
+        // the WebUI then took power-up positions for homed ones.
+        if (bitnum_is_true(Machine::Homing::homed_since_boot(), axis)) {
             homed += Machine::Axes::axisName(axis);
         }
     }

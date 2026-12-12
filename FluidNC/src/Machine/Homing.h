@@ -34,6 +34,22 @@ namespace Machine {
         static void set_all_axes_homed();
         static void set_all_axes_unhomed();
 
+        // dpCREATOR: the axes whose homing cycle finished since boot (the
+        // status report's |H:). Not the same as "not unhomed" above: an axis
+        // with no homing configured, or one released by $X, is never in it.
+        // Cleared when the position is lost (restart, alarm 1, 3, 6-10, an
+        // E-stop or fault input while steps were going out) and for the axes
+        // of a homing cycle while it runs. A set_mpos_only "homing" (no
+        // switch) does not count.
+        static AxisMask homed_since_boot();
+        static void     lose_homed(AxisMask axes = ~AxisMask(0));
+        // Machine Z for a safe lift: homedTop when Z is homed; otherwise
+        // workZeroMposZ + 10 mm (the work Z zero in machine coordinates), but
+        // never below the current height - without homing, G53 Z0 is only the
+        // height at power-up, and a lift to it could move the tool down.
+        static float lift_mpos_z(float workZeroMposZ, float homedTop);
+        static constexpr float UNHOMED_LIFT_MM = 10.0f;
+
         Homing() = default;
 
         static const int AllCycles     = 0;   // Must be zero.

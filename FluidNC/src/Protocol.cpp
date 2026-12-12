@@ -778,8 +778,15 @@ static void protocol_do_start() {
     protocol_send_event(&runStartupLinesEvent);
 }
 
+// dpCREATOR: the E-stop / fault input opened while nothing moved (Idle, or a
+// finished hold): no steps were cut, so the position and the homed axes stay
+// (R3.1 E-stop sense on GPIO46). Set just before its HardStop alarm.
+static bool hardStopAtRest = false;
+
 static void protocol_do_alarm(void* alarmVoid) {
     lastAlarm = (ExecAlarm)((int)(intptr_t)alarmVoid);
+    bool atRest = lastAlarm == ExecAlarm::HardStop && hardStopAtRest;
+    hardStopAtRest = false;
     // dpCREATOR: motion stopped abruptly (a reset or E-stop while moving, a hard
     // limit or stop, a failed homing, a probe into a limit): steps may be lost,
     // so a recovery resume needs homing again ($X alone is not enough there).
@@ -793,7 +800,10 @@ static void protocol_do_alarm(void* alarmVoid) {
         case ExecAlarm::HomingAmbiguousSwitch:
         case ExecAlarm::HardStop:
         case ExecAlarm::ProbeHardLimit:
-            recov_position_lost();
+            if (!atRest) {
+                recov_position_lost();
+                Homing::lose_homed();  // |H: empty - the pendant / WebUI no longer lift to G53 Z0
+            }
             break;
         default:
             break;
@@ -812,7 +822,9 @@ static void protocol_do_alarm(void* alarmVoid) {
     }
     if (lastAlarm == ExecAlarm::HardLimit || lastAlarm == ExecAlarm::HardStop) {
         protocol_disable_steppers();
-        Homing::set_all_axes_unhomed();
+        if (!atRest) {
+            Homing::set_all_axes_unhomed();
+        }
         set_state(State::Critical);  // Set system alarm state
         alarm_msg(lastAlarm);
         report_error_message(Message::CriticalEvent);
@@ -1542,6 +1554,9 @@ static void protocol_do_limit(void* arg) {
 }
 static void protocol_do_fault_pin(void* arg) {
     if (inMotionState() || state_is(State::Idle) || state_is(State::Hold) || state_is(State::SafetyDoor)) {
+        // Steps going out (a cycle, jog, homing, a hold still stopping, a
+        // parking or rewind move): position lost. At rest: it is kept.
+        hardStopAtRest = !(inMotionState() || sys.step_control.executeSysMotion || rewind_moving());
         mc_critical(ExecAlarm::HardStop);  // Initiate system kill.
     }
     ControlPin* pin = (ControlPin*)arg;

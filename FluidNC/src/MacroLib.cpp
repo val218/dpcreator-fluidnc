@@ -25,7 +25,7 @@ namespace {
     };
     // The pendant's old built-in buttons, as the first macros
     const Starter STARTERS[] = {
-        { "Park", "#22d3ee", "p", "(Park: Z up to the top in machine coordinates)\nG53 G0 Z0\n" },
+        { "Park", "#22d3ee", "p", "(Park: Z up - to the top when Z is homed, else 10 mm above the work Z zero, never down)\nG53 G0 Z#<_dpc_safe_z>\n" },
         { "Zero X", "#ef4444", "p", "G10 L20 P0 X0\n" },
         { "Zero Y", "#22c55e", "p", "G10 L20 P0 Y0\n" },
         { "Zero Z", "#3b82f6", "pc", "G10 L20 P0 Z0\n" },

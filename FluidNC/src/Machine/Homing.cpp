@@ -13,6 +13,9 @@
 
 #include <cmath>
 
+#include <atomic>
+#include <algorithm>
+
 namespace Machine {
     // Calculate the motion for the next homing move.
     //  Input: motors - the motors that should participate in this homing cycle
@@ -69,6 +72,22 @@ namespace Machine {
 
     AxisMask Homing::unhomed_axes() {
         return _unhomed_axes;
+    }
+
+    static std::atomic<AxisMask> _homed_boot { 0 };  // dpCREATOR: homed since boot (Homing.h)
+
+    AxisMask Homing::homed_since_boot() {
+        return _homed_boot.load() & ((AxisMask(1) << Axes::_numberAxis) - 1);
+    }
+    void Homing::lose_homed(AxisMask axes) {
+        _homed_boot.fetch_and(AxisMask(~axes));
+    }
+    float Homing::lift_mpos_z(float workZeroMposZ, float homedTop) {
+        if (bitnum_is_true(homed_since_boot(), Z_AXIS)) {
+            return homedTop;
+        }
+        float now = get_mpos()[Z_AXIS];
+        return std::max(now, workZeroMposZ + UNHOMED_LIFT_MM);
     }
 
     const char* Homing::_phaseNames[] = {
@@ -297,6 +316,7 @@ namespace Machine {
                 auto homing = axes->_axis[axis]->_homing;
                 if (homing) {
                     set_axis_homed(axis);
+                    _homed_boot.fetch_or(AxisMask(bitnum_to_mask(axis)));
                     mpos[axis] = homing->_mpos;
                     homedAxes += axes->axisName(axis);
                 }
@@ -342,6 +362,9 @@ namespace Machine {
             set_state(State::Alarm);
             return;
         }
+
+        // The axes homed now are not trusted until their cycle finishes
+        lose_homed(axisMask == AllCycles ? ~AxisMask(0) : axisMask);
 
         // Find any cycles that set the m_pos without motion
         auto n_axis = Axes::_numberAxis;

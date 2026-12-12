@@ -274,6 +274,9 @@ jobs:
       - name: Recovery check (record in the recovery partition, power cut mid-job, fallback to recovery.txt, move into the partition)
         run: mkdir -p recovery && python3 tools/recovery_test.py .pio/build/linux_x86_64/program recovery
 
+      - name: Homed state check (status H field, the homed axes query, E-stop moving vs at rest, safe Z lift when not homed, recovery of a job run before homing)
+        run: mkdir -p homed && python3 tools/homed_state_test.py .pio/build/linux_x86_64/program homed
+
       - name: Update engine and commissioning checks (staging, inventory, WebUI files, DPC-UP/1 sender, config validation)
         run: |
           mkdir -p /tmp/dpcupd

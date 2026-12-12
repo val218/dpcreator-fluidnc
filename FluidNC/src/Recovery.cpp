@@ -17,6 +17,8 @@
 #include "Logging.h"
 #include "Machine/MachineConfig.h"
 #include "Machine/Homing.h"
+#include "Settings.h"  // coords[] (safe lift)
+#include "GCode.h"     // gc_state
 #include "Machine/Axes.h"
 #include "Driver/watchdog.h"
 
@@ -44,6 +46,12 @@ namespace {
         std::string reason;         // why it stopped
         uint32_t    retract = 0;    // suggested restart lines
         uint32_t    tool    = 0;
+        // The job started on a machine with homing whose axes were not all
+        // homed since boot: its work offsets are relative to wherever the
+        // machine was at power-up. After a power cut, homing puts the machine
+        // coordinates somewhere else, so the operator sets the work zero again
+        // ($Job/Zeroed) before a resume - homing alone is not enough.
+        bool        unhomed = false;
     };
     Record                _r;
     Channel*              _file = nullptr;           // the job's file channel while it runs
@@ -86,11 +94,13 @@ namespace {
     std::atomic<bool>     _posLost { true };  // power-up: the machine may have been moved
     uint32_t homing_axes() { return Machine::Axes::homingMask; }
     bool     position_ok() { return !_posLost.load(); }
+    bool     need_zero();  // the interrupted job ran unhomed (Record::unhomed): $Job/Zeroed first
 
     const char* ready_name() {
         if (state_is(State::Alarm) || state_is(State::ConfigAlarm) || state_is(State::Critical)) return "alarm";
         if (Machine::Homing::unhomed_axes()) return "unhomed";
         if (!position_ok()) return homing_axes() ? "unhomed" : "rezero";
+        if (need_zero()) return "rezero";
         if (!state_is(State::Idle)) return "busy";
         return "ok";
     }
@@ -179,7 +189,10 @@ namespace {
 
     int format(char* buf, size_t cap) {
         St  s = (_r.st == St::Scanning || _r.st == St::Resuming) ? St::Interrupted : _r.st;
-        int n = snprintf(buf, cap, "REC1\n%s\n%u\n%s\n%s\n", st_name(s), (unsigned)_r.line, _r.reason.c_str(), _r.path.c_str());
+        // A sixth field (Dec 2026) after the path; firmware before it reads
+        // five fields and ignores the rest.
+        int n = snprintf(buf, cap, "REC1\n%s\n%u\n%s\n%s\nhomed=%d\n", st_name(s), (unsigned)_r.line, _r.reason.c_str(),
+                         _r.path.c_str(), _r.unhomed ? 0 : 1);
         return std::max(0, std::min(n, (int)cap - 1));
     }
 
@@ -241,8 +254,9 @@ namespace {
         } else {
             return false;
         }
-        _r.line = strtoul(line, nullptr, 10);
-        _r.path = path;
+        _r.line    = strtoul(line, nullptr, 10);
+        _r.path    = path;
+        _r.unhomed = strncmp(p, "homed=0", 7) == 0;  // optional sixth field (records before Dec 2026 have none)
         return true;
     }
 
@@ -337,6 +351,19 @@ namespace {
     std::string preamble(const ResumeScan& s, bool dry) {
         std::string g;
         float safeZ = limitsMaxPosition(Z_AXIS) - 0.5f;
+        if (!bitnum_is_true(Machine::Homing::homed_since_boot(), Z_AXIS)) {
+            // Z not homed (a machine without homing; Z unhomed): the top of the
+            // travel is not known - G53 near Z max is only relative to the
+            // height at power-up, and could be below the tool. 10 mm above the
+            // work Z zero of the file's WCS (just set again: $Job/Zeroed), never
+            // down from where the tool is.
+            int idx = atoi(s.wcs.c_str() + 1) - 54;
+            idx     = idx < 0 ? 0 : idx > 5 ? 5 : idx;
+            float wco[MAX_N_AXIS] = {};
+            coords[CoordIndex::G54 + idx]->get(wco);
+            float zeroZ = wco[Z_AXIS] + gc_state.coord_offset[Z_AXIS] + gc_state.tool_length_offset[Z_AXIS];
+            safeZ       = Machine::Homing::lift_mpos_z(zeroZ, safeZ);
+        }
         addf(g, "G21");  // positions below are in mm; the file's units are restored at the end
         addf(g, "G90");
         addf(g, "%s", s.wcs.c_str());
@@ -554,6 +581,7 @@ void recov_job_start(Channel* file, const std::string& path) {
     _r          = Record();
     _r.st       = St::Running;
     _r.path     = path;
+    _r.unhomed  = (homing_axes() & ~Machine::Homing::homed_since_boot()) != 0;
     _file       = file;
     _eof        = nullptr;
     _holdSaved  = false;
@@ -620,12 +648,15 @@ bool recov_command(const char* line) {
         return true;
     }
     if (strcasecmp(cmd, "Zeroed") == 0) {
-        if (homing_axes()) {
+        if (homing_axes() && !need_zero()) {
             report_err("this machine homes - press Home");
+        } else if (homing_axes() && (Machine::Homing::unhomed_axes() || !position_ok())) {
+            report_err("home the machine first, then set X/Y/Z zero again and confirm");
         } else if (!state_is(State::Idle)) {
             report_err("the machine must be Idle");
         } else {
-            _posLost = false;
+            _posLost   = false;
+            _r.unhomed = false;  // in RAM only: after another restart, home and zero again
             log_info("Recovery: the operator confirmed the zero");
         }
         report_ready();
@@ -685,8 +716,9 @@ bool recov_command(const char* line) {
             report_ready();
             return true;
         }
-        if (!position_ok()) {
-            report_err("position lost: set X/Y/Z zero again, then confirm");
+        if (!position_ok() || need_zero()) {
+            report_err(need_zero() ? "the job ran before the machine was homed: set X/Y/Z zero again, then confirm"
+                                   : "position lost: set X/Y/Z zero again, then confirm");
             report_ready();
             return true;
         }
@@ -701,6 +733,10 @@ bool recov_command(const char* line) {
         return true;
     }
     return false;
+}
+
+namespace {
+    bool need_zero() { return _r.unhomed && homing_axes() && _r.st != St::Running; }
 }
 
 void recov_position_lost() {

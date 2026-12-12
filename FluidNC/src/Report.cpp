@@ -26,6 +26,7 @@
 #include "Planner.h"                     // plan_get_block_buffer_available
 #include "Stepper.h"                     // step_count
 #include "Platform.h"                    // WEAK_LINK
+#include "Machine/Homing.h"  // homed_since_boot() (|H:)
 #include "WebUI/NotificationsService.h"  // WebUI::notificationsService
 #include "InputFile.h"
 #include "Job.h"
@@ -594,6 +595,19 @@ void report_realtime_status(Channel& channel) {
             }
             msg << "|UO:" << uo;
         }
+    }
+
+    // dpCREATOR: the axes homed since boot (Homing.h); "|H:" alone = none.
+    // The pendant and the WebUI lift to G53 Z0 only when Z is in it.
+    {
+        std::string h;
+        AxisMask    homed = Machine::Homing::homed_since_boot();
+        for (axis_t axis = X_AXIS; axis < Axes::_numberAxis; axis++) {
+            if (bitnum_is_true(homed, axis)) {
+                h += Axes::axisName(axis);
+            }
+        }
+        msg << "|H:" << h;
     }
 
     if (report_wco_counter > 0) {
