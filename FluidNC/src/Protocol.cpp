@@ -33,6 +33,7 @@
 #include "Rewind.h"
 #include "DpcPosition.h"
 #include "Jog.h"  // dpCREATOR: jog lines after a jog cancel
+#include "Driver/isr_trace.h"
 #include "Stats.h"
 #include "Driver/restart.h"
 #include "Driver/watchdog.h"
@@ -318,6 +319,7 @@ static void poll_once() {
         wd_mark(WD_POLL, "pollChannels (realtime input)");
         pollChannels();
         jog_keepalive_poll();  // dpCREATOR: stop a jog whose sender went quiet (Jog.h)
+        isr_trace_snapshot();  // dpCREATOR: the step interrupt's pass count, from this core (isr_trace.h)
 
         // Ship queued log output (formerly the dedicated "output" task).
         wd_mark(WD_POLL, "drain_output (sending to channels)");

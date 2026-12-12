@@ -161,6 +161,17 @@ jobs:
           rm -f "$RUNNER_TEMP/k.pem"
           sha256sum out/firmware.bin | cut -d' ' -f1 > out/firmware.bin.sha256
 
+      # What the step interrupt can reach outside IRAM (runs from the flash
+      # cache: slow on a miss, a crash while the cache is off). Information only.
+      - name: Step ISR flash check
+        continue-on-error: true
+        run: |
+          OD=$(find ~/.platformio/packages -name 'xtensa-esp32s3-elf-objdump' -type f | head -1)
+          [ -z "$OD" ] && OD=$(find ~/.platformio/packages -name '*objdump' -path '*xtensa*' -type f | head -1)
+          E=.pio/build/wifi_s3_16m/firmware.elf; [ -f "$E" ] || E=.pio/build/wifi_s3/firmware.elf
+          python3 tools/isr_flash_check.py "$OD" "$E" | tee isrcheck.txt
+          grep -E "^FLASH|^CALLX" isrcheck.txt | head -20 | while read l; do echo "::notice title=step ISR::$l"; done
+
       - name: Decode backtrace
         if: ${{ inputs.backtrace != '' || hashFiles('.github/backtrace.txt') != '' }}
         env:

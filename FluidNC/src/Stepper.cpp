@@ -8,6 +8,7 @@
 */
 
 #include "Stepper.h"
+#include "Driver/isr_trace.h"
 
 #include "Machine/MachineConfig.h"
 #include "MotionControl.h"
@@ -21,6 +22,8 @@
 #include "MotionStats.h"
 #include "Job.h"  // Job::active(): the deeper segment buffer only for file jobs
 #include <cmath>
+#include <cstring>
+#include <cstdio>
 #include <algorithm>
 #ifdef ESP_PLATFORM
 #    include <sdkconfig.h>  // CONFIG_IDF_TARGET_ESP32
@@ -133,6 +136,10 @@ static int32_t        b2b_behind_ticks = 0;  // B2B_WINDOW * B2B_BEHIND_NS in CP
 // the old period, so it says nothing about keeping up. aaa58221 counted it as
 // "behind": ISR_SATURATED 350 per carve at F3000 with IDLE_MIN_US 9.
 static bool           period_changed = false;
+// Back to back: a pass that began within B2B_HARD_NS of the last one's end
+// (interrupt exit and entry only). Counted in a row (isr_trace.h).
+static const uint32_t B2B_HARD_NS    = 1000;
+static uint32_t       b2b_hard_ticks = 0;
 
 static uint32_t isr_cpu_per_timer = 0;      // CPU ticks per step timer tick
 static int32_t  isr_last_entry    = 0;
@@ -144,6 +151,7 @@ void Stepper::init() {
     isr_cpu_per_timer = Stepping::fStepperTimer ? uint32_t(uint64_t(ticks_per_us) * 1000000u / Stepping::fStepperTimer) : 0;
     b2b_idle_ticks    = B2B_WINDOW * B2B_IDLE_NS * ticks_per_us / 1000;
     b2b_behind_ticks  = int32_t(B2B_WINDOW * B2B_BEHIND_NS * ticks_per_us / 1000);
+    b2b_hard_ticks    = B2B_HARD_NS * ticks_per_us / 1000;
     if (st_block_buffer) {
         delete[] st_block_buffer;
     }
@@ -375,6 +383,9 @@ bool IRAM_ATTR Stepper::pulse_func() {
         return false;
     }
     int32_t isr_t0 = getCpuTicks();  // $Stepping/Stats: how long a pass takes
+    isr_trace.in_pass = 1;
+    isr_trace.entry   = isr_t0;
+    isr_trace.passes  = isr_trace.passes + 1;
     if (isr_gap_valid && !Stepping::_batched) {
         MotionStats::isrGap(uint32_t(isr_t0 - isr_last_entry), isr_period_now > isr_period_before ? isr_period_now : isr_period_before);
         isr_period_before = isr_period_now;
@@ -385,6 +396,15 @@ bool IRAM_ATTR Stepper::pulse_func() {
     if (isr_gap_valid && st.exec_segment) {
         uint32_t idle = uint32_t(isr_t0 - isr_last_exit);
         win_idle += idle < b2b_idle_ticks ? idle : b2b_idle_ticks;
+        if (idle < b2b_hard_ticks) {
+            uint32_t run = isr_trace.b2b_run + 1;
+            isr_trace.b2b_run = run;
+            if (run > isr_trace.b2b_max) {
+                isr_trace.b2b_max = run;
+            }
+        } else if (isr_trace.b2b_run) {
+            isr_trace.b2b_run = 0;
+        }
         if (!period_changed) {
             int32_t per    = int32_t(isr_period_now);
             int32_t behind = int32_t(isr_t0 - isr_last_entry) - per;
@@ -402,8 +422,10 @@ bool IRAM_ATTR Stepper::pulse_func() {
                 uint32_t period = uint32_t(st.exec_segment->isrPeriod) + sat_extra;
                 period          = period > 0xffff ? 0xffff : period;
                 Stepping::setTimerPeriod(period);
-                isr_period_now = period * isr_cpu_per_timer;
-                period_changed = true;
+                isr_period_now      = period * isr_cpu_per_timer;
+                period_changed      = true;
+                isr_trace.period    = period;
+                isr_trace.sat_extra = sat_extra;
             }
             MotionStats::isrIdle(win_idle / B2B_WINDOW);
             win_passes = 0;
@@ -440,10 +462,19 @@ bool IRAM_ATTR Stepper::pulse_func() {
             st.exec_segment = &segment_buffer[segment_buffer_tail];
             MotionStats::pass_kind = MotionStats::pass_kind | MotionStats::PASS_SEG;
             // Initialize step segment timing per step and load number of steps to execute.
-            Stepping::setTimerPeriod(st.exec_segment->isrPeriod);
-            isr_period_now = st.exec_segment->isrPeriod * isr_cpu_per_timer;
+            // A new segment starts at its own period plus half the guard's
+            // stretch of the last one (it was set to 0: back at the tight
+            // period every ~10 ms segment while the cause went on)
+            sat_extra = sat_extra / 2;
+            {
+                uint32_t period = uint32_t(st.exec_segment->isrPeriod) + sat_extra;
+                period          = period > 0xffff ? 0xffff : period;
+                Stepping::setTimerPeriod(period);
+                isr_period_now      = period * isr_cpu_per_timer;
+                isr_trace.period    = period;
+                isr_trace.sat_extra = sat_extra;
+            }
             period_changed = true;
-            sat_extra      = 0;  // a new segment starts at its own period (saturation guard)
             st.step_count = st.exec_segment->n_step;  // NOTE: Can sometimes be zero when moving slow.
             // If the new segment starts a new planner block, initialize stepper variables and counters.
             // NOTE: When the segment data index changes, this indicates a new planner block.
@@ -497,6 +528,7 @@ bool IRAM_ATTR Stepper::pulse_func() {
             awake = false;
             // XXX this is probably redundant because stop_stepping()
             Stepping::unstep();
+            isr_trace.in_pass = 0;
             return false;  // Nothing to do but exit.
         }
     }
@@ -534,6 +566,7 @@ bool IRAM_ATTR Stepper::pulse_func() {
     Stepping::unstep();
     isr_last_exit = getCpuTicks();
     MotionStats::isrTime(uint32_t(isr_last_exit - isr_t0));
+    isr_trace.in_pass = 0;
     return true;
 }
 
@@ -1310,4 +1343,61 @@ float Stepper::get_realtime_rate() {
         default:
             return 0.0f;
     }
+}
+
+// ---- Step interrupt trace kept across a crash restart (isr_trace.h)
+#if __has_include(<esp_attr.h>)
+#    include <esp_attr.h>
+#endif
+#ifndef __NOINIT_ATTR
+#    define __NOINIT_ATTR
+#endif
+__NOINIT_ATTR IsrTrace isr_trace;
+static IsrTrace        isr_prev;
+static bool            isr_prev_valid = false;
+static const uint32_t  ISR_TRACE_MAGIC = 0x49535254;  // "ISRT"
+
+void isr_trace_boot() {
+    isr_prev_valid = isr_trace.magic == ISR_TRACE_MAGIC;
+    if (isr_prev_valid) {
+        isr_prev = isr_trace;
+    }
+    memset((void*)&isr_trace, 0, sizeof(isr_trace));
+    isr_trace.magic = ISR_TRACE_MAGIC;
+}
+
+void isr_trace_snapshot() {
+#ifndef ESP32
+    return;  // host builds: their tick count sleeps on every read
+#endif
+    static uint32_t last = 0;
+    uint32_t        now  = uint32_t(xTaskGetTickCount() * portTICK_PERIOD_MS);
+    if (now - last < 25) {
+        return;
+    }
+    last         = now;
+    uint32_t i   = (isr_trace.snap_i + 1) & 1;
+    isr_trace.snap_ms[i]     = now;
+    isr_trace.snap_passes[i] = isr_trace.passes;
+    isr_trace.snap_i         = i;
+}
+
+const char* isr_trace_report() {
+    static char b[260];
+    if (!isr_prev_valid) {
+        return "";
+    }
+    const IsrTrace& t  = isr_prev;
+    uint32_t        i  = t.snap_i & 1, j = i ^ 1;
+    uint32_t        dt = t.snap_ms[i] - t.snap_ms[j];
+    uint32_t        dp = t.snap_passes[i] - t.snap_passes[j];
+    // passes after the newest snapshot: still stepping fast (back to back) or stuck in one pass
+    uint32_t after = t.passes - t.snap_passes[i];
+    snprintf(b, sizeof(b),
+             "Step ISR before the restart: passes=%u, last 25 ms: %u passes in %u ms, %u after; in_pass=%u, "
+             "pulse_end-entry=%d ticks, period=%u, stretch=%u, back-to-back run=%u (max %u), bad pulse ends=%u (last %d)",
+             unsigned(t.passes), unsigned(dp), unsigned(dt), unsigned(after), unsigned(t.in_pass), int(t.pulse_end - t.entry),
+             unsigned(t.period), unsigned(t.sat_extra), unsigned(t.b2b_run), unsigned(t.b2b_max), unsigned(t.bad_end),
+             int(t.bad_end_left));
+    return b;
 }
