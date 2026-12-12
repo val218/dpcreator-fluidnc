@@ -567,6 +567,16 @@ void recov_job_eof(Channel* ch) {
 void recov_poll() {
     if (_r.st == St::Running) {
         if (Job::active()) {
+            // While a rewind is active the job stays held where it was: the
+            // planner then holds the rewind's own moves (their line numbers
+            // went back and forth), and a save during them - a flash write,
+            // the motion core's code stalls ~2-3 ms - starved the rewind's
+            // shallow segment buffer (aaa58221 overnight: pauses of 0.45-6 ms
+            // in 5 of 5 hold/rewind runs with recovery ON). The hold itself was
+            // saved when it began; nothing changes until the job resumes.
+            if (rewind_active()) {
+                return;
+            }
             if (Job::channel() == _file) {
                 plan_block_t* b = plan_get_current_block();
                 if (b && b->line_number > 0) _r.line = b->line_number;
