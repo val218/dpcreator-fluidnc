@@ -45,6 +45,7 @@
 #include "Driver/gpio_dump.h"     // gpio_dump()
 #include "Driver/backtrace.h"     // backtrace_get(), etc.
 #include "Driver/restart.h"       // restart_was_panic ($Crash)
+#include "Driver/restart_log.h"   // $Crash/History, a crash before a later restart
 #include "Driver/board_id.h"      // board_id() ($Board/ID)
 #include "CrashTrail.h"           // last commands before a crash
 #include "WdTrace.h"              // task watchdog report
@@ -1549,7 +1550,23 @@ Error execute_line(const char* line, Channel& channel, AuthenticationLevel auth_
         vTaskDelay(pdMS_TO_TICKS(8000));
         return Error::Ok;  // only if the watchdog is off
     }
+    if (strcasecmp(line, "$Crash/History") == 0) {
+        // The last restarts, newest first: boot number, why, how long the run
+        // before it lasted, and for a crash its PC (unread: not cleared yet).
+        for (int i = 0; i < restart_log_count(); i++) {
+            const RestartRec* r = restart_log_get(i);
+            char              b[160];
+            int n = snprintf(b, sizeof(b), "[MSG:Boot:#%u,%s,ran %u s", unsigned(r->seq), r->reason, unsigned(r->ran_s));
+            if (r->crash) {
+                n += snprintf(b + n, sizeof(b) - n, ",PC=0x%08x%s", unsigned(r->pc), r->unread ? ",unread" : "");
+            }
+            snprintf(b + n, sizeof(b) - n, "]\n");
+            channel.print(b);
+        }
+        return Error::Ok;
+    }
     if (strcasecmp(line, "$Crash/Clear") == 0) {
+        restart_log_mark_read();
         crash_cleared = true;
         allChannels.print("[MSG:Crash:none]\n");
         return Error::Ok;
@@ -1576,6 +1593,20 @@ Error execute_line(const char* line, Channel& channel, AuthenticationLevel auth_
             channel.print(m.c_str());
         } else if (restart_was_panic()) {
             std::string m = std::string("[MSG:Crash:reason=") + restart_reason() + " (no backtrace)]\n";
+            channel.print(m.c_str());
+        } else if (const RestartRec* r = restart_log_unread_crash()) {
+            // A crash before a later restart ($Bye, a config change): from the
+            // restart history, until $Crash/Clear
+            char        b[48];
+            std::string m = std::string("[MSG:Crash:reason=") + r->reason;
+            snprintf(b, sizeof(b), " boot=#%u ran=%us PC=0x%08x", unsigned(r->seq), unsigned(r->ran_s), unsigned(r->pc));
+            m += b;
+            m += " Backtrace:";
+            for (int i = 0; i < r->nbt; i++) {
+                snprintf(b, sizeof(b), " 0x%08x:0x00000000", unsigned(r->bt[i]));
+                m += b;
+            }
+            m += "]\n";
             channel.print(m.c_str());
         } else {
             channel.print("[MSG:Crash:none]\n");

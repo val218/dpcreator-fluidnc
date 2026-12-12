@@ -83,7 +83,15 @@ static uint32_t          seg_time_budget = 0;  // step timer ticks of motion pre
 // restarts the board (R3, 128 kHz with pulse_us 3: "Interrupt wdt timeout on
 // CPU1", PC in spinUntil). Faster segments are stretched to this period: the
 // steps stay exact, the move just runs at the rate the engine can make.
-static const uint32_t ISR_MARGIN_US   = 3;  // pass overhead + room for the tasks on that core
+// Timed: 5 us. With 3 us (aaa58221 and before) the int-watchdog restart
+// still came at the cap (R3 Monitor, 1ac07409: streamed back-and-forth on Y at
+// F6000, twice; decoded: the ISR in start_unstep()'s pulse spin). Once one pass
+// is late, every pass waits out the minimum LOW: HIGH 3 + LOW 3 + work ~2 +
+// interrupt entry/exit ~1.5 us = ~9.5 us, longer than the 9 us period - it
+// never catches up. 2 x pulse + 5 us leaves ~1.5 us per step to catch up
+// (pulse_us 3: 11 us, 90.9 kHz; the firmware's own ISR_LIMIT said ~80k).
+// RMT makes the pulse and the LOW time in hardware and uses no margin.
+static const uint32_t ISR_MARGIN_US   = 5;  // pass overhead + room for the tasks on that core
 static uint32_t       min_isr_ticks   = 0;
 static uint32_t          seg_time_in     = 0;  // ticks of the segments queued (prep only)
 static volatile uint32_t seg_time_out    = 0;  // ticks of the segments finished (step ISR only)
@@ -120,6 +128,11 @@ static int32_t        win_behind     = 0;  // CPU ticks the entries came later t
 static uint32_t       sat_extra      = 0;  // timer ticks added to the running segment's period
 static uint32_t       b2b_idle_ticks = 0;  // B2B_WINDOW * B2B_IDLE_NS in CPU ticks
 static int32_t        b2b_behind_ticks = 0;  // B2B_WINDOW * B2B_BEHIND_NS in CPU ticks
+// The period was set in the last pass (a new segment, an AMASS level change,
+// the guard's own stretch): the interval to this pass may still have run on
+// the old period, so it says nothing about keeping up. aaa58221 counted it as
+// "behind": ISR_SATURATED 350 per carve at F3000 with IDLE_MIN_US 9.
+static bool           period_changed = false;
 
 static uint32_t isr_cpu_per_timer = 0;      // CPU ticks per step timer tick
 static int32_t  isr_last_entry    = 0;
@@ -179,6 +192,10 @@ static stepper_t st;
 // one step more or fewer over the block, and the job ended one step off
 // (rewind host test: X 0.013 mm at 80 steps/mm, mostly on arc chords).
 // A plain hold and resume never reloads the block, so its counters stay.
+// The rewind's own moves are running (rewind_save() .. rewind_restore()):
+// an empty segment buffer then is an underrun too (the state is Hold).
+static volatile bool rewind_streaming = false;
+
 static uint8_t       held_block = 0xff;         // st_block index of the stopped block
 static uint32_t      held_counter[MAX_N_AXIS];  // its counters when it stopped
 static bool          held_captured = false;     // taken at the first in-between motion after the hold
@@ -361,10 +378,13 @@ bool IRAM_ATTR Stepper::pulse_func() {
     if (isr_gap_valid && st.exec_segment) {
         uint32_t idle = uint32_t(isr_t0 - isr_last_exit);
         win_idle += idle < b2b_idle_ticks ? idle : b2b_idle_ticks;
-        int32_t per    = int32_t(isr_period_now);
-        int32_t behind = int32_t(isr_t0 - isr_last_entry) - per;
-        behind         = behind > per ? per : behind < -per ? -per : behind;
-        win_behind += behind;
+        if (!period_changed) {
+            int32_t per    = int32_t(isr_period_now);
+            int32_t behind = int32_t(isr_t0 - isr_last_entry) - per;
+            behind         = behind > per ? per : behind < -per ? -per : behind;
+            win_behind += behind;
+        }
+        period_changed = false;
         if (++win_passes >= B2B_WINDOW) {
             if (win_idle < b2b_idle_ticks || win_behind > b2b_behind_ticks) {
                 MotionStats::isr_saturated = MotionStats::isr_saturated + 1;
@@ -376,6 +396,7 @@ bool IRAM_ATTR Stepper::pulse_func() {
                 period          = period > 0xffff ? 0xffff : period;
                 Stepping::setTimerPeriod(period);
                 isr_period_now = period * isr_cpu_per_timer;
+                period_changed = true;
             }
             MotionStats::isrIdle(win_idle / B2B_WINDOW);
             win_passes = 0;
@@ -414,6 +435,7 @@ bool IRAM_ATTR Stepper::pulse_func() {
             // Initialize step segment timing per step and load number of steps to execute.
             Stepping::setTimerPeriod(st.exec_segment->isrPeriod);
             isr_period_now = st.exec_segment->isrPeriod * isr_cpu_per_timer;
+            period_changed = true;
             sat_extra      = 0;  // a new segment starts at its own period (saturation guard)
             st.step_count = st.exec_segment->n_step;  // NOTE: Can sometimes be zero when moving slow.
             // If the new segment starts a new planner block, initialize stepper variables and counters.
@@ -449,7 +471,7 @@ bool IRAM_ATTR Stepper::pulse_func() {
             // Segment buffer empty. Shutdown.
             // An underrun when the cycle still has motion that is not in the
             // segment buffer yet: the steps stop until it is refilled.
-            if (state_is(State::Cycle) && (pl_block != NULL || plan_has_blocks())) {
+            if ((state_is(State::Cycle) || rewind_streaming) && (pl_block != NULL || plan_has_blocks())) {
                 MotionStats::underrun(pl_block ? pl_block->line_number : -1, plan_queued_blocks(), pl_block != NULL);
             }
             isr_gap_valid = false;
@@ -611,6 +633,7 @@ static bool       rewind_saved = false;
 
 void Stepper::rewind_save() {
     capture_held_counters();
+    rewind_streaming = true;
     // The ISR resets its Bresenham counters only when the block index changes.
     // A motion in between (a rewind Z move, parking) can leave the ISR on the
     // very index the next motion's first block gets: that block then ran on
@@ -627,6 +650,7 @@ void Stepper::rewind_save() {
 }
 
 void Stepper::rewind_restore() {
+    rewind_streaming = false;
     if (!rewind_saved) {
         return;
     }
@@ -644,7 +668,8 @@ void Stepper::rewind_restore() {
 }
 
 void Stepper::rewind_forget() {
-    rewind_saved = false;
+    rewind_streaming = false;
+    rewind_saved     = false;
     forget_held_counters();
 }
 

@@ -241,8 +241,11 @@ namespace {
 
             float s = sQ - dir * plan_queued_mm();
             set_tool(std::max(0.0f, std::min(s, _path.length())));
+            // At most every 150 ms while moving: a line change used to force
+            // a report, and on 1 mm moves that was a message every few ms on
+            // every channel while the rewind's segment buffer is shallow.
             int32_t ln = _path.lineAt(_sToolPub);
-            report(ln != line);
+            report(false);
             line = ln;
 
             bool waiting = more && std::fabs(st - sQ) > 1e-5f;

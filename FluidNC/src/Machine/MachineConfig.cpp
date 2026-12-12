@@ -2,6 +2,7 @@
 // Copyright (c) 2021 -  Mitch Bradley
 // Use of this source code is governed by a GPLv3 license that can be found in the LICENSE file.
 
+#include "Driver/restart_log.h"  // restart_log_boot()
 #include "MachineConfig.h"
 
 #include "Kinematics/Kinematics.h"
@@ -296,6 +297,7 @@ namespace Machine {
         ram_guard_init();    // internal RAM reserve + the previous run's RAM numbers
 #endif
         uint32_t streak = crash_streak_update();
+        restart_log_boot();  // persistent history: why, how long it ran, a crash stays unread until $Crash/Clear
         if (streak > 0) {
             log_error("Restarted after a crash (" << streak << " in a row)");
             backtrace_t bt;

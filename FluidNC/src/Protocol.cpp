@@ -7,6 +7,7 @@
   Protocol.cpp - execution state machine
 */
 
+#include "Driver/restart_log.h"  // restart_log_tick()
 #include "FwUpdate.h"
 #include "Protocol.h"
 #include "MotionStats.h"
@@ -333,6 +334,7 @@ static void poll_once() {
         zadj_poll();  // live Z adjust: job start/end, pending -> active
         wd_mark(WD_POLL, "recov_flush (recovery record)");
         recov_flush();  // the job recovery record to flash, off the motion task
+        restart_log_tick();  // uptime the next boot records (RTC memory)
         wd_mark(WD_POLL, "stats_poll");
         stats_poll();  // run / spindle hour counters
         wd_mark(WD_POLL, "motion_stats_poll");
