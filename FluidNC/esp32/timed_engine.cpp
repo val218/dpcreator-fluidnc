@@ -91,6 +91,7 @@ static bool IRAM_ATTR start_unstep() {
         int32_t left = _stepPulseEndTime - getCpuTicks();
         if (left > 0) {
             if (left <= usToCpuTicks(_pulse_delay_us)) {
+                isr_trace.spin_left = left;
                 spinUntil(_stepPulseEndTime);
             } else {
                 isr_trace.bad_end      = isr_trace.bad_end + 1;

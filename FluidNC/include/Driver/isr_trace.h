@@ -25,12 +25,23 @@ struct IsrTrace {
     volatile uint32_t b2b_max;       // the longest such run since boot
     volatile uint32_t bad_end;       // pulse-end spins skipped: the end was not within one pulse
     volatile int32_t  bad_end_left;  // the last one: ticks it would have waited
+    volatile int32_t  spin_left;     // the last pulse-end spin: ticks it set out to wait
+    volatile uint32_t stuck_ms;      // the other core: how long the current pass has been running (0 = not stuck)
+    volatile uint32_t stuck_max_ms;  // the longest since boot (a pass that took >= 2 ms)
+    // While a pass is stuck, the other core samples this core's program
+    // counter (ESP32-S3 debug assist) and its stall bits: a frozen PC with a
+    // stall bit set = the core was stalled from outside; a moving PC = where it loops
+    volatile uint32_t stuck_pc[6];
+    volatile uint32_t stuck_npc;
+    volatile uint32_t stall_bits;    // bit0 RTC C0 stall, bit1 RTC C1 stall, bit2 SYSTEM run-stall (core 1)
     volatile uint32_t snap_i;        // the polling task's snapshots: uptime ms and passes
     volatile uint32_t snap_ms[2];
     volatile uint32_t snap_passes[2];
 };
 extern IsrTrace isr_trace;
 
-void        isr_trace_snapshot();       // polling task, every pass (takes one every 25 ms)
+void        isr_trace_snapshot();       // polling task (other core), every pass: snapshots, a stuck pass
 void        isr_trace_boot();           // at boot: keep the previous run's trace, start a new one
-const char* isr_trace_report();         // the previous run's trace as one line ("" if none)
+bool        isr_trace_kept();           // the previous run's trace survived the restart
+const char* isr_trace_report(int part); // the previous run's trace, parts 0..2 ("" if none)
+const char* isr_trace_live();           // this run: $SST line

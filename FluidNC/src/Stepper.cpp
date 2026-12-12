@@ -1352,7 +1352,41 @@ float Stepper::get_realtime_rate() {
 #ifndef __NOINIT_ATTR
 #    define __NOINIT_ATTR
 #endif
+#if defined(ESP32) && __has_include("soc/assist_debug_reg.h")
+#    include "soc/assist_debug_reg.h"
+#    include "soc/rtc_cntl_reg.h"
+#    include "soc/system_reg.h"
+#    if defined(ASSIST_DEBUG_CORE_1_RCD_PDEBUGPC_REG) && defined(ASSIST_DEBUG_CORE_1_RCD_RECORDING_REG)
+#        define ISR_TRACE_PC 1
+#    endif
+#endif
 __NOINIT_ATTR IsrTrace isr_trace;
+
+// The step interrupt's core (1) as the other core sees it (isr_trace.h)
+static uint32_t core1_pc() {
+#ifdef ISR_TRACE_PC
+    return REG_READ(ASSIST_DEBUG_CORE_1_RCD_PDEBUGPC_REG);
+#else
+    return 0;
+#endif
+}
+static uint32_t core1_stall_bits() {
+    uint32_t b = 0;
+#if defined(ISR_TRACE_PC) && defined(RTC_CNTL_SW_STALL_APPCPU_C0_M) && defined(RTC_CNTL_SW_STALL_APPCPU_C1_M)
+    if (REG_READ(RTC_CNTL_OPTIONS0_REG) & RTC_CNTL_SW_STALL_APPCPU_C0_M) {
+        b |= 1;
+    }
+    if (REG_READ(RTC_CNTL_SW_CPU_STALL_REG) & RTC_CNTL_SW_STALL_APPCPU_C1_M) {
+        b |= 2;
+    }
+#endif
+#if defined(ISR_TRACE_PC) && defined(SYSTEM_CONTROL_CORE_1_RUNSTALL)
+    if (REG_GET_BIT(SYSTEM_CORE_1_CONTROL_0_REG, SYSTEM_CONTROL_CORE_1_RUNSTALL)) {
+        b |= 4;
+    }
+#endif
+    return b;
+}
 static IsrTrace        isr_prev;
 static bool            isr_prev_valid = false;
 static const uint32_t  ISR_TRACE_MAGIC = 0x49535254;  // "ISRT"
@@ -1364,40 +1398,105 @@ void isr_trace_boot() {
     }
     memset((void*)&isr_trace, 0, sizeof(isr_trace));
     isr_trace.magic = ISR_TRACE_MAGIC;
+#ifdef ISR_TRACE_PC
+    // Core 1's program counter, readable from core 0 (debug assist recording)
+    REG_WRITE(ASSIST_DEBUG_CORE_1_RCD_PDEBUGENABLE_REG, 1);
+    REG_WRITE(ASSIST_DEBUG_CORE_1_RCD_RECORDING_REG, 1);
+#endif
 }
 
 void isr_trace_snapshot() {
 #ifndef ESP32
     return;  // host builds: their tick count sleeps on every read
 #endif
+    uint32_t now = uint32_t(xTaskGetTickCount() * portTICK_PERIOD_MS);
+    // A pass that does not end: the pass count stands still while a pass is
+    // in progress. Seen from this core, so it is measured even while the
+    // step interrupt's core is held (the interrupt watchdog fires at 300 ms).
+    {
+        static uint32_t lastPasses = 0, sameSince = 0;
+        static bool     logged     = false;
+        uint32_t        p          = isr_trace.passes;
+        if (isr_trace.in_pass && p == lastPasses) {
+            if (!sameSince) {
+                sameSince = now;
+            }
+            uint32_t ms        = now - sameSince;
+            isr_trace.stuck_ms = ms;
+            if (ms >= 2) {  // sample the stuck core: where it is, and whether it is stalled
+                uint32_t n = isr_trace.stuck_npc;
+                if (n < 6) {
+                    isr_trace.stuck_pc[n] = core1_pc();
+                    isr_trace.stuck_npc   = n + 1;
+                }
+                isr_trace.stall_bits |= core1_stall_bits();
+            }
+            if (ms >= 2 && ms > isr_trace.stuck_max_ms) {
+                isr_trace.stuck_max_ms = ms;
+            }
+            if (ms >= 20 && !logged) {
+                logged = true;
+                char pcs[64];
+                snprintf(pcs, sizeof(pcs), "PC 0x%08x 0x%08x stall %u", unsigned(isr_trace.stuck_pc[0]), unsigned(core1_pc()),
+                         unsigned(isr_trace.stall_bits));
+                log_error("Step interrupt: one pass running for " << ms << " ms (pass " << p << "), " << pcs);
+            }
+        } else {
+            if (sameSince && isr_trace.stuck_npc) {
+                // a stuck pass that ended by itself: keep the samples only for the longest one
+                if (isr_trace.stuck_ms < isr_trace.stuck_max_ms) {
+                    isr_trace.stuck_npc  = 0;
+                    isr_trace.stall_bits = 0;
+                }
+            }
+            lastPasses         = p;
+            sameSince          = 0;
+            isr_trace.stuck_ms = 0;
+            logged             = false;
+        }
+    }
     static uint32_t last = 0;
-    uint32_t        now  = uint32_t(xTaskGetTickCount() * portTICK_PERIOD_MS);
     if (now - last < 25) {
         return;
     }
-    last         = now;
-    uint32_t i   = (isr_trace.snap_i + 1) & 1;
+    last                     = now;
+    uint32_t i               = (isr_trace.snap_i + 1) & 1;
     isr_trace.snap_ms[i]     = now;
     isr_trace.snap_passes[i] = isr_trace.passes;
     isr_trace.snap_i         = i;
 }
 
-const char* isr_trace_report() {
-    static char b[260];
+bool isr_trace_kept() { return isr_prev_valid; }
+
+const char* isr_trace_live() {
+    static char b[160];
+    snprintf(b, sizeof(b), "[STEP:TRACE_PASSES=%u,BAD_PULSE_END=%u,B2B_MAX=%u,STUCK_MAX_MS=%u]\n", unsigned(isr_trace.passes),
+             unsigned(isr_trace.bad_end), unsigned(isr_trace.b2b_max), unsigned(isr_trace.stuck_max_ms));
+    return b;
+}
+
+const char* isr_trace_report(int part) {
+    static char b[200];
     if (!isr_prev_valid) {
         return "";
     }
-    const IsrTrace& t  = isr_prev;
-    uint32_t        i  = t.snap_i & 1, j = i ^ 1;
-    uint32_t        dt = t.snap_ms[i] - t.snap_ms[j];
-    uint32_t        dp = t.snap_passes[i] - t.snap_passes[j];
-    // passes after the newest snapshot: still stepping fast (back to back) or stuck in one pass
-    uint32_t after = t.passes - t.snap_passes[i];
-    snprintf(b, sizeof(b),
-             "Step ISR before the restart: passes=%u, last 25 ms: %u passes in %u ms, %u after; in_pass=%u, "
-             "pulse_end-entry=%d ticks, period=%u, stretch=%u, back-to-back run=%u (max %u), bad pulse ends=%u (last %d)",
-             unsigned(t.passes), unsigned(dp), unsigned(dt), unsigned(after), unsigned(t.in_pass), int(t.pulse_end - t.entry),
-             unsigned(t.period), unsigned(t.sat_extra), unsigned(t.b2b_run), unsigned(t.b2b_max), unsigned(t.bad_end),
-             int(t.bad_end_left));
+    const IsrTrace& t = isr_prev;
+    if (part == 0) {
+        uint32_t i = t.snap_i & 1, j = i ^ 1;
+        // passes in the last 25 ms snapshot, and after it (still stepping fast, or stuck in one pass)
+        snprintf(b, sizeof(b), "ISR1 passes=%u last25ms=%u/%ums after=%u in_pass=%u stuck=%ums stuck_max=%ums",
+                 unsigned(t.passes), unsigned(t.snap_passes[i] - t.snap_passes[j]), unsigned(t.snap_ms[i] - t.snap_ms[j]),
+                 unsigned(t.passes - t.snap_passes[i]), unsigned(t.in_pass), unsigned(t.stuck_ms), unsigned(t.stuck_max_ms));
+    } else if (part == 2) {
+        int n = snprintf(b, sizeof(b), "ISR3 stuck PC:");
+        for (uint32_t k = 0; k < t.stuck_npc && k < 6 && n < int(sizeof(b)) - 12; k++) {
+            n += snprintf(b + n, sizeof(b) - n, " 0x%08x", unsigned(t.stuck_pc[k]));
+        }
+        snprintf(b + n, sizeof(b) - n, " stall=%u", unsigned(t.stall_bits));
+    } else {
+        snprintf(b, sizeof(b), "ISR2 end-entry=%d spin=%d period=%u stretch=%u b2b=%u/%u bad_end=%u/%d", int(t.pulse_end - t.entry),
+                 int(t.spin_left), unsigned(t.period), unsigned(t.sat_extra), unsigned(t.b2b_run), unsigned(t.b2b_max),
+                 unsigned(t.bad_end), int(t.bad_end_left));
+    }
     return b;
 }
