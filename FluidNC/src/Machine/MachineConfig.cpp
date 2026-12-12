@@ -3,6 +3,7 @@
 // Use of this source code is governed by a GPLv3 license that can be found in the LICENSE file.
 
 #include "Driver/restart_log.h"  // restart_log_boot()
+#include "Driver/isr_trace.h"    // isr_trace_boot()
 #include "DpcPosition.h"         // DpcPosition::boot()
 #include "MachineConfig.h"
 
@@ -299,6 +300,7 @@ namespace Machine {
 #endif
         uint32_t streak = crash_streak_update();
         restart_log_boot();   // persistent history: why, how long it ran, a crash stays unread until $Crash/Clear
+        isr_trace_boot();     // the step interrupt's trace of the run before (isr_trace.h)
         DpcPosition::boot();  // every axis: the position counts from power-up
         if (streak > 0) {
             log_error("Restarted after a crash (" << streak << " in a row)");
@@ -317,6 +319,9 @@ namespace Machine {
             }
             for (int i = 0; i < wd_report_count(); i++) {
                 log_error("Watchdog: " << wd_report_line(i));
+            }
+            if (*isr_trace_report()) {
+                log_error(isr_trace_report());
             }
         }
         if (streak >= 3) {

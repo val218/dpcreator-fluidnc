@@ -6,6 +6,7 @@
 #include "System.h"
 #include "Machine/Macros.h"  // macroNEvent
 #include "Jog.h"             // jog_cancel_received()
+#include "Logging.h"
 
 // Act upon a realtime character
 void execute_realtime_command(Cmd command, Channel& channel) {
@@ -21,6 +22,12 @@ void execute_realtime_command(Cmd command, Channel& channel) {
             protocol_send_event(&cycleStartEvent);
             break;
         case Cmd::FeedHold:
+            // A hold while Idle puts the machine in Hold:0 with nothing to
+            // resume: say who sent it (after a crash restart the R3 came up
+            // in Hold:0 twice - R3 Monitor, 1ac07409 / 4593d258)
+            if (state_is(State::Idle)) {
+                log_info("Feed hold while Idle, from " << channel.name());
+            }
             protocol_send_event(&feedHoldEvent);
             break;
         case Cmd::SafetyDoor:

@@ -47,6 +47,7 @@
 #include "Driver/gpio_dump.h"     // gpio_dump()
 #include "Driver/backtrace.h"     // backtrace_get(), etc.
 #include "Driver/restart.h"       // restart_was_panic ($Crash)
+#include "Driver/isr_trace.h"     // $Crash: the step interrupt before a restart
 #include "Driver/restart_log.h"   // $Crash/History, a crash before a later restart
 #include "Driver/board_id.h"      // board_id() ($Board/ID)
 #include "CrashTrail.h"           // last commands before a crash
@@ -1626,6 +1627,10 @@ Error execute_line(const char* line, Channel& channel, AuthenticationLevel auth_
         if (restart_was_panic() && !crash_cleared) {  // task watchdog: who missed it, where each task was
             for (int i = 0; i < wd_report_count(); i++) {
                 std::string m = std::string("[MSG:CrashWdt:") + wd_report_line(i) + "]\n";
+                channel.print(m.c_str());
+            }
+            if (*isr_trace_report()) {  // what the step interrupt was doing (isr_trace.h)
+                std::string m = std::string("[MSG:CrashIsr:") + isr_trace_report() + "]\n";
                 channel.print(m.c_str());
             }
         }

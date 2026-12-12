@@ -7,6 +7,7 @@
 #include "Driver/fluidnc_gpio.h"
 #include "Driver/delay_usecs.h"
 #include "Driver/StepTimer.h"
+#include "Driver/isr_trace.h"
 #include <esp32-hal-gpio.h>
 #include <esp_attr.h>  // IRAM_ATTR
 
@@ -70,8 +71,9 @@ static void IRAM_ATTR start_step() {
 static volatile bool _stepPulsePending = false;
 
 static void IRAM_ATTR finish_step() {
-    _stepPulseEndTime = usToEndTicks(_pulse_delay_us);
-    _stepPulsePending = true;
+    _stepPulseEndTime   = usToEndTicks(_pulse_delay_us);
+    isr_trace.pulse_end = _stepPulseEndTime;
+    _stepPulsePending   = true;
 }
 
 static bool IRAM_ATTR start_unstep() {
@@ -81,7 +83,20 @@ static bool IRAM_ATTR start_unstep() {
     // spin for up to ~half the 32-bit wraparound and trip the task watchdog.
     if (_stepPulsePending) {
         _stepPulsePending = false;
-        spinUntil(_stepPulseEndTime);
+        // Never longer than one pulse (as start_step()): an end time that is
+        // not within one pulse from now is not this pulse's - spinning to it
+        // kept the step interrupt from returning (4593d258 and earlier:
+        // int-watchdog restarts with the PC here). Counted, kept for the
+        // crash report (isr_trace.h).
+        int32_t left = _stepPulseEndTime - getCpuTicks();
+        if (left > 0) {
+            if (left <= usToCpuTicks(_pulse_delay_us)) {
+                spinUntil(_stepPulseEndTime);
+            } else {
+                isr_trace.bad_end      = isr_trace.bad_end + 1;
+                isr_trace.bad_end_left = left;
+            }
+        }
     }
     return false;
 }
