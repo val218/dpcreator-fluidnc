@@ -323,6 +323,7 @@ namespace Machine {
             if (isr_trace_kept()) {
                 log_error(isr_trace_report(0));
                 log_error(isr_trace_report(1));
+                log_error(isr_trace_report(2));
             } else {
                 log_error("ISR trace: not kept over the restart");
             }

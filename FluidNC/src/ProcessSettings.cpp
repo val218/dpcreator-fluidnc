@@ -1631,7 +1631,7 @@ Error execute_line(const char* line, Channel& channel, AuthenticationLevel auth_
             }
         }
         if (isr_trace_kept()) {  // what the step interrupt was doing before this boot (isr_trace.h), any restart
-            for (int part = 0; part < 2; part++) {
+            for (int part = 0; part < 3; part++) {
                 std::string m = std::string("[MSG:CrashIsr:") + isr_trace_report(part) + "]\n";
                 channel.print(m.c_str());
             }
