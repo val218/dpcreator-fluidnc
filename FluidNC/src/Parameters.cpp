@@ -3,8 +3,8 @@
 
 #include "Parameters.h"
 #include "Error.h"
-#include "Machine/Homing.h"  // _dpc_safe_z, _dpc_homed_z
 #ifndef UNIT_TEST
+#    include "Machine/Homing.h"  // _dpc_safe_z, _dpc_homed_z
 #    include "Settings.h"
 #    include "Report.h"
 #    include "System.h"
