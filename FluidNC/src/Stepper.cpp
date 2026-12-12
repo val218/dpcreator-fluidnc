@@ -258,6 +258,13 @@ static st_prep_t prep;
 // Before motion runs in between: keep the stopped block's counters (once
 // per hold; a second in-between motion would only see its own counters).
 static void capture_held_counters() {
+    // Another motion runs in between first (the Z move after a rewind, the
+    // rewind's way forward on Continue): it must not get the counters. Its
+    // first block can land on the held block's index, and the ISR gave them
+    // to it - used up, the job's block then resumed with fresh counters and
+    // ended a step off (rewind host test, ~1 in 3: X 0.013 after Z +0.1 and
+    // Continue). They are kept, and given back when that motion ends.
+    held_resume = false;
     if (held_captured || !prep.recalculate_flag.holdPartialBlock || st.exec_block_index != prep.st_block_index) {
         return;
     }
