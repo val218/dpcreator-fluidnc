@@ -74,6 +74,11 @@ extern uint32_t step_pulse_ns;
 // one "[...]\n" line for $SST, or nullptr when that engine is not in use.
 const char* step_engine_stats() __attribute__((weak));
 
+// Optional, defined by engines that keep CPU-tick deadlines (Timed): the
+// cycle counter was moved forward by delta ticks ($Test/TickWrap), move the
+// pending deadlines with it.
+void step_engine_tick_shift(uint32_t delta) __attribute__((weak));
+
 // Registered step engines.
 extern std::vector<step_engine_t*> step_engines;
 

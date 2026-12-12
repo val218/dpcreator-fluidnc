@@ -35,15 +35,20 @@ int32_t IRAM_ATTR usToCpuTicks(int32_t us) {
 }
 
 int32_t IRAM_ATTR usToEndTicks(int32_t us) {
-    return getCpuTicks() + usToCpuTicks(us);
+    return (int32_t)((uint32_t)getCpuTicks() + (uint32_t)usToCpuTicks(us));
 }
 
 // At the usual ESP32 clock rate of 240MHz, the range of this is
 // just under 18 seconds, but it really should be used only for
 // short delays up to a few tens of microseconds.
 
+// The difference is taken in unsigned arithmetic: with a signed subtraction
+// the overflow is undefined, and GCC turned "(now - end) < 0" into "now < end".
+// That compare is wrong when CCOUNT crosses 0x7FFFFFFF -> 0x80000000 (every
+// 17.9 s at 240 MHz): an end time in the last few ticks before the crossing
+// is skipped and the loop spins for ~9 s - the step ISR INTWDT crash.
 void IRAM_ATTR spinUntil(int32_t endTicks) {
-    while ((getCpuTicks() - endTicks) < 0) {
+    while ((int32_t)((uint32_t)getCpuTicks() - (uint32_t)endTicks) < 0) {
 #ifdef ESP32
         asm volatile("nop");
 #endif
@@ -58,4 +63,8 @@ void IRAM_ATTR spinUntil(int32_t endTicks) {
 
 int32_t IRAM_ATTR getCpuTicks() {
     return XTHAL_GET_CCOUNT();
+}
+
+void IRAM_ATTR setCpuTicks(int32_t ticks) {
+    asm volatile("wsr.ccount %0\n\trsync" : : "a"(ticks) : "memory");
 }

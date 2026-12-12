@@ -24,6 +24,7 @@
 #include <cmath>
 #include <cstring>
 #include <cstdio>
+#include <cstdlib>  // strtoul
 #include <algorithm>
 #ifdef ESP_PLATFORM
 #    include <sdkconfig.h>  // CONFIG_IDF_TARGET_ESP32
@@ -374,6 +375,81 @@ static bool    zadj_inject     = false;
 static bool    zadj_inject_neg = false;
 static int32_t zadj_next_tick  = 0;
 
+#ifdef ESP32
+// $Test/TickWrap: every tw_every passes, move this core's cycle counter forward
+// so that this pass's step pulse ends within about +-1 us of a counter wrap
+// (0x7FFFFFFF -> 0x80000000 or 0xFFFFFFFF -> 0). The counter wraps there by
+// itself only every 17.9 s: this tests the waits across the wrap ~10000x
+// more often. Firmware before ccount-wrap hung in spinUntil (INTWDT) within
+// seconds of this. Off at boot; only with the Timed engine.
+static volatile uint32_t tw_every = 0;
+static uint32_t          tw_count = 0;
+static uint32_t          tw_rand  = 12345;
+static uint32_t          tw_edge  = 0;      // the edge aimed at in this pass
+static bool              tw_armed = false;  // this pass jumped: check where its pulse ended
+static volatile uint32_t tw_jumps = 0;
+static volatile uint32_t tw_near  = 0;  // pulse ends within 64 ticks before the edge (the old hang)
+static volatile uint32_t tw_over  = 0;  // pulse ends within 64 ticks after it
+
+static void IRAM_ATTR tick_wrap_jump() {
+    uint32_t now = uint32_t(getCpuTicks());
+    // Last pass: CPU ticks from the pass entry to its pulse end
+    uint32_t off = uint32_t(isr_trace.pulse_end) - uint32_t(isr_trace.entry);
+    if (off > 50 * ticks_per_us) {
+        off = 5 * ticks_per_us;
+    }
+    tw_rand    = tw_rand * 1664525u + 1013904223u;
+    int32_t r  = int32_t((tw_rand >> 16) & 511) - 256;  // +-256 ticks around the edge
+    uint32_t e = (now & 0x80000000u) ? 0u : 0x80000000u;  // the next edge ahead
+    uint32_t to    = e - off + uint32_t(r);
+    uint32_t delta = to - now;
+    // Forward and less than half the range: a wait on this core (task or
+    // ISR) can then only end early, never longer.
+    if (delta < 0x10000u || delta > 0x7FFF0000u) {
+        return;
+    }
+    setCpuTicks(int32_t(to));
+    isr_last_exit  = int32_t(uint32_t(isr_last_exit) + delta);
+    isr_last_entry = int32_t(uint32_t(isr_last_entry) + delta);
+    zadj_next_tick = int32_t(uint32_t(zadj_next_tick) + delta);
+    if (step_engine_tick_shift) {
+        step_engine_tick_shift(delta);
+    }
+    tw_edge  = e;
+    tw_armed = true;
+    tw_jumps = tw_jumps + 1;
+}
+
+static void IRAM_ATTR tick_wrap_check() {
+    tw_armed     = false;
+    uint32_t end = uint32_t(isr_trace.pulse_end);
+    uint32_t d   = tw_edge - end;  // ticks from the pulse end to the edge
+    if (d >= 1 && d <= 64) {
+        tw_near = tw_near + 1;
+    } else if (end - tw_edge < 64) {
+        tw_over = tw_over + 1;
+    }
+}
+
+const char* tick_wrap_set(const char* value) {
+    static char b[120];
+    if (value && *value) {
+        uint32_t n = uint32_t(strtoul(value, nullptr, 10));
+        if (n && (!Machine::Stepping::_engine || strcmp(Machine::Stepping::_engine->name, "Timed") != 0)) {
+            return "Stepping engine is not Timed\n";
+        }
+        tw_every = n;
+    }
+    snprintf(b, sizeof(b), "[TEST:TickWrap every=%u jumps=%u near_edge=%u over_edge=%u]\n", unsigned(tw_every), unsigned(tw_jumps),
+             unsigned(tw_near), unsigned(tw_over));
+    return b;
+}
+#else
+const char* tick_wrap_set(const char*) {
+    return "Not on this platform\n";
+}
+#endif
+
 bool IRAM_ATTR Stepper::pulse_func() {
 #ifdef DEBUG_STEPPER_ISR
     isr_count++;
@@ -382,6 +458,12 @@ bool IRAM_ATTR Stepper::pulse_func() {
     if (!awake) {
         return false;
     }
+#ifdef ESP32
+    if (tw_every && ++tw_count >= tw_every) {
+        tw_count = 0;
+        tick_wrap_jump();
+    }
+#endif
     int32_t isr_t0 = getCpuTicks();  // $Stepping/Stats: how long a pass takes
     isr_trace.in_pass = 1;
     isr_trace.entry   = isr_t0;
@@ -564,6 +646,11 @@ bool IRAM_ATTR Stepper::pulse_func() {
     }
 
     Stepping::unstep();
+#ifdef ESP32
+    if (tw_armed) {
+        tick_wrap_check();
+    }
+#endif
     isr_last_exit = getCpuTicks();
     MotionStats::isrTime(uint32_t(isr_last_exit - isr_t0));
     isr_trace.in_pass = 0;

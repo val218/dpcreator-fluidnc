@@ -379,6 +379,13 @@ namespace MotionStats {
             return Error::Ok;
         }
 
+        // $Test/TickWrap=N: move the cycle counter to a wrap every N step
+        // passes (0 = off), $Test/TickWrap: the counts (Stepper.cpp)
+        Error tickWrapCmd(const char* value, AuthenticationLevel auth_level, Channel& out) {
+            out.print(tick_wrap_set(value));
+            return Error::Ok;
+        }
+
         Error traceCmd(const char* value, AuthenticationLevel auth_level, Channel& out) {
             if (value && *value) {
                 if (string_util::equal_ignore_case(value, "on")) {
@@ -490,6 +497,7 @@ namespace MotionStats {
         }
         new ReportCommand("SST", "Stepping/Stats", stats, anyState);
         new ReportCommand("STR", "Stepping/Trace", traceCmd, anyState);
+        new UserCommand("TW", "Test/TickWrap", tickWrapCmd, anyState);
     }
 
     void segmentSent(float rate, const uint32_t* axis_steps, uint32_t event_count, int n_axis) {
