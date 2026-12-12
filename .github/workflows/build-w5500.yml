@@ -4,7 +4,7 @@ on:
   push:
     # bt-decode: a copy of a released commit plus .github/backtrace.txt, to
     # decode a crash backtrace against that build (see the Decode step)
-    branches: [ fluidnc-4.1.1-w5500, bt-decode, flash16m ]
+    branches: [ fluidnc-4.1.1-w5500, bt-decode, flash16m, decode-1ac07409 ]
   workflow_dispatch:
     inputs:
       backtrace:
@@ -172,7 +172,9 @@ jobs:
           echo "Using $A2L"
           ADDRS=$(echo "$BT" | grep -oE '0x[0-9a-fA-F]{8}:0x[0-9a-fA-F]{8}' | cut -d: -f1 | tr '\n' ' ')
           echo "=== DECODED BACKTRACE ==="
-          "$A2L" -pfiaC -e .pio/build/wifi_s3/firmware.elf $ADDRS | tee decoded.txt
+          E=.pio/build/wifi_s3/firmware.elf; [ -f .pio/build/wifi_s3_16m/firmware.elf ] && E=.pio/build/wifi_s3_16m/firmware.elf
+          echo "ELF: $E"
+          "$A2L" -pfiaC -e $E $ADDRS | tee decoded.txt
           # also as annotations (readable without the job log)
           # (GitHub keeps 10 annotations per step: 12 lines per annotation)
           sed -e 's#/home/runner/[^ ]*/components/##' -e 's#/home/runner/work/[^ ]*/FluidNC/#FluidNC/#' decoded.txt | split -l 12 - part_
