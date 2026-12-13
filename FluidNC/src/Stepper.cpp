@@ -21,6 +21,8 @@
 #include "SCurve.h"
 #include "MotionStats.h"
 #include "Job.h"  // Job::active(): the deeper segment buffer only for file jobs
+#include "Report.h"            // state_name(): motion-hang report
+#include "Driver/StepTimer.h"  // stepTimerDiag(): motion-hang report
 #include <cmath>
 #include <cstring>
 #include <cstdio>
@@ -450,10 +452,16 @@ const char* tick_wrap_set(const char*) {
 }
 #endif
 
+// Every entry, also the ones that leave at once because the stepper is not
+// awake (a motion-hang report tells "the timer stopped firing" from "it
+// fires but the ISR thinks it should not be running")
+static volatile uint32_t isr_calls = 0;
+
 bool IRAM_ATTR Stepper::pulse_func() {
 #ifdef DEBUG_STEPPER_ISR
     isr_count++;
 #endif
+    isr_calls = isr_calls + 1;
     // This is a precaution in case we get a spurious interrupt
     if (!awake) {
         return false;
@@ -1495,11 +1503,72 @@ void isr_trace_boot() {
 #endif
 }
 
+#ifdef ESP32
+// Motion hang (5540ccd4, run 6): a job in Run, segments waiting, and the
+// step interrupt never ran again after its first pass - no alarm, no
+// error, the spindle running, forever. isr_trace_snapshot() (this core)
+// notices it; the alarm itself is raised on the protocol task.
+static uint32_t hang_count = 0;
+static uint32_t hang_diag[12];  // timer registers [0..5], then the stepper's view
+static void motion_hang_alarm() {
+    const uint32_t* d = hang_diag;
+    log_error("Motion stopped: the step interrupt has not run for " << d[6] << " ms with " << d[7] << " segment(s) waiting (state "
+                                                                    << state_name() << ")");
+    char b[200];
+    snprintf(b, sizeof(b),
+             "Step timer: count=%u alarm=%u config=0x%08x int_ena=0x%x raw=0x%x st=0x%x; awake=%u in_pass=%u calls=%u passes=%u",
+             unsigned(d[0]), unsigned(d[1]), unsigned(d[2]), unsigned(d[3]), unsigned(d[4]), unsigned(d[5]), unsigned(d[8]),
+             unsigned(d[9]), unsigned(d[10]), unsigned(d[11]));
+    log_error(b);
+    mc_critical(ExecAlarm::AbortCycle);  // stop: resuming blind would hide the cause
+}
+static const NoArgEvent motionHangEvent { motion_hang_alarm };
+
+static void motion_hang_check(uint32_t now) {
+    static uint32_t lastPasses = 0, lastCalls = 0, since = 0;
+    static bool     fired      = false;
+    uint32_t        p          = isr_trace.passes;
+    uint32_t        c          = isr_calls;
+    State           s          = sys.state();
+    bool            moving     = s == State::Cycle || s == State::Jog || s == State::Homing;
+    uint32_t        h = segment_buffer_head, t = segment_buffer_tail;
+    uint32_t        waiting    = seg_cap ? (h + seg_cap - t) % seg_cap : 0;
+    bool            work       = waiting || st.exec_segment != NULL;
+    if (moving && work && !isr_trace.in_pass && p == lastPasses) {
+        if (!since) {
+            since = now;
+        }
+        // The slowest segment steps every ~3.3 ms: 250 ms is ~75 periods
+        if (now - since >= 250 && !fired) {
+            fired = true;
+            hang_count++;
+            stepTimerDiag(hang_diag);
+            hang_diag[6]  = now - since;
+            hang_diag[7]  = waiting;
+            hang_diag[8]  = awake;
+            hang_diag[9]  = isr_trace.in_pass;
+            hang_diag[10] = c - lastCalls;  // entries in the hang (incl. not-awake exits)
+            hang_diag[11] = p;
+            protocol_send_event(&motionHangEvent);
+        }
+    } else {
+        since      = 0;
+        fired      = false;
+        lastPasses = p;
+        lastCalls  = c;
+    }
+}
+
+#endif
+
 void isr_trace_snapshot() {
 #ifndef ESP32
     return;  // host builds: their tick count sleeps on every read
 #endif
     uint32_t now = uint32_t(xTaskGetTickCount() * portTICK_PERIOD_MS);
+#ifdef ESP32
+    motion_hang_check(now);
+#endif
     // A pass that does not end: the pass count stands still while a pass is
     // in progress. Seen from this core, so it is measured even while the
     // step interrupt's core is held (the interrupt watchdog fires at 300 ms).
@@ -1560,8 +1629,14 @@ bool isr_trace_kept() { return isr_prev_valid; }
 
 const char* isr_trace_live() {
     static char b[160];
-    snprintf(b, sizeof(b), "[STEP:TRACE_PASSES=%u,BAD_PULSE_END=%u,B2B_MAX=%u,STUCK_MAX_MS=%u]\n", unsigned(isr_trace.passes),
-             unsigned(isr_trace.bad_end), unsigned(isr_trace.b2b_max), unsigned(isr_trace.stuck_max_ms));
+    snprintf(b, sizeof(b), "[STEP:TRACE_PASSES=%u,BAD_PULSE_END=%u,B2B_MAX=%u,STUCK_MAX_MS=%u,MOTION_HANGS=%u]\n", unsigned(isr_trace.passes),
+             unsigned(isr_trace.bad_end), unsigned(isr_trace.b2b_max), unsigned(isr_trace.stuck_max_ms),
+#ifdef ESP32
+             unsigned(hang_count)
+#else
+             0u
+#endif
+    );
     return b;
 }
 

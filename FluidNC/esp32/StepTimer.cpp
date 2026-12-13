@@ -80,6 +80,12 @@ uint32_t stepTimerInit(bool (*callback)(void)) {
     return STEPPING_FREQUENCY;
 }
 
+void stepTimerDiag(uint32_t* d) {
+    for (int i = 0; i < 6; i++) {
+        d[i] = 0;
+    }
+}
+
 #else
 #    include <esp_attr.h>
 #    include <esp_compiler.h>
@@ -135,6 +141,18 @@ void IRAM stepTimerStop() {
 uint32_t IRAM stepTimerCount() {
     timer_ll_trigger_soft_capture(&TIMERG0, TIMER_0);
     return uint32_t(timer_ll_get_counter_value(&TIMERG0, TIMER_0));
+}
+
+// Read only, from any core (the counter is latched by a soft capture, which
+// nothing else in the firmware uses at the same time on this timer)
+void stepTimerDiag(uint32_t* d) {
+    timer_ll_trigger_soft_capture(&TIMERG0, TIMER_0);
+    d[0] = uint32_t(timer_ll_get_counter_value(&TIMERG0, TIMER_0));
+    d[1] = TIMERG0.hw_timer[TIMER_0].alarmlo.val;
+    d[2] = TIMERG0.hw_timer[TIMER_0].config.val;
+    d[3] = TIMERG0.int_ena_timers.val;
+    d[4] = TIMERG0.int_raw_timers.val;
+    d[5] = TIMERG0.int_st_timers.val;
 }
 
 uint32_t stepTimerInit(bool (*callback)(void)) {
