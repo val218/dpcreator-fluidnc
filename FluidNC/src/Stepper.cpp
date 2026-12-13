@@ -563,6 +563,7 @@ bool IRAM_ATTR Stepper::pulse_func() {
             if (st.exec_block_index != st.exec_segment->st_block_index) {
                 st.exec_block_index = st.exec_segment->st_block_index;
                 st.exec_block       = &st_block_buffer[st.exec_block_index];
+                MotionStats::gap_blocks = MotionStats::gap_blocks + 1;
                 if (held_resume && st.exec_block_index == held_block) {
                     // The rest of a block stopped part way: where its counters were
                     for (axis_t axis = X_AXIS; axis < n_axis; axis++) {
