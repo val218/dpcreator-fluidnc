@@ -2,6 +2,7 @@
 // Use of this source code is governed by a GPLv3 license that can be found in the LICENSE file.
 
 #include "MotionStats.h"
+#include "Driver/step_diag.h"  // DPC_STEP_DIAG
 #include "Settings.h"
 #include "SettingsDefinitions.h"
 #include "Logging.h"
@@ -364,10 +365,13 @@ namespace MotionStats {
             // ENGINE_LIMIT: what the engine manages - the theory (pulse and
             // direction times) until enough ISR passes are measured, then the
             // lower of the theory and 85 % of 1e6 / ISR_AVG_US. LIMIT_FROM says which.
-            snprintf(b, sizeof(b), "[STEP:ENGINE=%s,PULSE_US=%u,DIR_US=%u,ENGINE_LIMIT=%u,THEORY_LIMIT=%u,LIMIT_FROM=%s,SCURVE=%s,PULSE_NS=%u]\n",
+            // DIAG=0: a customer build, without the step ISR's measurements
+            // (ISR timing, late entries, pulses, step spacing, gaps)
+            snprintf(b, sizeof(b), "[STEP:ENGINE=%s,PULSE_US=%u,DIR_US=%u,ENGINE_LIMIT=%u,THEORY_LIMIT=%u,LIMIT_FROM=%s,SCURVE=%s,PULSE_NS=%u,DIAG=%d]\n",
                      engineName(), unsigned(Machine::Stepping::_pulseUsecs), unsigned(Machine::Stepping::_directionDelayUsecs),
                      unsigned(engine_limit), unsigned(Machine::Stepping::maxPulsesPerSec()), measured ? "measured" : "theory",
-                     scurveMode() == 2 ? "Full" : scurveMode() == 1 ? "Light" : "Off", unsigned(Machine::Stepping::pulseNs()));
+                     scurveMode() == 2 ? "Full" : scurveMode() == 1 ? "Light" : "Off", unsigned(Machine::Stepping::pulseNs()),
+                     int(DPC_STEP_DIAG));
             out.print(b);
             if (step_engine_stats) {
                 if (auto es = step_engine_stats()) {
@@ -380,7 +384,9 @@ namespace MotionStats {
             uint32_t passes = isr_passes, maxt = isr_max_ticks;
             uint64_t sum    = isr_sum_ticks;
             float    tpu    = ticks_per_us ? float(ticks_per_us) : 1.0f;
-            if (passes) {
+            if (!DPC_STEP_DIAG) {
+                // nothing measured in a customer build
+            } else if (passes) {
                 float    max_us    = maxt / tpu, avg_us = float(double(sum) / passes) / tpu;
                 uint32_t isr_limit = max_us > 0 ? uint32_t(1000000.0f / max_us) : 0;
                 snprintf(b, sizeof(b), "[STEP:ISR_MAX_US=%.2f,ISR_AVG_US=%.2f,ISR_PASSES=%u,ISR_LIMIT=%u]\n", max_us, avg_us,
@@ -388,19 +394,25 @@ namespace MotionStats {
             } else {
                 snprintf(b, sizeof(b), "[STEP:ISR_MAX_US=-,ISR_PASSES=0]\n");
             }
-            out.print(b);
+            if (DPC_STEP_DIAG) {
+                out.print(b);
                 // The longest pass by what it did: changed a DIR pin (includes the
                 // DIR setup time on engines that wait it out), loaded a new
                 // segment, or only stepped.
                 snprintf(b, sizeof(b), "[STEP:ISR_MAX_DIR_US=%.2f,ISR_MAX_SEG_US=%.2f,ISR_MAX_STEP_US=%.2f]\n", isr_max_kind[1] / tpu,
                          isr_max_kind[2] / tpu, isr_max_kind[0] / tpu);
                 out.print(b);
+            }
 
             // Pauses in the step stream: segment buffer underruns (the steps
             // stop until the segment generator catches up) and late ISR entries
             // (the step timer interrupt held off). Both should stay 0.
-            snprintf(b, sizeof(b), "[STEP:UNDERRUNS=%u,ISR_LATE_MAX_US=%.1f,ISR_LATE_OVER_100US=%u,RECOVERY_SAVE=%s]\n", unsigned(underruns),
-                     late_max_ticks / tpu, unsigned(late_count), recoverySaves() ? "ON" : "OFF");
+            if (DPC_STEP_DIAG) {
+                snprintf(b, sizeof(b), "[STEP:UNDERRUNS=%u,ISR_LATE_MAX_US=%.1f,ISR_LATE_OVER_100US=%u,RECOVERY_SAVE=%s]\n", unsigned(underruns),
+                         late_max_ticks / tpu, unsigned(late_count), recoverySaves() ? "ON" : "OFF");
+            } else {
+                snprintf(b, sizeof(b), "[STEP:UNDERRUNS=%u,RECOVERY_SAVE=%s]\n", unsigned(underruns), recoverySaves() ? "ON" : "OFF");
+            }
             out.print(b);
 
             // The motion core's headroom while stepping: IDLE_MIN_US = the least
@@ -408,7 +420,7 @@ namespace MotionStats {
             // (interrupt exit and entry included); SATURATED = times that fell
             // under 2 us and the guard stretched the period (without the guard
             // the interrupt watchdog restarts the board). Should stay 0.
-            if (isr_idle_min != 0xFFFFFFFF) {
+            if (DPC_STEP_DIAG && isr_idle_min != 0xFFFFFFFF) {
                 snprintf(b, sizeof(b), "[STEP:ISR_SATURATED=%u,IDLE_MIN_US=%.2f]\n", unsigned(isr_saturated), isr_idle_min / tpu);
             } else {
                 snprintf(b, sizeof(b), "[STEP:ISR_SATURATED=%u,IDLE_MIN_US=-]\n", unsigned(isr_saturated));
@@ -460,6 +472,9 @@ namespace MotionStats {
             snprintf(b, sizeof(b), "[STEP:RATE_CAPPED=%u,MIN_PERIOD_US=%.2f,CAP_RATE=%u]\n", unsigned(rate_capped), min_period_us,
                      unsigned(min_period_us > 0 ? 1e6f / min_period_us : 0));
             out.print(b);
+            if (!DPC_STEP_DIAG) {
+                // the rest are the step ISR's measurements
+            } else {
             if (min_spacing_ticks != 0xFFFFFFFF) {
                 snprintf(b, sizeof(b), "[STEP:MIN_STEP_SPACING_US=%.2f]\n", min_spacing_ticks / tpu);
                 out.print(b);
@@ -536,6 +551,7 @@ namespace MotionStats {
                     out.print(b);
                 }
             }
+            }  // DPC_STEP_DIAG
 
             // Measured peaks, and what each axis needs at its max_rate_mm_per_min
             auto n_axis = Axes::_numberAxis;

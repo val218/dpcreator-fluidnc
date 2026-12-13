@@ -94,6 +94,24 @@ jobs:
           cp $B/firmware.elf debug/r3-16m-firmware.elf
           ls -l out/r3-16m-*
 
+      # The R3 Monitor test build: the same 16 MB firmware with the step ISR's
+      # measurements in (DPC_STEP_DIAG, Driver/step_diag.h); the customer
+      # files above leave them out. Files r3-16m-diag-*; never blocks the release.
+      - name: Build firmware (wifi_s3_16m_diag, R3 Monitor test build)
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -o pipefail
+          pio run -e wifi_s3_16m_diag 2>&1 | tee build-16m-diag.log || {
+            grep -iE "error|undefined" build-16m-diag.log | head -8 | while IFS= read -r l; do echo "::warning title=diag build::$l"; done
+            exit 1
+          }
+          pio run -e wifi_s3_16m_diag -t build_merged
+          B=.pio/build/wifi_s3_16m_diag
+          for f in firmware merged-flash; do cp $B/$f.bin out/r3-16m-diag-$f.bin; done
+          cp $B/firmware.elf debug/r3-16m-diag-firmware.elf
+          ls -l out/r3-16m-diag-*
+
       # dpCREATOR Link, parallel-port mode (the Link's fluidnc_a / fluidnc_b
       # slots, hw LINK-S3-16M): link-fluidnc-firmware.bin, signed by the shop
       # (DPC-UP/1, dev_type 1). Never blocks the release.
@@ -158,6 +176,7 @@ jobs:
           umask 077; printf '%s\n' "$KEY" > "$RUNNER_TEMP/k.pem"
           tools/fw_sign.sh "$RUNNER_TEMP/k.pem" out/firmware.bin
           if [ -f out/r3-16m-firmware.bin ]; then tools/fw_sign.sh "$RUNNER_TEMP/k.pem" out/r3-16m-firmware.bin; fi
+          if [ -f out/r3-16m-diag-firmware.bin ]; then tools/fw_sign.sh "$RUNNER_TEMP/k.pem" out/r3-16m-diag-firmware.bin; fi
           rm -f "$RUNNER_TEMP/k.pem"
           sha256sum out/firmware.bin | cut -d' ' -f1 > out/firmware.bin.sha256
 
@@ -168,9 +187,12 @@ jobs:
         run: |
           OD=$(find ~/.platformio/packages -name 'xtensa-esp32s3-elf-objdump' -type f | head -1)
           [ -z "$OD" ] && OD=$(find ~/.platformio/packages -name '*objdump' -path '*xtensa*' -type f | head -1)
-          E=.pio/build/wifi_s3_16m/firmware.elf; [ -f "$E" ] || E=.pio/build/wifi_s3/firmware.elf
-          python3 tools/isr_flash_check.py "$OD" "$E" | tee isrcheck.txt
-          grep -E "^FLASH|^CALLX" isrcheck.txt | head -20 | while read l; do echo "::notice title=step ISR::$l"; done
+          for E in .pio/build/wifi_s3_16m/firmware.elf .pio/build/wifi_s3_16m_diag/firmware.elf; do
+            [ -f "$E" ] || continue
+            echo "== $E"
+            python3 tools/isr_flash_check.py "$OD" "$E" | tee isrcheck.txt
+            grep -E "^FLASH|^CALLX" isrcheck.txt | head -20 | while read l; do echo "::notice title=step ISR ($(basename $(dirname $E)))::$l"; done
+          done
 
       - name: Check spinUntil compares the CCOUNT difference
         run: |
@@ -224,4 +246,4 @@ jobs:
           gh release delete w5500-latest -y --cleanup-tag || true
           gh release create w5500-latest out/* --prerelease --target "$GITHUB_SHA" \
             --title "dpCREATOR FluidNC 4.1.1 W5500 - latest build ($SHORT)" \
-            --notes "Latest build of branch fluidnc-4.1.1-w5500 (commit $SHORT), replaced on every push. merged-flash.bin = fresh board at 0x0 (overwrites config.yaml); firmware.bin = update at 0x10000 over USB, together with boot_app0.bin at 0xE000; or over the network from the WebUI's System update (firmware.bin.sig). Set the login password over USB with \$Auth/Set=<password> or on the first WebUI visit. The dpCREATOR WebUI is installed separately from dpcreator.eu. R3 with 16 MB flash, 16 MB layout (8.9 MB file system + 1 MB job recovery partition): r3-16m-merged-flash.bin = fresh board at 0x0; moving an R3 to it keeps config.yaml: r3-16m-bootloader.bin at 0x0, r3-16m-partitions.bin at 0x8000, r3-16m-firmware.bin at 0x10000 (nothing else - the file system grows at the next start); updates then use r3-16m-firmware.bin at 0x10000, or the WebUI's System update (r3-16m-firmware.bin.sig). Only for 16 MB chips. Head camera (WebUI camera crosshair): camera-s3-eye-flash.bin (ESP32-S3-EYE, Freenove ESP32-S3 CAM), camera-xiao-s3-flash.bin (XIAO ESP32S3 Sense), camera-esp32cam-flash.bin (AI-Thinker ESP32-CAM), each at 0x0 on the camera board. See W5500_ETHERNET.md."
+            --notes "Latest build of branch fluidnc-4.1.1-w5500 (commit $SHORT), replaced on every push. merged-flash.bin = fresh board at 0x0 (overwrites config.yaml); firmware.bin = update at 0x10000 over USB, together with boot_app0.bin at 0xE000; or over the network from the WebUI's System update (firmware.bin.sig). Set the login password over USB with \$Auth/Set=<password> or on the first WebUI visit. The dpCREATOR WebUI is installed separately from dpcreator.eu. R3 with 16 MB flash, 16 MB layout (8.9 MB file system + 1 MB job recovery partition): r3-16m-merged-flash.bin = fresh board at 0x0; moving an R3 to it keeps config.yaml: r3-16m-bootloader.bin at 0x0, r3-16m-partitions.bin at 0x8000, r3-16m-firmware.bin at 0x10000 (nothing else - the file system grows at the next start); updates then use r3-16m-firmware.bin at 0x10000, or the WebUI's System update (r3-16m-firmware.bin.sig). Only for 16 MB chips. r3-16m-diag-firmware.bin (+ .sig) / r3-16m-diag-merged-flash.bin: the same R3 firmware with the step ISR measurements for R3 Monitor tests (\$SST DIAG=1) - not for customers, it costs the step ISR up to ~20 %. Head camera (WebUI camera crosshair): camera-s3-eye-flash.bin (ESP32-S3-EYE, Freenove ESP32-S3 CAM), camera-xiao-s3-flash.bin (XIAO ESP32S3 Sense), camera-esp32cam-flash.bin (AI-Thinker ESP32-CAM), each at 0x0 on the camera board. See W5500_ETHERNET.md."

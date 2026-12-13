@@ -8,6 +8,7 @@
 #include "Driver/delay_usecs.h"
 #include "Driver/StepTimer.h"
 #include "Driver/isr_trace.h"
+#include "Driver/step_diag.h"  // DPC_STEP_DIAG
 #include <esp32-hal-gpio.h>
 #include <esp_attr.h>  // IRAM_ATTR
 
@@ -77,9 +78,11 @@ static void IRAM_ATTR start_step() {
 static volatile bool _stepPulsePending = false;
 
 static void IRAM_ATTR finish_step() {
-    _stepPulseEndTime   = usToEndTicks(_pulse_delay_us);
-    isr_trace.pulse_end = _stepPulseEndTime;
-    _stepPulsePending   = true;
+    _stepPulseEndTime = usToEndTicks(_pulse_delay_us);
+#if DPC_STEP_DIAG
+    isr_trace.pulse_end = _stepPulseEndTime;  // crash report, $Test/TickWrap
+#endif
+    _stepPulsePending = true;
 }
 
 static bool IRAM_ATTR start_unstep() {
@@ -97,7 +100,9 @@ static bool IRAM_ATTR start_unstep() {
         int32_t left = ticks_left(_stepPulseEndTime);
         if (left > 0) {
             if (left <= usToCpuTicks(_pulse_delay_us)) {
+#if DPC_STEP_DIAG
                 isr_trace.spin_left = left;
+#endif
                 spinUntil(_stepPulseEndTime);
             } else {
                 isr_trace.bad_end      = isr_trace.bad_end + 1;
