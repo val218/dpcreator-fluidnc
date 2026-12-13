@@ -625,6 +625,7 @@ bool IRAM_ATTR Stepper::pulse_func() {
     }
 
     // Live Z adjust: one added Z step, at most one per zadj_isr_interval
+    MotionStats::gap_zadj = zadj_isr_target != zadj_isr_done;
     if (n_axis > Z_AXIS && zadj_isr_target != zadj_isr_done && !bitnum_is_true(st.step_outbits, Z_AXIS)) {
         int32_t now = getCpuTicks();
         if (now - zadj_next_tick >= 0) {
@@ -633,7 +634,8 @@ bool IRAM_ATTR Stepper::pulse_func() {
             zadj_inject     = true;
             zadj_inject_neg = neg;
             set_bitnum(st.step_outbits, Z_AXIS);
-            zadj_isr_done = zadj_isr_done + (neg ? -1 : 1);
+            zadj_isr_done            = zadj_isr_done + (neg ? -1 : 1);
+            MotionStats::zadjInjected();
         }
     }
 

@@ -58,6 +58,32 @@ namespace MotionStats {
     volatile int32_t  last_rise         = 0;
     volatile bool     rise_valid        = false;
 
+    // Step gaps ($SST GAPS / GAP lines)
+    volatile uint32_t gap_passes  = 0;
+    volatile uint8_t  gap_zadj    = 0;
+    volatile uint32_t gap_zinj_ms = 0;
+    volatile int32_t  gap_rise    = 0;
+    volatile uint32_t gap_prev    = 0;
+    volatile uint8_t  gap_stopped = 0;
+    volatile uint8_t  gap_cand    = 0;
+    uint32_t          gap_fast    = 72000;   // 300 us at 240 MHz; set from ticks_per_us in make_commands()
+    uint32_t          gap_long    = 480000;  // 2 ms
+    struct Gap {
+        uint32_t ms;
+        uint32_t gap;     // CPU ticks
+        uint32_t prev;    // the interval before
+        uint32_t passes;  // ISR passes in the gap
+        uint32_t under;   // underruns counted so far (compare with the one before)
+        int32_t  zinj;    // ms since the last added Z step, -1 none
+        int32_t  rec;     // ms since the last recovery write started, -1 none
+        uint8_t  stopped; // the step stream stopped (segment buffer empty) in the gap
+        uint8_t  zadj;    // added Z steps pending
+    };
+    constexpr int     GAP_N = 16;
+    DRAM_ATTR Gap     gap_ring[GAP_N];
+    volatile uint32_t gap_seq = 0;
+    volatile uint32_t gap_max = 0;
+
     // The last segment-buffer underruns, for $SST: when, against the job's
     // start/end and the last recovery / stats writes, and what was queued
     struct Under {
@@ -105,6 +131,65 @@ namespace MotionStats {
         u.queued = uint16_t(queued > 0xffff ? 0xffff : queued);
         u.prep   = prep;
         under_seq = under_seq + 1;
+    }
+    void IRAM_ATTR stepGapEvent(uint32_t gap, uint32_t prev) {
+        Gap& e    = gap_ring[gap_seq % GAP_N];
+        e.ms      = now_ms();
+        e.gap     = gap;
+        e.prev    = prev;
+        e.passes  = gap_passes;
+        e.under   = underruns;
+        e.zinj    = ago(e.ms, gap_zinj_ms);
+        e.rec     = ago(e.ms, rec_write_ms);
+        e.stopped = gap_stopped;
+        e.zadj    = gap_zadj;
+    }
+    void IRAM_ATTR isrTime(uint32_t ticks) {
+        if (ticks > isr_max_ticks) {
+            isr_max_ticks = ticks;
+        }
+        uint8_t k = pass_kind;
+        k         = (k & PASS_DIR) ? 1 : (k & PASS_SEG) ? 2 : 0;
+        if (ticks > isr_max_kind[k]) {
+            isr_max_kind[k] = ticks;
+        }
+        pass_kind     = 0;
+        isr_sum_ticks = isr_sum_ticks + ticks;
+        isr_passes    = isr_passes + 1;
+        gap_passes    = gap_passes + 1;
+    }
+    void IRAM_ATTR stepRise(int32_t t) {
+        if (rise_valid) {
+            uint32_t d = uint32_t(t - last_rise);
+            if (d < min_spacing_ticks) {
+                min_spacing_ticks = d;
+            }
+        }
+        last_rise  = t;
+        rise_valid = true;
+        uint32_t g = uint32_t(t - gap_rise);
+        if (gap_cand) {
+            gap_cand = 0;
+            if (g < gap_fast) {
+                stepGapCommit();
+            }
+        }
+        if (gap_prev && gap_prev < gap_fast && g > gap_long && g < 500 * (gap_long / 2)) {
+            stepGapEvent(g, gap_prev);
+            gap_cand = 1;
+        }
+        gap_prev    = g;
+        gap_rise    = t;
+        gap_passes  = 0;
+        gap_stopped = 0;
+    }
+    void IRAM_ATTR zadjInjected() { gap_zinj_ms = now_ms() | 1; }
+    void IRAM_ATTR stepGapCommit() {
+        Gap& e = gap_ring[gap_seq % GAP_N];
+        if (e.gap > gap_max) {
+            gap_max = e.gap;
+        }
+        gap_seq = gap_seq + 1;
     }
     void noteJob(bool start) { (start ? job_start_ms : job_end_ms) = now_ms(); }
     void noteRecoveryWrite(uint32_t start_ms, uint32_t dur_ms) {
@@ -207,6 +292,10 @@ namespace MotionStats {
             recov_store_reset_stats();
             rate_capped       = 0;
             min_spacing_ticks = 0xFFFFFFFF;
+            gap_seq           = 0;
+            gap_max           = 0;
+            gap_cand          = 0;
+            gap_prev          = 0;
             for (auto& p : axis_pulses) {
                 p = 0;
             }
@@ -358,6 +447,26 @@ namespace MotionStats {
                 out.print(b);
             }
 
+            // Step gaps: steps < 300 us apart, then nothing for > 2 ms (the R3
+            // Monitor's "pause"). PASSES = ISR passes in the gap (0: the ISR
+            // did not run), STOPPED = the segment buffer ran empty in it,
+            // UNDER = underruns counted by then, ZADJ = added Z steps pending,
+            // ZINJ / REC = ms since the last added Z step / recovery write.
+            {
+                uint32_t n = gap_seq;
+                snprintf(b, sizeof(b), "[STEP:GAPS=%u,GAP_MAX_US=%.0f]\n", unsigned(n), gap_max / tpu);
+                out.print(b);
+                uint32_t k = n < uint32_t(GAP_N) ? n : uint32_t(GAP_N);
+                for (uint32_t i = n - k; i != n; ++i) {
+                    Gap e = gap_ring[i % GAP_N];
+                    long job = ago(e.ms, job_start_ms);
+                    snprintf(b, sizeof(b), "[STEP:GAP=%u,MS=%u,JOB=%ld,US=%.0f,PREV_US=%.1f,PASSES=%u,STOPPED=%u,UNDER=%u,ZADJ=%u,ZINJ=%ld,REC=%ld]\n",
+                             unsigned(i + 1), unsigned(e.ms), job, e.gap / tpu, e.prev / tpu, unsigned(e.passes), unsigned(e.stopped),
+                             unsigned(e.under), unsigned(e.zadj), long(e.zinj), long(e.rec));
+                    out.print(b);
+                }
+            }
+
             // Measured peaks, and what each axis needs at its max_rate_mm_per_min
             auto n_axis = Axes::_numberAxis;
             std::string peak = "[STEP:PEAK=" + std::to_string(uint32_t(peak_events));
@@ -494,6 +603,8 @@ namespace MotionStats {
     void make_commands() {
         if (ticks_per_us) {
             late_threshold = 100 * ticks_per_us;
+            gap_fast       = 300 * ticks_per_us;
+            gap_long       = 2000 * ticks_per_us;
         }
         new ReportCommand("SST", "Stepping/Stats", stats, anyState);
         new ReportCommand("STR", "Stepping/Trace", traceCmd, anyState);
