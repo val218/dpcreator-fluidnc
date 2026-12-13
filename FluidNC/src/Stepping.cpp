@@ -232,7 +232,7 @@ void IRAM_ATTR Stepping::step(AxisMask step_mask, AxisMask dir_mask) {
         }
     }
     if (step_mask && !_batched) {
-        MotionStats::stepRise(getCpuTicks());  // $SST MIN_STEP_SPACING_US
+        MotionStats::stepRise(getCpuTicks(), uint8_t(step_mask), uint8_t(dir_mask));  // $SST MIN_STEP_SPACING_US, GAPS
     }
     _engine->finish_step();
 }

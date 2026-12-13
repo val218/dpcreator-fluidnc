@@ -59,13 +59,12 @@ namespace MotionStats {
     volatile bool     rise_valid        = false;
 
     // Step gaps ($SST GAPS / GAP lines)
-    volatile uint32_t gap_passes  = 0;
+    // Running counters, snapshotted per channel at each step rise
+    volatile uint32_t gap_passes  = 0;  // ISR passes
+    volatile uint32_t gap_stops   = 0;  // the step stream stopped (segment buffer empty)
+    volatile uint32_t gap_blocks  = 0;  // new planner blocks started executing
     volatile uint8_t  gap_zadj    = 0;
     volatile uint32_t gap_zinj_ms = 0;
-    volatile int32_t  gap_rise    = 0;
-    volatile uint32_t gap_prev    = 0;
-    volatile uint8_t  gap_stopped = 0;
-    volatile uint8_t  gap_cand    = 0;
     uint32_t          gap_fast    = 72000;   // 300 us at 240 MHz; set from ticks_per_us in make_commands()
     uint32_t          gap_long    = 480000;  // 2 ms
     struct Gap {
@@ -76,9 +75,26 @@ namespace MotionStats {
         uint32_t under;   // underruns counted so far (compare with the one before)
         int32_t  zinj;    // ms since the last added Z step, -1 none
         int32_t  rec;     // ms since the last recovery write started, -1 none
+        uint16_t blocks;  // planner blocks started in the gap (>0: a planned path change, e.g. a corner)
         uint8_t  stopped; // the step stream stopped (segment buffer empty) in the gap
         uint8_t  zadj;    // added Z steps pending
+        uint8_t  ch;      // 0..2: that axis alone (X, Y, Z), 3: any axis
+        uint8_t  others;  // axes that stepped during the gap
+        uint8_t  dirflip; // the axis came back in the other direction
     };
+    // Channels: X, Y, Z each on its own (what the R3 Monitor times), and the
+    // whole step stream
+    constexpr int GAP_CH = 4;
+    struct GapCh {
+        int32_t  rise;
+        uint32_t prev;    // the interval before the last rise, 0 = none
+        uint32_t passes, stops, blocks;  // counters at the last rise
+        uint8_t  others;  // axes seen stepping since the last rise
+        uint8_t  dir;     // direction at the last rise
+        uint8_t  cand;    // a gap is staged, waiting for the next interval
+        Gap      stage;
+    };
+    DRAM_ATTR GapCh   gap_ch[GAP_CH];
     constexpr int     GAP_N = 16;
     DRAM_ATTR Gap     gap_ring[GAP_N];
     volatile uint32_t gap_seq = 0;
@@ -132,17 +148,45 @@ namespace MotionStats {
         u.prep   = prep;
         under_seq = under_seq + 1;
     }
-    void IRAM_ATTR stepGapEvent(uint32_t gap, uint32_t prev) {
-        Gap& e    = gap_ring[gap_seq % GAP_N];
-        e.ms      = now_ms();
-        e.gap     = gap;
-        e.prev    = prev;
-        e.passes  = gap_passes;
-        e.under   = underruns;
-        e.zinj    = ago(e.ms, gap_zinj_ms);
-        e.rec     = ago(e.ms, rec_write_ms);
-        e.stopped = gap_stopped;
-        e.zadj    = gap_zadj;
+    // One channel stepped at time t (mask: all axes stepping in this pass)
+    static inline void IRAM_ATTR gapRise(int ch, int32_t t, uint8_t mask, uint8_t dir) {
+        GapCh&   c = gap_ch[ch];
+        uint32_t g = uint32_t(t - c.rise);
+        if (c.cand) {
+            c.cand = 0;
+            if (g < gap_fast) {  // fast again: a pause, keep it
+                gap_ring[gap_seq % GAP_N] = c.stage;
+                if (c.stage.gap > gap_max) {
+                    gap_max = c.stage.gap;
+                }
+                gap_seq = gap_seq + 1;
+            }
+        }
+        if (c.prev && c.prev < gap_fast && g > gap_long && g < 250 * gap_long) {
+            Gap& e   = c.stage;
+            e.ms     = now_ms();
+            e.gap    = g;
+            e.prev   = c.prev;
+            e.passes = gap_passes - c.passes;
+            e.under  = underruns;
+            e.zinj   = ago(e.ms, gap_zinj_ms);
+            e.rec    = ago(e.ms, rec_write_ms);
+            uint32_t b = gap_blocks - c.blocks;
+            e.blocks   = uint16_t(b > 0xffff ? 0xffff : b);
+            e.stopped  = gap_stops != c.stops;
+            e.zadj     = gap_zadj;
+            e.ch       = uint8_t(ch);
+            e.others   = c.others & (ch < 3 ? ~uint8_t(1u << ch) : 0xff);
+            e.dirflip  = ch < 3 ? ((c.dir ^ dir) >> ch) & 1 : 0;
+            c.cand     = 1;
+        }
+        c.prev   = g;
+        c.rise   = t;
+        c.passes = gap_passes;
+        c.stops  = gap_stops;
+        c.blocks = gap_blocks;
+        c.others = 0;
+        c.dir    = dir;
     }
     void IRAM_ATTR isrTime(uint32_t ticks) {
         if (ticks > isr_max_ticks) {
@@ -158,7 +202,7 @@ namespace MotionStats {
         isr_passes    = isr_passes + 1;
         gap_passes    = gap_passes + 1;
     }
-    void IRAM_ATTR stepRise(int32_t t) {
+    void IRAM_ATTR stepRise(int32_t t, uint8_t mask, uint8_t dir) {
         if (rise_valid) {
             uint32_t d = uint32_t(t - last_rise);
             if (d < min_spacing_ticks) {
@@ -167,30 +211,16 @@ namespace MotionStats {
         }
         last_rise  = t;
         rise_valid = true;
-        uint32_t g = uint32_t(t - gap_rise);
-        if (gap_cand) {
-            gap_cand = 0;
-            if (g < gap_fast) {
-                stepGapCommit();
+        for (int ch = 0; ch < 3; ch++) {
+            if (mask & (1u << ch)) {
+                gapRise(ch, t, mask, dir);
+            } else {
+                gap_ch[ch].others |= mask;
             }
         }
-        if (gap_prev && gap_prev < gap_fast && g > gap_long && g < 500 * (gap_long / 2)) {
-            stepGapEvent(g, gap_prev);
-            gap_cand = 1;
-        }
-        gap_prev    = g;
-        gap_rise    = t;
-        gap_passes  = 0;
-        gap_stopped = 0;
+        gapRise(3, t, mask, dir);
     }
     void IRAM_ATTR zadjInjected() { gap_zinj_ms = now_ms() | 1; }
-    void IRAM_ATTR stepGapCommit() {
-        Gap& e = gap_ring[gap_seq % GAP_N];
-        if (e.gap > gap_max) {
-            gap_max = e.gap;
-        }
-        gap_seq = gap_seq + 1;
-    }
     void noteJob(bool start) { (start ? job_start_ms : job_end_ms) = now_ms(); }
     void noteRecoveryWrite(uint32_t start_ms, uint32_t dur_ms) {
         rec_write_ms    = start_ms ? start_ms : 1;
@@ -294,8 +324,10 @@ namespace MotionStats {
             min_spacing_ticks = 0xFFFFFFFF;
             gap_seq           = 0;
             gap_max           = 0;
-            gap_cand          = 0;
-            gap_prev          = 0;
+            for (auto& g : gap_ch) {
+                g.prev = 0;
+                g.cand = 0;
+            }
             for (auto& p : axis_pulses) {
                 p = 0;
             }
@@ -447,11 +479,15 @@ namespace MotionStats {
                 out.print(b);
             }
 
-            // Step gaps: steps < 300 us apart, then nothing for > 2 ms (the R3
-            // Monitor's "pause"). PASSES = ISR passes in the gap (0: the ISR
-            // did not run), STOPPED = the segment buffer ran empty in it,
-            // UNDER = underruns counted by then, ZADJ = added Z steps pending,
-            // ZINJ / REC = ms since the last added Z step / recovery write.
+            // Step gaps: steps < 300 us apart, then nothing for > 2 ms, then
+            // fast again (the R3 Monitor's "pause"), on X, Y, Z each alone and
+            // on the whole stream (AXIS=ANY). OTHERS = axes that stepped in the
+            // gap, BLOCKS = planner blocks started in it (>0: the path changed
+            // there, e.g. a corner), DIRFLIP = the axis came back reversed,
+            // PASSES = ISR passes in the gap (0: the ISR did not run),
+            // STOPPED = the segment buffer ran empty in it, UNDER = underruns
+            // counted by then, ZADJ = added Z steps pending, ZINJ / REC = ms
+            // since the last added Z step / recovery write.
             {
                 uint32_t n = gap_seq;
                 snprintf(b, sizeof(b), "[STEP:GAPS=%u,GAP_MAX_US=%.0f]\n", unsigned(n), gap_max / tpu);
@@ -460,8 +496,20 @@ namespace MotionStats {
                 for (uint32_t i = n - k; i != n; ++i) {
                     Gap e = gap_ring[i % GAP_N];
                     long job = ago(e.ms, job_start_ms);
-                    snprintf(b, sizeof(b), "[STEP:GAP=%u,MS=%u,JOB=%ld,US=%.0f,PREV_US=%.1f,PASSES=%u,STOPPED=%u,UNDER=%u,ZADJ=%u,ZINJ=%ld,REC=%ld]\n",
-                             unsigned(i + 1), unsigned(e.ms), job, e.gap / tpu, e.prev / tpu, unsigned(e.passes), unsigned(e.stopped),
+                    char others[4] = { 0 };
+                    int  o         = 0;
+                    for (int a = 0; a < 3; a++) {
+                        if (e.others & (1u << a)) {
+                            others[o++] = "XYZ"[a];
+                        }
+                    }
+                    if (!o) {
+                        others[0] = '-';
+                    }
+                    snprintf(b, sizeof(b),
+                             "[STEP:GAP=%u,AXIS=%s,MS=%u,JOB=%ld,US=%.0f,PREV_US=%.1f,OTHERS=%s,BLOCKS=%u,DIRFLIP=%u,PASSES=%u,STOPPED=%u,UNDER=%u,ZADJ=%u,ZINJ=%ld,REC=%ld]\n",
+                             unsigned(i + 1), e.ch == 0 ? "X" : e.ch == 1 ? "Y" : e.ch == 2 ? "Z" : "ANY", unsigned(e.ms), job, e.gap / tpu,
+                             e.prev / tpu, others, unsigned(e.blocks), unsigned(e.dirflip), unsigned(e.passes), unsigned(e.stopped),
                              unsigned(e.under), unsigned(e.zadj), long(e.zinj), long(e.rec));
                     out.print(b);
                 }

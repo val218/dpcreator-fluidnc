@@ -124,26 +124,22 @@ namespace MotionStats {
     extern volatile int32_t  last_rise;
     extern volatile bool     rise_valid;
     //
-    // Also the R3's own view of the R3 Monitor's "pause": steps coming fast
-    // (< 300 us apart), then one gap > 2 ms. Recorded with what may explain
-    // it: ISR passes in the gap (0 = the ISR did not run), whether the step
-    // stream was stopped (segment buffer empty) and underruns counted in it,
-    // live Z adjust. Not reset by stepStop(), so a stop + restart at speed
-    // is seen too.
-    // A gap counts once the next step comes fast again (a stop and a later
-    // start are not one); idle stretches over 500 ms are not gaps.
-    void stepGapEvent(uint32_t gap, uint32_t prev);  // IRAM: stage it
-    void stepGapCommit();                            // IRAM: the next step came fast
-    extern volatile uint8_t  gap_cand;
-    extern volatile int32_t  gap_rise;
-    extern volatile uint32_t gap_prev;   // the interval before (CPU ticks), 0 = none
-    extern volatile uint8_t  gap_stopped;
-    extern uint32_t          gap_fast;   // 300 us in CPU ticks
-    extern uint32_t          gap_long;   // 2 ms
-    void stepRise(int32_t t);  // IRAM
+    // Also the R3's own view of the R3 Monitor's "pause", on X, Y, Z each
+    // alone and on the whole step stream: steps coming fast (< 300 us
+    // apart), then one gap > 2 ms, then fast again (a stop and a later start
+    // are not one; idle stretches over 500 ms are not gaps). Recorded with
+    // what may explain it: the other axes stepping and planner blocks started
+    // in the gap (a planned path change), ISR passes (0 = the ISR did not
+    // run), the segment buffer running empty, underruns, live Z adjust. Not
+    // reset by stepStop(), so a stop + restart at speed is seen too.
+    extern volatile uint32_t gap_stops;   // counts stepStop()
+    extern volatile uint32_t gap_blocks;  // counts new planner blocks in the ISR
+    extern uint32_t          gap_fast;    // 300 us in CPU ticks
+    extern uint32_t          gap_long;    // 2 ms
+    void stepRise(int32_t t, uint8_t mask, uint8_t dir);  // IRAM: axes in mask stepped now
     inline void IRAM_ATTR stepStop() {  // the step stream stopped
         rise_valid  = false;
-        gap_stopped = 1;
+        gap_stops   = gap_stops + 1;
     }
 
 }
