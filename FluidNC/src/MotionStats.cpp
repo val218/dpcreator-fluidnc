@@ -97,8 +97,12 @@ namespace MotionStats {
     DRAM_ATTR GapCh   gap_ch[GAP_CH];
     constexpr int     GAP_N = 16;
     DRAM_ATTR Gap     gap_ring[GAP_N];
-    volatile uint32_t gap_seq = 0;
-    volatile uint32_t gap_max = 0;
+    // Faults are kept in the ring; path gaps (corners, turnarounds: ~100
+    // per raster carve) only counted, so they never push a fault out.
+    volatile uint32_t gap_seq      = 0;  // faults
+    volatile uint32_t gap_max      = 0;
+    volatile uint32_t gap_path     = 0;
+    volatile uint32_t gap_path_max = 0;
 
     // The last segment-buffer underruns, for $SST: when, against the job's
     // start/end and the last recovery / stats writes, and what was queued
@@ -155,11 +159,21 @@ namespace MotionStats {
         if (c.cand) {
             c.cand = 0;
             if (g < gap_fast) {  // fast again: a pause, keep it
-                gap_ring[gap_seq % GAP_N] = c.stage;
-                if (c.stage.gap > gap_max) {
-                    gap_max = c.stage.gap;
+                // A path gap: a new move started, another axis kept going and
+                // the stream never stopped. A stall stops every axis, so it is
+                // a fault even across a block boundary; so is any AXIS=ANY gap.
+                if (c.stage.blocks && c.stage.others && !c.stage.stopped) {
+                    gap_path = gap_path + 1;
+                    if (c.stage.gap > gap_path_max) {
+                        gap_path_max = c.stage.gap;
+                    }
+                } else {
+                    gap_ring[gap_seq % GAP_N] = c.stage;
+                    if (c.stage.gap > gap_max) {
+                        gap_max = c.stage.gap;
+                    }
+                    gap_seq = gap_seq + 1;
                 }
-                gap_seq = gap_seq + 1;
             }
         }
         if (c.prev && c.prev < gap_fast && g > gap_long && g < 250 * gap_long) {
@@ -324,6 +338,8 @@ namespace MotionStats {
             min_spacing_ticks = 0xFFFFFFFF;
             gap_seq           = 0;
             gap_max           = 0;
+            gap_path          = 0;
+            gap_path_max      = 0;
             for (auto& g : gap_ch) {
                 g.prev = 0;
                 g.cand = 0;
@@ -490,7 +506,13 @@ namespace MotionStats {
             // since the last added Z step / recovery write.
             {
                 uint32_t n = gap_seq;
-                snprintf(b, sizeof(b), "[STEP:GAPS=%u,GAP_MAX_US=%.0f]\n", unsigned(n), gap_max / tpu);
+                // GAPS_PATH: the path changed in the gap (BLOCKS>=1, other
+                // axes kept stepping, not STOPPED: a corner or turnaround;
+                // count only). GAPS_FAULT: everything else (an axis stopped
+                // inside one move, or the whole stream stopped); the last 16
+                // follow as GAP lines.
+                snprintf(b, sizeof(b), "[STEP:GAPS_PATH=%u,GAPS_PATH_MAX_US=%.0f,GAPS_FAULT=%u,GAPS_FAULT_MAX_US=%.0f]\n", unsigned(gap_path),
+                         gap_path_max / tpu, unsigned(n), gap_max / tpu);
                 out.print(b);
                 uint32_t k = n < uint32_t(GAP_N) ? n : uint32_t(GAP_N);
                 for (uint32_t i = n - k; i != n; ++i) {
