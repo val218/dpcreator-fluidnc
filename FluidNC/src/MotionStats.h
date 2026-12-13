@@ -38,6 +38,13 @@ namespace MotionStats {
     // From the stepper ISR: how long one pass took, in CPU ticks
     extern volatile uint32_t isr_max_ticks;
     extern volatile uint64_t isr_sum_ticks;  // 64-bit: 26 M passes x ~1200 ticks overflowed 32 bits (ISR_AVG_US 0.32)
+    extern volatile uint8_t  pass_kind;
+    // Step gaps (see stepRise): passes since the last step rise; set by the
+    // stepper ISR: live Z adjust state, the last added Z step (ms)
+    extern volatile uint32_t gap_passes;
+    extern volatile uint8_t  gap_zadj;     // 1: added Z steps are pending
+    extern volatile uint32_t gap_zinj_ms;  // the last added Z step
+    void zadjInjected();                   // IRAM: an added Z step went out now
     extern volatile uint32_t isr_passes;
     // What the pass did besides stepping, for the longest pass of each kind
     // ($SST ISR_MAX_DIR_US / _SEG_US / _STEP_US): a DIR pin changed, a new
@@ -45,19 +52,7 @@ namespace MotionStats {
     static const uint8_t PASS_DIR = 1, PASS_SEG = 2;
     extern volatile uint8_t  pass_kind;
     extern volatile uint32_t isr_max_kind[3];  // [0] plain, [1] DIR changed, [2] segment loaded (no DIR change)
-    inline void IRAM_ATTR isrTime(uint32_t ticks) {
-        if (ticks > isr_max_ticks) {
-            isr_max_ticks = ticks;
-        }
-        uint8_t k = pass_kind;
-        k         = (k & PASS_DIR) ? 1 : (k & PASS_SEG) ? 2 : 0;
-        if (ticks > isr_max_kind[k]) {
-            isr_max_kind[k] = ticks;
-        }
-        pass_kind     = 0;
-        isr_sum_ticks = isr_sum_ticks + ticks;
-        isr_passes    = isr_passes + 1;
-    }
+    void isrTime(uint32_t ticks);  // IRAM: one ISR pass took this many CPU ticks
 
     // From Stepping::step(): step pulses sent per axis, both directions
     // ($SST PULSES; compare with the R3 Monitor's pulse counts)
@@ -128,15 +123,27 @@ namespace MotionStats {
     extern volatile uint32_t min_spacing_ticks;
     extern volatile int32_t  last_rise;
     extern volatile bool     rise_valid;
-    inline void IRAM_ATTR stepRise(int32_t t) {
-        if (rise_valid) {
-            uint32_t d = uint32_t(t - last_rise);
-            if (d < min_spacing_ticks) {
-                min_spacing_ticks = d;
-            }
-        }
-        last_rise  = t;
-        rise_valid = true;
+    //
+    // Also the R3's own view of the R3 Monitor's "pause": steps coming fast
+    // (< 300 us apart), then one gap > 2 ms. Recorded with what may explain
+    // it: ISR passes in the gap (0 = the ISR did not run), whether the step
+    // stream was stopped (segment buffer empty) and underruns counted in it,
+    // live Z adjust. Not reset by stepStop(), so a stop + restart at speed
+    // is seen too.
+    // A gap counts once the next step comes fast again (a stop and a later
+    // start are not one); idle stretches over 500 ms are not gaps.
+    void stepGapEvent(uint32_t gap, uint32_t prev);  // IRAM: stage it
+    void stepGapCommit();                            // IRAM: the next step came fast
+    extern volatile uint8_t  gap_cand;
+    extern volatile int32_t  gap_rise;
+    extern volatile uint32_t gap_prev;   // the interval before (CPU ticks), 0 = none
+    extern volatile uint8_t  gap_stopped;
+    extern uint32_t          gap_fast;   // 300 us in CPU ticks
+    extern uint32_t          gap_long;   // 2 ms
+    void stepRise(int32_t t);  // IRAM
+    inline void IRAM_ATTR stepStop() {  // the step stream stopped
+        rise_valid  = false;
+        gap_stopped = 1;
     }
-    inline void IRAM_ATTR stepStop() { rise_valid = false; }  // the step stream stopped
+
 }
