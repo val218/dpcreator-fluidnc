@@ -4,6 +4,7 @@
 #include "Machine/MachineConfig.h"  // config
 #include "Motors/MotorDriver.h"     // MotorDrivers::MotorDriver
 #include "MotionStats.h"            // stepRise(): $SST MIN_STEP_SPACING_US
+#include "Driver/step_diag.h"        // DPC_STEP_DIAG
 #include "Driver/delay_usecs.h"     // getCpuTicks
 
 #include <atomic>
@@ -205,8 +206,10 @@ void IRAM_ATTR Stepping::step(AxisMask step_mask, AxisMask dir_mask) {
         // pulse: once, after all the DIR pins changed (it ran once per axis,
         // also for axes whose direction stayed the same).
         _engine->finish_dir();
-        previous_dir_mask      = dir_mask;
+        previous_dir_mask = dir_mask;
+#if DPC_STEP_DIAG
         MotionStats::pass_kind = MotionStats::pass_kind | MotionStats::PASS_DIR;
+#endif
     }
 
     _engine->start_step();
@@ -216,7 +219,9 @@ void IRAM_ATTR Stepping::step(AxisMask step_mask, AxisMask dir_mask) {
         if (bitnum_is_true(step_mask, axis)) {
             auto increment = bitnum_is_true(dir_mask, axis) ? -1 : 1;
             axis_steps[axis] += increment;
+#if DPC_STEP_DIAG
             MotionStats::pulse(axis);  // $SST PULSES
+#endif
             for (size_t motor = 0; motor < MAX_MOTORS_PER_AXIS; motor++) {
                 auto m = axis_motors[axis][motor];
                 if (m && !m->blocked && !m->limited) {
@@ -231,9 +236,11 @@ void IRAM_ATTR Stepping::step(AxisMask step_mask, AxisMask dir_mask) {
             }
         }
     }
+#if DPC_STEP_DIAG
     if (step_mask && !_batched) {
         MotionStats::stepRise(getCpuTicks(), uint8_t(step_mask), uint8_t(dir_mask));  // $SST MIN_STEP_SPACING_US, GAPS
     }
+#endif
     _engine->finish_step();
 }
 

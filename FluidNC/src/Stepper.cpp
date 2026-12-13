@@ -23,6 +23,7 @@
 #include "Job.h"  // Job::active(): the deeper segment buffer only for file jobs
 #include "Report.h"            // state_name(): motion-hang report
 #include "Driver/StepTimer.h"  // stepTimerDiag(): motion-hang report
+#include "Driver/step_diag.h"  // DPC_STEP_DIAG
 #include <cmath>
 #include <cstring>
 #include <cstdio>
@@ -435,6 +436,9 @@ static void IRAM_ATTR tick_wrap_check() {
 
 const char* tick_wrap_set(const char* value) {
     static char b[120];
+#if !DPC_STEP_DIAG
+    return "$Test/TickWrap is only in the diagnostics build (r3-16m-diag-firmware.bin)\n";
+#endif
     if (value && *value) {
         uint32_t n = uint32_t(strtoul(value, nullptr, 10));
         if (n && (!Machine::Stepping::_engine || strcmp(Machine::Stepping::_engine->name, "Timed") != 0)) {
@@ -466,7 +470,7 @@ bool IRAM_ATTR Stepper::pulse_func() {
     if (!awake) {
         return false;
     }
-#ifdef ESP32
+#if defined(ESP32) && DPC_STEP_DIAG
     if (tw_every && ++tw_count >= tw_every) {
         tw_count = 0;
         tick_wrap_jump();
@@ -476,16 +480,19 @@ bool IRAM_ATTR Stepper::pulse_func() {
     isr_trace.in_pass = 1;
     isr_trace.entry   = isr_t0;
     isr_trace.passes  = isr_trace.passes + 1;
+#if DPC_STEP_DIAG
     if (isr_gap_valid && !Stepping::_batched) {
         MotionStats::isrGap(uint32_t(isr_t0 - isr_last_entry), isr_period_now > isr_period_before ? isr_period_now : isr_period_before);
         isr_period_before = isr_period_now;
     }
+#endif
 #ifdef ESP32  // a real interrupt; the host builds call pulse_func() back to back on purpose
     // Saturation guard (see B2B_WINDOW): time left between passes, and
     // whether the passes keep up with the timer, per window
     if (isr_gap_valid && st.exec_segment) {
         uint32_t idle = uint32_t(isr_t0 - isr_last_exit);
         win_idle += idle < b2b_idle_ticks ? idle : b2b_idle_ticks;
+#if DPC_STEP_DIAG
         if (idle < b2b_hard_ticks) {
             uint32_t run = isr_trace.b2b_run + 1;
             isr_trace.b2b_run = run;
@@ -495,6 +502,7 @@ bool IRAM_ATTR Stepper::pulse_func() {
         } else if (isr_trace.b2b_run) {
             isr_trace.b2b_run = 0;
         }
+#endif
         if (!period_changed) {
             int32_t per    = int32_t(isr_period_now);
             int32_t behind = int32_t(isr_t0 - isr_last_entry) - per;
@@ -517,7 +525,9 @@ bool IRAM_ATTR Stepper::pulse_func() {
                 isr_trace.period    = period;
                 isr_trace.sat_extra = sat_extra;
             }
+#if DPC_STEP_DIAG
             MotionStats::isrIdle(win_idle / B2B_WINDOW);
+#endif
             win_passes = 0;
             win_idle   = 0;
             win_behind = 0;
@@ -550,7 +560,9 @@ bool IRAM_ATTR Stepper::pulse_func() {
         if (segment_buffer_head != segment_buffer_tail) {
             // Initialize new step segment and load number of steps to execute
             st.exec_segment = &segment_buffer[segment_buffer_tail];
+#if DPC_STEP_DIAG
             MotionStats::pass_kind = MotionStats::pass_kind | MotionStats::PASS_SEG;
+#endif
             // Initialize step segment timing per step and load number of steps to execute.
             // A new segment starts at its own period plus half the guard's
             // stretch of the last one (it was set to 0: back at the tight
@@ -571,7 +583,9 @@ bool IRAM_ATTR Stepper::pulse_func() {
             if (st.exec_block_index != st.exec_segment->st_block_index) {
                 st.exec_block_index = st.exec_segment->st_block_index;
                 st.exec_block       = &st_block_buffer[st.exec_block_index];
+#if DPC_STEP_DIAG
                 MotionStats::gap_blocks = MotionStats::gap_blocks + 1;
+#endif
                 if (held_resume && st.exec_block_index == held_block) {
                     // The rest of a block stopped part way: where its counters were
                     for (axis_t axis = X_AXIS; axis < n_axis; axis++) {
@@ -604,7 +618,9 @@ bool IRAM_ATTR Stepper::pulse_func() {
                 MotionStats::underrun(pl_block ? pl_block->line_number : -1, plan_queued_blocks(), pl_block != NULL);
             }
             isr_gap_valid = false;
+#if DPC_STEP_DIAG
             MotionStats::stepStop();
+#endif
             stop_stepping();
             if (!state_is(State::Jog)) {  // added to prevent ... jog after probing crash
                 // Ensure pwm is set properly upon completion of rate-controlled motion.
@@ -634,7 +650,9 @@ bool IRAM_ATTR Stepper::pulse_func() {
     }
 
     // Live Z adjust: one added Z step, at most one per zadj_isr_interval
+#if DPC_STEP_DIAG
     MotionStats::gap_zadj = zadj_isr_target != zadj_isr_done;
+#endif
     if (n_axis > Z_AXIS && zadj_isr_target != zadj_isr_done && !bitnum_is_true(st.step_outbits, Z_AXIS)) {
         int32_t now = getCpuTicks();
         if (now - zadj_next_tick >= 0) {
@@ -644,7 +662,9 @@ bool IRAM_ATTR Stepper::pulse_func() {
             zadj_inject_neg = neg;
             set_bitnum(st.step_outbits, Z_AXIS);
             zadj_isr_done            = zadj_isr_done + (neg ? -1 : 1);
+#if DPC_STEP_DIAG
             MotionStats::zadjInjected();
+#endif
         }
     }
 
@@ -657,13 +677,15 @@ bool IRAM_ATTR Stepper::pulse_func() {
     }
 
     Stepping::unstep();
-#ifdef ESP32
+#if defined(ESP32) && DPC_STEP_DIAG
     if (tw_armed) {
         tick_wrap_check();
     }
 #endif
     isr_last_exit = getCpuTicks();
+#if DPC_STEP_DIAG
     MotionStats::isrTime(uint32_t(isr_last_exit - isr_t0));
+#endif
     isr_trace.in_pass = 0;
     return true;
 }
