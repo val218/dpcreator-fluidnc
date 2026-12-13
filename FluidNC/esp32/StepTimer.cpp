@@ -33,11 +33,23 @@ static void IRAM_ATTR timer_isr(void* arg) {
 // Possibly-unnecessary optimization to avoid rewriting the alarm value
 static uint32_t old_ticks = 0xffffffff;
 
+// Arm the alarm LAST. The counter keeps running while stepping is off (only
+// the alarm is disabled), and alarm-enable and counter-enable are two bits
+// of one config register, each set by a read-modify-write. The old order
+// (arm the 10-tick alarm, then enable the counter) left a window: if the
+// alarm fired between the counter-enable's read and its write, the first
+// ISR pass re-armed the alarm and the stale write then disarmed it again.
+// The stepper stayed "awake" with no interrupt ever coming, so every later
+// wake_up() was a no-op: a job in Run with no motion, no alarm, no error
+// (5540ccd4 run 6: ISR_PASSES=1, then nothing for 50 min). With the alarm
+// armed by the last write, no write to the register can follow it here,
+// and an alarm value below the count fires at once (ESP32-S3 TRM 10.2.3).
 void IRAM_ATTR stepTimerStart() {
+    timer_ll_set_alarm_enable(&TIMERG0, TIMER_0, false);
     timer_ll_set_alarm_value(&TIMERG0, TIMER_0, 10ULL);  // Interrupt very soon to start the stepping
     old_ticks = 10ULL;
-    timer_ll_set_alarm_enable(&TIMERG0, TIMER_0, true);
     timer_ll_set_counter_enable(&TIMERG0, TIMER_0, true);
+    timer_ll_set_alarm_enable(&TIMERG0, TIMER_0, true);  // last: see above
 }
 
 void IRAM_ATTR stepTimerSetTicks(uint32_t ticks) {
@@ -48,8 +60,8 @@ void IRAM_ATTR stepTimerSetTicks(uint32_t ticks) {
 }
 
 void IRAM_ATTR stepTimerStop() {
+    timer_ll_set_alarm_enable(&TIMERG0, TIMER_0, false);  // first: no alarm can fire between the two writes
     timer_ll_set_counter_enable(&TIMERG0, TIMER_0, false);
-    timer_ll_set_alarm_enable(&TIMERG0, TIMER_0, false);
 }
 
 uint32_t stepTimerInit(bool (*callback)(void)) {
@@ -117,13 +129,25 @@ static void IRAM timer_isr(void* arg) {
 // Possibly-unnecessary optimization to avoid rewriting the alarm value
 static uint32_t old_ticks = 0xffffffff;
 
+// Arm the alarm LAST. The counter keeps running while stepping is off (only
+// the alarm is disabled), and alarm-enable and counter-enable are two bits
+// of one config register, each set by a read-modify-write. The old order
+// (arm the 10-tick alarm, then enable the counter) left a window: if the
+// alarm fired between the counter-enable's read and its write, the first
+// ISR pass re-armed the alarm and the stale write then disarmed it again.
+// The stepper stayed "awake" with no interrupt ever coming, so every later
+// wake_up() was a no-op: a job in Run with no motion, no alarm, no error
+// (5540ccd4 run 6: ISR_PASSES=1, then nothing for 50 min). With the alarm
+// armed by the last write, no write to the register can follow it here,
+// and an alarm value below the count fires at once (ESP32-S3 TRM 10.2.3).
 void IRAM stepTimerStart() {
+    timer_ll_enable_alarm(&TIMERG0, TIMER_0, false);
     timer_ll_set_reload_value(&TIMERG0, TIMER_0, 0ULL);
     timer_ll_trigger_soft_reload(&TIMERG0, TIMER_0);
     timer_ll_set_alarm_value(&TIMERG0, TIMER_0, 10ULL);  // Interrupt very soon to start the stepping
     old_ticks = 10ULL;
-    timer_ll_enable_alarm(&TIMERG0, TIMER_0, true);
     timer_ll_enable_counter(&TIMERG0, TIMER_0, true);
+    timer_ll_enable_alarm(&TIMERG0, TIMER_0, true);  // last: see above
 }
 
 void IRAM stepTimerSetTicks(uint32_t ticks) {
@@ -134,8 +158,8 @@ void IRAM stepTimerSetTicks(uint32_t ticks) {
 }
 
 void IRAM stepTimerStop() {
+    timer_ll_enable_alarm(&TIMERG0, TIMER_0, false);  // first: no alarm can fire between the two writes
     timer_ll_enable_counter(&TIMERG0, TIMER_0, false);
-    timer_ll_enable_alarm(&TIMERG0, TIMER_0, false);
 }
 
 uint32_t IRAM stepTimerCount() {
