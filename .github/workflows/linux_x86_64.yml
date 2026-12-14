@@ -277,7 +277,7 @@ jobs:
       - name: Homed state check (status H field, the homed axes query, E-stop moving vs at rest, safe Z lift when not homed, recovery of a job run before homing, position not trusted)
         run: mkdir -p homed && python3 tools/homed_state_test.py .pio/build/linux_x86_64/program homed
 
-      - name: Controller health check ($Health keys and levels, position lost, the last job, clear, |HC: in the status report)
+      - name: Controller health check ($Health keys and levels, position lost, the last job, clear, the HC level in the status report)
         run: mkdir -p health && python3 tools/health_test.py .pio/build/linux_x86_64/program health
 
       - name: Jog cancel check (jog lines received before a jog cancel are dropped, jog keep-alive)

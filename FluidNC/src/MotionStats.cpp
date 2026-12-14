@@ -251,7 +251,6 @@ namespace MotionStats {
         }
         return -1;
     }
-    uint32_t nowMs() { return now_ms(); }
     void noteJob(bool start) { (start ? job_start_ms : job_end_ms) = now_ms(); }
     void noteRecoveryWrite(uint32_t start_ms, uint32_t dur_ms) {
         rec_write_ms    = start_ms ? start_ms : 1;

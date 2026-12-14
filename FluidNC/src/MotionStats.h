@@ -89,7 +89,6 @@ namespace MotionStats {
     uint32_t underrunsTotal();
     uint32_t rateCappedTotal();
     int32_t  firstUnderrunLine(uint32_t ms);  // the first underrun at/after ms (now_ms clock), -1 none
-    uint32_t nowMs();
     void     noteRecoveryWrite(uint32_t start_ms, uint32_t dur_ms);  // a job recovery record went to flash
     uint32_t nowMs();                                               // the clock those use
     void noteStatsWrite();          // the hour counters went to the SD card
