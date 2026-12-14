@@ -13,3 +13,14 @@ const RestartRec* restart_log_unread_crash() {
     return nullptr;
 }
 void restart_log_mark_read() {}
+void restart_log_job(bool) {}
+bool restart_log_crashed_in_job() {
+    return false;
+}
+uint32_t restart_log_health_mark() {
+    return 0;
+}
+void     restart_log_set_health_mark(uint32_t) {}
+uint32_t restart_log_uptime_s() {
+    return 0;
+}

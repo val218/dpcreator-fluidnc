@@ -66,6 +66,8 @@ namespace DpcPosition {
         }
     }
 
+    bool lost_by_alarm() { return lost_axes() && since() != "restart"; }
+
     void boot() {
         {
             std::lock_guard<std::mutex> lk(_mx);

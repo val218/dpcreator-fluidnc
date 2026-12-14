@@ -26,6 +26,7 @@
 #include "Driver/watchdog.h"  // feed_watchdog()
 #include "Machine/Axes.h"
 #include "Machine/Homing.h"  // $Homed
+#include "Health.h"  // $Health
 #include "DpcPosition.h"     // $DPC/Position
 #include "Jog.h"  // dpCREATOR: jog lines after a jog cancel
 #include "GCode.h"           // gc_spindle_info ($Spindle)
@@ -612,7 +613,7 @@ static Error go_to_sleep(const char* value, AuthenticationLevel auth_level, Chan
 // The chip ID identifies the board (WebUI licence installs from dpcreator.eu);
 // api is the level of the dpCREATOR commands this firmware has, so a WebUI can
 // tell when it is older than the firmware.
-static constexpr int DPC_API_LEVEL = 7;  // 2: $Spindle, spindle tools:/offset_mm; 3: compact pendant previews (VZ2); 4: $Measure/Save; 5: $VFD/State, $Modbus/Read|Write|Raw|Scan; 6: $Update/List, /dpc/update; 7: |H: homed since boot, $Homed fixed
+static constexpr int DPC_API_LEVEL = 8;  // 2: $Spindle, spindle tools:/offset_mm; 3: compact pendant previews (VZ2); 4: $Measure/Save; 5: $VFD/State, $Modbus/Read|Write|Raw|Scan; 6: $Update/List, /dpc/update; 7: |H: homed since boot, $Homed fixed; 8: $Health, $Health/Job, $Health/Clear, |HC:
 // $Homed -> [MSG:HomedAxes:<axes homed since boot, as |H:>:of=<axes that home>]
 // The WebUI asks after connecting: machine positions only mean "where on the
 // bed" once the axes have homed. (The live [MSG:Homed:..] only comes at the end
@@ -1242,6 +1243,7 @@ void make_user_commands() {
     new ReportCommand("BID", "Board/ID", showBoardId, anyState);
     new ReportCommand("HMD", "Homed", showHomed, anyState);
     DpcPosition::register_commands();  // $DPC/Position, $DPC/Position/Trust
+    Health::register_commands();       // $Health, $Health/Job, $Health/Clear
     new ReportCommand("SPN", "Spindle", showSpindle, anyState);
     new UserCommand("RST", "Settings/Restore", restore_settings, notIdleOrAlarm, WA);
 

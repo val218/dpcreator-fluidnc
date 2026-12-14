@@ -25,3 +25,10 @@ int  restart_log_count();                 // newest first
 const RestartRec* restart_log_get(int i);
 const RestartRec* restart_log_unread_crash();  // the newest unread crash, nullptr if none
 void restart_log_mark_read();                  // $Crash/Clear
+
+// $Health (Health.h)
+void     restart_log_job(bool active);           // a file job runs (RTC memory: the next boot sees it after a crash)
+bool     restart_log_crashed_in_job();           // this boot followed a crash during a job
+uint32_t restart_log_health_mark();              // boot number of the last $Health/Clear (NVS), 0 = none
+void     restart_log_set_health_mark(uint32_t seq);
+uint32_t restart_log_uptime_s();                 // this run, seconds
