@@ -5,12 +5,14 @@
 #
 #   python3 tools/health_test.py .pio/build/linux_x86_64/program <empty dir>
 #
-# 1. Boot: every axis "position lost" -> R, POSLOST=1, SINCE=boot;
+# 1. Boot: every axis "position lost" since the restart -> POSLOST=1,
+#    POSWHY=restart (Y, not R), SINCE=boot;
 #    $Health/Job STATE=none.
 # 2. $DPC/Position/Trust: POSLOST=0, the level follows the counters, and
 #    the status reports carry |HC: with the new level within ~2 s.
 # 3. A file job: STATE=running while it runs, then STATE=ended with END and
 #    END_LINE; the job's level follows its counters.
+# 5. An alarm while moving: POSWHY=alarm -> R. Unlock and trust again.
 # 4. $Health/Clear: SINCE=clear.
 # Every line: the level must be the one the rules give for its counters.
 import os, re, subprocess, sys, threading, time
@@ -30,7 +32,7 @@ open(d + "/native_localfs/config.yaml", "w").write("name: health\nboard: host\na
 g = ["G21 G91"] + ["G1 X%d F1500" % (2 if i % 2 == 0 else -2) for i in range(40)] + ["G90", "M2"]
 open(d + "/native_sd/job.nc", "w").write("\n".join(g) + "\n")
 
-KEYS = ["UNDERRUNS", "HANGS", "BADPULSE", "CAPPED", "CRASH24H", "CRASHJOB", "RAMLOW_KB", "POSLOST", "SINCE"]
+KEYS = ["UNDERRUNS", "HANGS", "BADPULSE", "CAPPED", "CRASH24H", "CRASHJOB", "RAMLOW_KB", "POSLOST", "POSWHY", "SINCE"]
 fails = []
 
 
@@ -77,10 +79,10 @@ def fields(line):
 
 def rule(f):
     n = lambda k: int(f[k])
-    if n("UNDERRUNS") or n("HANGS") or n("BADPULSE") or n("CRASHJOB") or n("CRASH24H") >= 2 or n("POSLOST"):
+    if n("UNDERRUNS") or n("HANGS") or n("BADPULSE") or n("CRASHJOB") or n("CRASH24H") >= 2 or f["POSWHY"] == "alarm":
         return "R"
     ram = n("RAMLOW_KB")
-    if n("CAPPED") or (0 <= ram < 10) or n("CRASH24H") == 1:
+    if n("CAPPED") or (0 <= ram < 10) or n("CRASH24H") == 1 or n("POSLOST"):
         return "Y"
     return "G"
 
@@ -100,7 +102,8 @@ try:
     time.sleep(2.5)
     # 1
     lvl, f = health("boot")
-    check(f.get("POSLOST") == "1" and lvl == "R", "boot: position lost -> R")
+    check(f.get("POSLOST") == "1" and f.get("POSWHY") == "restart", "boot: position lost since the restart")
+    check(lvl in "YR", "boot: not green while the position is lost (%s)" % lvl)
     check(f.get("SINCE") == "boot", "boot: SINCE=boot")
     l = ask("$Health/Job", r"^\[HEALTH_JOB:")
     check(l == "[HEALTH_JOB:G,STATE=none]", "boot: no job yet (%s)" % l)
@@ -108,7 +111,7 @@ try:
     send("$DPC/Position/Trust\n")
     time.sleep(0.3)
     lvl, f = health("trusted")
-    check(f.get("POSLOST") == "0", "trusted: POSLOST=0")
+    check(f.get("POSLOST") == "0" and f.get("POSWHY") == "-", "trusted: POSLOST=0, POSWHY=-")
     hc = None
     t = time.time()
     while time.time() - t < 3 and not hc:
@@ -138,6 +141,15 @@ try:
         bad = int(jf["UNDERRUNS"]) or int(jf["HANGS"]) or int(jf["BADPULSE"])
         exp = "R" if bad else "Y" if int(jf["CAPPED"]) else "G"
         check(jl == exp, "job: level %s matches its counters" % jl)
+    # 5 (before the clear: an alarm while moving loses the position for real)
+    send("$J=G91 X100 F1000\n")
+    time.sleep(0.4)
+    send("$Alarm/Send=3\n")
+    time.sleep(0.8)
+    lvl, f = health("alarm while moving")
+    check(f.get("POSLOST") == "1" and f.get("POSWHY") == "alarm" and lvl == "R", "alarm while moving: POSWHY=alarm -> R")
+    send("$X\n$DPC/Position/Trust\n")
+    time.sleep(0.5)
     # 4
     l = ask("$Health/Clear", r"^\[HEALTH:")
     check(l is not None and "SINCE=clear" in l, "clear: SINCE=clear (%s)" % l)

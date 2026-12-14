@@ -8,7 +8,7 @@
 // cannot see steps lost in the motor or driver: only what was sent.
 //
 //   $Health        [HEALTH:G,UNDERRUNS=0,HANGS=0,BADPULSE=0,CAPPED=0,CRASH24H=0,
-//                   CRASHJOB=0,RAMLOW_KB=34,POSLOST=0,SINCE=boot]
+//                   CRASHJOB=0,RAMLOW_KB=34,POSLOST=0,POSWHY=-,SINCE=boot]
 //                  since boot, or since $Health/Clear (SINCE=clear)
 //   $Health/Job    [HEALTH_JOB:G,STATE=ended,UNDERRUNS=0,HANGS=0,BADPULSE=0,
 //                   CAPPED=0,FAULT_LINE=-1,END=done,END_LINE=1234]
@@ -19,9 +19,11 @@
 //                  level changes, and in the first reports after boot
 //
 // Levels: R (fault) underrun, motion-hang alarm, bad pulse end, a crash
-// during a job, 2+ crash restarts in 24 h of running, position lost.
-// Y (note) the rate was capped since the last job start, internal RAM low
-// point < 10 KB, 1 crash restart in 24 h. G: none of these.
+// during a job, 2+ crash restarts in 24 h of running, position lost by an
+// alarm (POSWHY=alarm). Y (note) the rate was capped since the last job
+// start, internal RAM low point < 10 KB, 1 crash restart in 24 h, position
+// lost since the power-on / restart (POSWHY=restart: every axis until homed
+// or zeroed). G: none of these.
 #pragma once
 
 #include <cstdint>

@@ -70,7 +70,7 @@ namespace Health {
         struct Now {
             uint32_t under, hang, bad, capped;
             int      crash24, ram;
-            bool     crashjob, poslost;
+            bool     crashjob, poslost, posalarm;
             char     level;
         };
 
@@ -84,9 +84,12 @@ namespace Health {
             n.ram      = ram_low_kb();
             n.crashjob = restart_log_crashed_in_job();
             n.poslost  = DpcPosition::lost_axes() != 0;
-            if (n.under || n.hang || n.bad || n.crashjob || n.crash24 >= 2 || n.poslost) {
+            n.posalarm = DpcPosition::lost_by_alarm();
+            // Position lost since the power-on / restart is expected (every
+            // axis until homed or zeroed): Y. Lost by an alarm: R.
+            if (n.under || n.hang || n.bad || n.crashjob || n.crash24 >= 2 || n.posalarm) {
                 n.level = 'R';
-            } else if (n.capped || (n.ram >= 0 && n.ram < 10) || n.crash24 == 1) {
+            } else if (n.capped || (n.ram >= 0 && n.ram < 10) || n.crash24 == 1 || n.poslost) {
                 n.level = 'Y';
             } else {
                 n.level = 'G';
@@ -100,9 +103,9 @@ namespace Health {
             Now  n = now();
             char b[200];
             snprintf(b, sizeof(b),
-                     "[HEALTH:%c,UNDERRUNS=%u,HANGS=%u,BADPULSE=%u,CAPPED=%u,CRASH24H=%d,CRASHJOB=%d,RAMLOW_KB=%d,POSLOST=%d,SINCE=%s]\n",
+                     "[HEALTH:%c,UNDERRUNS=%u,HANGS=%u,BADPULSE=%u,CAPPED=%u,CRASH24H=%d,CRASHJOB=%d,RAMLOW_KB=%d,POSLOST=%d,POSWHY=%s,SINCE=%s]\n",
                      n.level, unsigned(n.under), unsigned(n.hang), unsigned(n.bad), unsigned(n.capped), n.crash24, int(n.crashjob), n.ram,
-                     int(n.poslost), cleared ? "clear" : "boot");
+                     int(n.poslost), !n.poslost ? "-" : n.posalarm ? "alarm" : "restart", cleared ? "clear" : "boot");
             out.print(b);
             return Error::Ok;
         }

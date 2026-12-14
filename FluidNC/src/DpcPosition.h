@@ -31,6 +31,7 @@ namespace DpcPosition {
     void        found(AxisMask axes);         // homed, or the zero set again
     void        trust();                      // the operator says the position is right
     AxisMask    lost_axes();
+    bool        lost_by_alarm();  // lost, and not just since the restart ($Health: R, not Y)
     std::string lost_letters();
     // A job is about to start: false (and the reason on `out`) while lost.
     bool job_allowed(Channel& out);
