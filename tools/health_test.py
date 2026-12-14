@@ -9,7 +9,8 @@
 #    not green; SINCE=boot; $Health/Job STATE=none.
 # 2. $DPC/Position/Trust: POSLOST=0, POSWHY=-, the level follows the counters,
 #    and the status reports carry |HC: with the new level.
-# 3. A file job: STATE=running. A reset while it moves (alarm 3, as in
+# 3. A file job: STATE=running (asked while held: clients never ask in Run).
+#    Resumed, then a reset while it moves (alarm 3, as in
 #    homed_state_test.py): POSWHY=alarm -> R; the job line STATE=ended with
 #    END and END_LINE, its level following its counters. Unlock, trust again.
 # 4. $Health/Clear: SINCE=clear.
@@ -97,6 +98,17 @@ def health(what):
     return lvl, f
 
 
+def wait_state(st, wait):
+    t = time.time()
+    while time.time() - t < wait:
+        n = len(lines)
+        send("?")
+        time.sleep(0.1)
+        if any(x.startswith("<" + st) for x in lines[n:]):
+            return True
+    return False
+
+
 def job_level_ok(l, what):
     jl, jf = fields(l)
     bad = int(jf["UNDERRUNS"]) or int(jf["HANGS"]) or int(jf["BADPULSE"])
@@ -139,11 +151,18 @@ try:
         time.sleep(0.1)
         running = any(x.startswith("<Run") for x in lines[n:])
     check(running, "job: the machine runs")
+    # Clients ask only when the machine is not in Run: hold it, as the pendant would
     time.sleep(0.5)
+    send("!")
+    held = wait_state("Hold:1", 5)
+    check(held, "job: held")
     l = ask("$Health/Job", r"^\[HEALTH_JOB:")
-    check(l is not None and "STATE=running" in l, "job: running (%s)" % l)
+    check(l is not None and "STATE=running" in l, "job: running while held (%s)" % l)
     if l and "STATE=running" in l:
         job_level_ok(l, "job running")
+    send("~")
+    check(wait_state("Run", 5), "job: resumed")
+    time.sleep(0.3)
     send("\x18")  # reset while moving: alarm 3
     time.sleep(1.0)
     lvl, f = health("reset while moving")
