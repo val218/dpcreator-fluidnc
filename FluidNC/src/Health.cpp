@@ -166,9 +166,13 @@ namespace Health {
     }
 
     void register_commands() {
-        new UserCommand("HL", "Health", cmdHealth, anyState);
-        new UserCommand("HLJ", "Health/Job", cmdJob, anyState);
-        new UserCommand("HLC", "Health/Clear", cmdClear, anyState);
+        // ReportCommand: run on the polling task, never on the motion task and
+        // never waiting for the planner buffer to empty - a $Health from a
+        // sender between G-code lines must not stop the machine, and it is
+        // answered during a job (another channel's interloper) too
+        new ReportCommand("HL", "Health", cmdHealth, anyState);
+        new ReportCommand("HLJ", "Health/Job", cmdJob, anyState);
+        new ReportCommand("HLC", "Health/Clear", cmdClear, anyState);
     }
 
     void jobStart() {
