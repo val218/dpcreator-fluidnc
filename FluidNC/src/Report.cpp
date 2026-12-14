@@ -27,6 +27,7 @@
 #include "Stepper.h"                     // step_count
 #include "Platform.h"                    // WEAK_LINK
 #include "Machine/Homing.h"  // homed_since_boot() (|H:)
+#include "Health.h"           // |HC:
 #include "WebUI/NotificationsService.h"  // WebUI::notificationsService
 #include "InputFile.h"
 #include "Job.h"
@@ -608,6 +609,15 @@ void report_realtime_status(Channel& channel) {
             }
         }
         msg << "|H:" << h;
+    }
+
+    // dpCREATOR: controller health level (Health.h), only for about a second
+    // after it changes (clients ask $Health for the details)
+    {
+        char hc;
+        if (Health::reportLevel(hc)) {
+            msg << "|HC:" << hc;
+        }
     }
 
     if (report_wco_counter > 0) {

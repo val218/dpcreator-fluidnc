@@ -18,6 +18,11 @@ namespace {
     // this run lasted.
     RTC_NOINIT_ATTR uint32_t s_magic;
     RTC_NOINIT_ATTR uint32_t s_up_s;
+    // A file job is running: JOB_MAGIC, else anything (RTC memory, so the
+    // boot after a crash knows the crash came during a job)
+    const uint32_t           JOB_MAGIC = 0x10B5A11E;
+    RTC_NOINIT_ATTR uint32_t s_job;
+    bool                     s_crashed_in_job = false;
 
     RestartRec s_log[N];
     int        s_n = 0;
@@ -49,6 +54,8 @@ void restart_log_boot() {
     r.ran_s = s_magic == MAGIC ? s_up_s : 0;
     strncpy(r.reason, restart_reason(), sizeof(r.reason) - 1);
     r.crash = restart_was_panic() ? 1 : 0;
+    s_crashed_in_job = r.crash && s_magic == MAGIC && s_job == JOB_MAGIC;
+    s_job            = 0;
     if (r.crash) {
         r.unread = 1;
         backtrace_t bt;
@@ -103,4 +110,37 @@ void restart_log_mark_read() {
     if (any) {
         save();
     }
+}
+
+void restart_log_job(bool active) {
+    s_job = active ? JOB_MAGIC : 0;
+}
+
+bool restart_log_crashed_in_job() {
+    return s_crashed_in_job;
+}
+
+uint32_t restart_log_health_mark() {
+    nvs_handle_t h;
+    uint32_t     v = 0;
+    if (nvs_open(NS, NVS_READONLY, &h) == ESP_OK) {
+        nvs_get_u32(h, "hmark", &v);
+        nvs_close(h);
+    }
+    return v;
+}
+
+void restart_log_set_health_mark(uint32_t seq) {
+    nvs_handle_t h;
+    if (nvs_open(NS, NVS_READWRITE, &h) != ESP_OK) {
+        return;
+    }
+    nvs_set_u32(h, "hmark", seq);
+    nvs_commit(h);
+    nvs_close(h);
+    s_crashed_in_job = false;
+}
+
+uint32_t restart_log_uptime_s() {
+    return uint32_t(esp_timer_get_time() / 1000000);
 }

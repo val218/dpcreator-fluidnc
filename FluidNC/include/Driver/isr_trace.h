@@ -45,4 +45,5 @@ void        isr_trace_boot();           // at boot: keep the previous run's trac
 bool        isr_trace_kept();           // the previous run's trace survived the restart
 const char* isr_trace_report(int part); // the previous run's trace, parts 0..2 ("" if none)
 const char* isr_trace_live();           // this run: $SST line
+uint32_t    motion_hang_count();        // motion-hang watchdog alarms since boot ($Health)
 const char* tick_wrap_set(const char* value);  // $Test/TickWrap[=passes]: set (0 = off) and report

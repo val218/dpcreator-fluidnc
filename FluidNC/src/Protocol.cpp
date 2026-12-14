@@ -8,6 +8,7 @@
 */
 
 #include "Driver/restart_log.h"  // restart_log_tick()
+#include "Health.h"                // Health::poll()
 #include "FwUpdate.h"
 #include "Protocol.h"
 #include "MotionStats.h"
@@ -342,6 +343,7 @@ static void poll_once() {
         wd_mark(WD_POLL, "recov_flush (recovery record)");
         recov_flush();  // the job recovery record to flash, off the motion task
         restart_log_tick();  // uptime the next boot records (RTC memory)
+        Health::poll();      // $Health: the level for |HC:, once a second
         wd_mark(WD_POLL, "stats_poll");
         stats_poll();  // run / spindle hour counters
         wd_mark(WD_POLL, "motion_stats_poll");

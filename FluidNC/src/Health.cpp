@@ -1,0 +1,205 @@
+// dpCREATOR: controller health (see Health.h).
+#include "Health.h"
+
+#include "DpcPosition.h"          // lost_axes()
+#include "MotionStats.h"          // underrunsTotal(), rateCappedTotal(), firstUnderrunLine()
+#include "Driver/isr_trace.h"     // isr_trace.bad_end, motion_hang_count()
+#include "Driver/restart_log.h"   // crash history, the job flag, the clear mark
+#include "Settings.h"             // UserCommand
+#include "Channel.h"
+
+#include <cstdio>
+#include <cstring>
+#ifdef ESP32
+#    include "esp_heap_caps.h"
+#endif
+
+namespace Health {
+    namespace {
+        // The "since" set: counter values at boot or at $Health/Clear
+        uint32_t b_under = 0, b_hang = 0, b_bad = 0, b_capped = 0;
+        bool     cleared = false;
+        // The rate cap counts since the last job start (or the clear)
+        uint32_t c_capped = 0;
+
+        // The last file job: values at its start, frozen at its end
+        enum class Job : uint8_t { None, Running, Ended };
+        Job      job      = Job::None;
+        uint32_t j_under = 0, j_hang = 0, j_bad = 0, j_capped = 0, j_start_ms = 0;
+        uint32_t e_under = 0, e_hang = 0, e_bad = 0, e_capped = 0;
+        int32_t  j_fault_line = -1;
+        char     j_result[16] = "";
+        uint32_t j_end_line   = 0;
+
+        char     level_now  = 0;
+        volatile uint8_t report_left = 10;  // the first reports after boot carry |HC:
+        uint32_t last_poll_ms = 0;
+
+        uint32_t hangs() { return motion_hang_count(); }
+        uint32_t bad() { return isr_trace.bad_end; }
+
+        int ram_low_kb() {
+#ifdef ESP32
+            return int(heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL) / 1024);
+#else
+            return -1;  // not known
+#endif
+        }
+
+        // Crash restarts in the last 24 h of running, after the last clear
+        int crashes_24h() {
+            uint32_t mark = restart_log_health_mark();
+            uint32_t age  = restart_log_uptime_s();  // how long ago the newest boot was
+            int      n    = 0;
+            for (int i = 0; i < restart_log_count(); i++) {
+                const RestartRec* r = restart_log_get(i);
+                if (!r || age > 86400 || r->seq <= mark) {
+                    break;
+                }
+                if (r->crash) {
+                    n++;
+                }
+                if (!r->ran_s) {
+                    break;  // power off before it: how long ago is not known
+                }
+                age += r->ran_s;
+            }
+            return n;
+        }
+
+        struct Now {
+            uint32_t under, hang, bad, capped;
+            int      crash24, ram;
+            bool     crashjob, poslost;
+            char     level;
+        };
+
+        Now now() {
+            Now n;
+            n.under    = MotionStats::underrunsTotal() - b_under;
+            n.hang     = hangs() - b_hang;
+            n.bad      = bad() - b_bad;
+            n.capped   = MotionStats::rateCappedTotal() - c_capped;
+            n.crash24  = crashes_24h();
+            n.ram      = ram_low_kb();
+            n.crashjob = restart_log_crashed_in_job();
+            n.poslost  = DpcPosition::lost_axes() != 0;
+            if (n.under || n.hang || n.bad || n.crashjob || n.crash24 >= 2 || n.poslost) {
+                n.level = 'R';
+            } else if (n.capped || (n.ram >= 0 && n.ram < 10) || n.crash24 == 1) {
+                n.level = 'Y';
+            } else {
+                n.level = 'G';
+            }
+            return n;
+        }
+
+        char job_level(uint32_t u, uint32_t h, uint32_t b, uint32_t c) { return (u || h || b) ? 'R' : c ? 'Y' : 'G'; }
+
+        Error cmdHealth(const char* value, AuthenticationLevel auth_level, Channel& out) {
+            Now  n = now();
+            char b[200];
+            snprintf(b, sizeof(b),
+                     "[HEALTH:%c,UNDERRUNS=%u,HANGS=%u,BADPULSE=%u,CAPPED=%u,CRASH24H=%d,CRASHJOB=%d,RAMLOW_KB=%d,POSLOST=%d,SINCE=%s]\n",
+                     n.level, unsigned(n.under), unsigned(n.hang), unsigned(n.bad), unsigned(n.capped), n.crash24, int(n.crashjob), n.ram,
+                     int(n.poslost), cleared ? "clear" : "boot");
+            out.print(b);
+            return Error::Ok;
+        }
+
+        Error cmdJob(const char* value, AuthenticationLevel auth_level, Channel& out) {
+            char b[220];
+            if (job == Job::None && restart_log_crashed_in_job()) {
+                snprintf(b, sizeof(b), "[HEALTH_JOB:R,STATE=crashed]\n");  // the job before this boot
+            } else if (job == Job::None) {
+                snprintf(b, sizeof(b), "[HEALTH_JOB:G,STATE=none]\n");
+            } else {
+                uint32_t u, h, bb, c;
+                if (job == Job::Running) {
+                    u  = MotionStats::underrunsTotal() - j_under;
+                    h  = hangs() - j_hang;
+                    bb = bad() - j_bad;
+                    c  = MotionStats::rateCappedTotal() - j_capped;
+                } else {
+                    u = e_under, h = e_hang, bb = e_bad, c = e_capped;
+                }
+                int32_t fl = j_fault_line;
+                if (job == Job::Running && u && fl < 0) {
+                    fl = MotionStats::firstUnderrunLine(j_start_ms);
+                }
+                snprintf(b, sizeof(b), "[HEALTH_JOB:%c,STATE=%s,UNDERRUNS=%u,HANGS=%u,BADPULSE=%u,CAPPED=%u,FAULT_LINE=%d,END=%s,END_LINE=%u]\n",
+                         job_level(u, h, bb, c), job == Job::Running ? "running" : "ended", unsigned(u), unsigned(h), unsigned(bb),
+                         unsigned(c), int(fl), job == Job::Running ? "-" : j_result, unsigned(job == Job::Running ? 0 : j_end_line));
+            }
+            out.print(b);
+            return Error::Ok;
+        }
+
+        Error cmdClear(const char* value, AuthenticationLevel auth_level, Channel& out) {
+            b_under  = MotionStats::underrunsTotal();
+            b_hang   = hangs();
+            b_bad    = bad();
+            c_capped = MotionStats::rateCappedTotal();
+            cleared  = true;
+            const RestartRec* r = restart_log_get(0);
+            restart_log_set_health_mark(r ? r->seq : 0);  // also forgets the crash during a job
+            return cmdHealth(value, auth_level, out);
+        }
+    }
+
+    void register_commands() {
+        new UserCommand("HL", "Health", cmdHealth, anyState);
+        new UserCommand("HLJ", "Health/Job", cmdJob, anyState);
+        new UserCommand("HLC", "Health/Clear", cmdClear, anyState);
+    }
+
+    void jobStart() {
+        job        = Job::Running;
+        j_under    = MotionStats::underrunsTotal();
+        j_hang     = hangs();
+        j_bad      = bad();
+        j_capped   = MotionStats::rateCappedTotal();
+        c_capped   = j_capped;  // "capped since the last job start"
+        j_start_ms = MotionStats::nowMs();
+        j_fault_line = -1;
+        restart_log_job(true);
+    }
+
+    void jobEnd(const char* result, uint32_t line) {
+        if (job != Job::Running) {
+            return;
+        }
+        restart_log_job(false);
+        e_under  = MotionStats::underrunsTotal() - j_under;
+        e_hang   = hangs() - j_hang;
+        e_bad    = bad() - j_bad;
+        e_capped = MotionStats::rateCappedTotal() - j_capped;
+        j_fault_line = e_under ? MotionStats::firstUnderrunLine(j_start_ms) : -1;
+        strncpy(j_result, result ? result : "?", sizeof(j_result) - 1);
+        j_result[sizeof(j_result) - 1] = '\0';
+        j_end_line = line;
+        job        = Job::Ended;
+    }
+
+    void poll() {
+        uint32_t ms = MotionStats::nowMs();
+        if (level_now && ms - last_poll_ms < 1000) {
+            return;
+        }
+        last_poll_ms = ms;
+        char l       = now().level;
+        if (l != level_now) {
+            level_now   = l;
+            report_left = 10;  // about a second of status reports
+        }
+    }
+
+    bool reportLevel(char& level) {
+        if (!report_left || !level_now) {
+            return false;
+        }
+        report_left = report_left - 1;
+        level       = level_now;
+        return true;
+    }
+}

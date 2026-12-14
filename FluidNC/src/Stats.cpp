@@ -1,4 +1,5 @@
 // Stats.cpp - see Stats.h
+#include "Health.h"  // $Health: job start / end
 #include "Stats.h"
 
 #include "FileStream.h"
@@ -132,12 +133,14 @@ void stats_job_start(const std::string& path) {
     _jobStartEpoch = now_epoch();
     _jobOn         = true;
     MotionStats::noteJob(true);
+    Health::jobStart();
 }
 
 void stats_job_end(const char* result, uint32_t line) {
     if (!_jobOn) return;
     _jobOn = false;
     MotionStats::noteJob(false);
+    Health::jobEnd(result, line);
     _jobs  = _jobs + 1;
     make_dir();
     try {

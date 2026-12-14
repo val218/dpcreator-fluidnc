@@ -53,6 +53,10 @@ namespace MotionStats {
     uint32_t          late_threshold = 24000;  // 100 us at 240 MHz; set from ticks_per_us in make_commands()
     volatile uint32_t min_spacing_ticks = 0xFFFFFFFF;
     volatile uint32_t rate_capped       = 0;
+    // What $Stepping/Stats=Reset cleared, so $Health's totals run on
+    uint32_t underruns_carry = 0, rate_capped_carry = 0;
+    uint32_t underrunsTotal() { return underruns_carry + underruns; }
+    uint32_t rateCappedTotal() { return rate_capped_carry + rate_capped; }
     float             min_period_us     = 0;
     void rateCapped() { rate_capped = rate_capped + 1; }
     void setMinPeriod(uint32_t ticks, uint32_t hz) { min_period_us = hz ? ticks * 1e6f / hz : 0; }
@@ -236,6 +240,18 @@ namespace MotionStats {
         gapRise(3, t, mask, dir);
     }
     void IRAM_ATTR zadjInjected() { gap_zinj_ms = now_ms() | 1; }
+    // The line of the first underrun at or after ms, -1 none (in the last 16)
+    int32_t firstUnderrunLine(uint32_t ms) {
+        uint32_t n = under_seq, k = n < uint32_t(UNDER_N) ? n : uint32_t(UNDER_N);
+        for (uint32_t i = n - k; i != n; ++i) {
+            const Under& u = under_ring[i % UNDER_N];
+            if (u.ms >= ms) {
+                return u.line;
+            }
+        }
+        return -1;
+    }
+    uint32_t nowMs() { return now_ms(); }
     void noteJob(bool start) { (start ? job_start_ms : job_end_ms) = now_ms(); }
     void noteRecoveryWrite(uint32_t start_ms, uint32_t dur_ms) {
         rec_write_ms    = start_ms ? start_ms : 1;
@@ -324,6 +340,8 @@ namespace MotionStats {
             }
             isr_sum_ticks  = 0;
             isr_passes     = 0;
+            underruns_carry += underruns;
+            rate_capped_carry += rate_capped;
             underruns         = 0;
             isr_saturated     = 0;
             isr_idle_min      = 0xFFFFFFFF;

@@ -1583,6 +1583,14 @@ static void motion_hang_check(uint32_t now) {
 
 #endif
 
+uint32_t motion_hang_count() {
+#ifdef ESP32
+    return hang_count;
+#else
+    return 0;
+#endif
+}
+
 void isr_trace_snapshot() {
 #ifndef ESP32
     return;  // host builds: their tick count sleeps on every read
