@@ -7,6 +7,7 @@
 #include "Driver/restart_log.h"   // crash history, the job flag, the clear mark
 #include "Settings.h"             // UserCommand
 #include "Channel.h"
+#include "System.h"           // sys.state(): nothing is worked out while moving
 
 #include <cstdio>
 #include <cstring>
@@ -46,9 +47,21 @@ namespace Health {
 #endif
         }
 
+        // The boot number of the last $Health/Clear: read from NVS once, then
+        // kept here (no flash read on every $Health)
+        bool     mark_read = false;
+        uint32_t mark_seq  = 0;
+        uint32_t clear_mark() {
+            if (!mark_read) {
+                mark_seq  = restart_log_health_mark();
+                mark_read = true;
+            }
+            return mark_seq;
+        }
+
         // Crash restarts in the last 24 h of running, after the last clear
         int crashes_24h() {
-            uint32_t mark = restart_log_health_mark();
+            uint32_t mark = clear_mark();
             uint32_t age  = restart_log_uptime_s();  // how long ago the newest boot was
             int      n    = 0;
             for (int i = 0; i < restart_log_count(); i++) {
@@ -145,7 +158,9 @@ namespace Health {
             c_capped = MotionStats::rateCappedTotal();
             cleared  = true;
             const RestartRec* r = restart_log_get(0);
-            restart_log_set_health_mark(r ? r->seq : 0);  // also forgets the crash during a job
+            mark_seq            = r ? r->seq : 0;
+            mark_read           = true;
+            restart_log_set_health_mark(mark_seq);  // one NVS write; also forgets the crash during a job
             return cmdHealth(value, auth_level, out);
         }
     }
@@ -185,6 +200,16 @@ namespace Health {
     }
 
     void poll() {
+        // Nothing while the machine moves (no heap walk, no restart-log
+        // scan): the level is worked out again once it stops
+        switch (sys.state()) {
+            case State::Cycle:
+            case State::Jog:
+            case State::Homing:
+                return;
+            default:
+                break;
+        }
         uint32_t ms = MotionStats::nowMs();
         if (level_now && ms - last_poll_ms < 1000) {
             return;
