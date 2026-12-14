@@ -1,20 +1,19 @@
 #!/usr/bin/env python3
-# $Health on the host build (CI): the line's keys and level rules, the
-# position-lost fault, the last job's line, $Health/Clear and the status
-# report's |HC: after a change.
+# $Health on the host build (CI): the line's keys and level rules, position
+# lost (since the restart: Y, by an alarm: R), the last job's line,
+# $Health/Clear and the status report's |HC: after a change.
 #
 #   python3 tools/health_test.py .pio/build/linux_x86_64/program <empty dir>
 #
-# 1. Boot: every axis "position lost" since the restart -> POSLOST=1,
-#    POSWHY=restart (Y, not R), SINCE=boot;
-#    $Health/Job STATE=none.
-# 2. $DPC/Position/Trust: POSLOST=0, the level follows the counters, and
-#    the status reports carry |HC: with the new level within ~2 s.
-# 3. A file job: STATE=running while it runs, then STATE=ended with END and
-#    END_LINE; the job's level follows its counters.
-# 5. An alarm while moving: POSWHY=alarm -> R. Unlock and trust again.
+# 1. Boot: every axis lost since the restart -> POSLOST=1, POSWHY=restart,
+#    not green; SINCE=boot; $Health/Job STATE=none.
+# 2. $DPC/Position/Trust: POSLOST=0, POSWHY=-, the level follows the counters,
+#    and the status reports carry |HC: with the new level.
+# 3. A file job: STATE=running. A reset while it moves (alarm 3, as in
+#    homed_state_test.py): POSWHY=alarm -> R; the job line STATE=ended with
+#    END and END_LINE, its level following its counters. Unlock, trust again.
 # 4. $Health/Clear: SINCE=clear.
-# Every line: the level must be the one the rules give for its counters.
+# Every $Health line: the level must be the one the rules give for its counters.
 import os, re, subprocess, sys, threading, time
 
 prog, d = os.path.abspath(sys.argv[1]), sys.argv[2]
@@ -29,7 +28,7 @@ ax = """  {a}:
       null_motor:
 """
 open(d + "/native_localfs/config.yaml", "w").write("name: health\nboard: host\naxes:\n" + "".join(ax.format(a=a) for a in "xyz"))
-g = ["G21 G91"] + ["G1 X%d F1500" % (2 if i % 2 == 0 else -2) for i in range(40)] + ["G90", "M2"]
+g = ["G21 G91"] + ["G1 X%d F600" % (1 if i % 2 == 0 else -1) for i in range(300)] + ["G90", "M2"]
 open(d + "/native_sd/job.nc", "w").write("\n".join(g) + "\n")
 
 KEYS = ["UNDERRUNS", "HANGS", "BADPULSE", "CAPPED", "CRASH24H", "CRASHJOB", "RAMLOW_KB", "POSLOST", "POSWHY", "SINCE"]
@@ -98,23 +97,29 @@ def health(what):
     return lvl, f
 
 
+def job_level_ok(l, what):
+    jl, jf = fields(l)
+    bad = int(jf["UNDERRUNS"]) or int(jf["HANGS"]) or int(jf["BADPULSE"])
+    exp = "R" if bad else "Y" if int(jf["CAPPED"]) else "G"
+    check(jl == exp, what + ": level %s matches its counters" % jl)
+
+
 try:
     time.sleep(2.5)
     # 1
     lvl, f = health("boot")
     check(f.get("POSLOST") == "1" and f.get("POSWHY") == "restart", "boot: position lost since the restart")
-    check(lvl in "YR", "boot: not green while the position is lost (%s)" % lvl)
+    check(lvl in ("Y", "R"), "boot: not green while the position is lost (%s)" % lvl)
     check(f.get("SINCE") == "boot", "boot: SINCE=boot")
     l = ask("$Health/Job", r"^\[HEALTH_JOB:")
     check(l == "[HEALTH_JOB:G,STATE=none]", "boot: no job yet (%s)" % l)
     # 2
-    send("$DPC/Position/Trust\n")
-    time.sleep(0.3)
+    ask("$DPC/Position/Trust", r"^ok")
     lvl, f = health("trusted")
     check(f.get("POSLOST") == "0" and f.get("POSWHY") == "-", "trusted: POSLOST=0, POSWHY=-")
-    hc = None
+    hc = None  # the boot's own |HC: burst may still be in the reports: wait for the new level
     t = time.time()
-    while time.time() - t < 3 and not hc:
+    while time.time() - t < 4 and hc != lvl:
         n = len(lines)
         send("?")
         time.sleep(0.1)
@@ -126,30 +131,31 @@ try:
     # 3
     ok = ask("$SD/Run=/job.nc", r"^ok|error")
     check(ok == "ok", "job starts (%s)" % ok)
+    t = time.time()
+    running = False
+    while time.time() - t < 3 and not running:
+        n = len(lines)
+        send("?")
+        time.sleep(0.1)
+        running = any(x.startswith("<Run") for x in lines[n:])
+    check(running, "job: the machine runs")
     time.sleep(0.5)
     l = ask("$Health/Job", r"^\[HEALTH_JOB:")
     check(l is not None and "STATE=running" in l, "job: running (%s)" % l)
-    t = time.time()
-    while time.time() - t < 30:
-        l = ask("$Health/Job", r"^\[HEALTH_JOB:")
-        if l and "STATE=ended" in l:
-            break
-        time.sleep(0.5)
-    check(l is not None and "STATE=ended" in l and "END=" in l and "END_LINE=" in l, "job: ended (%s)" % l)
+    if l and "STATE=running" in l:
+        job_level_ok(l, "job running")
+    send("\x18")  # reset while moving: alarm 3
+    time.sleep(1.0)
+    lvl, f = health("reset while moving")
+    check(f.get("POSLOST") == "1" and f.get("POSWHY") == "alarm" and lvl == "R", "reset while moving: POSWHY=alarm -> R")
+    l = ask("$Health/Job", r"^\[HEALTH_JOB:")
+    check(l is not None and "STATE=ended" in l and "END=" in l and "END_LINE=" in l, "job: ended by the reset (%s)" % l)
     if l and "STATE=ended" in l:
-        jl, jf = fields(l)
-        bad = int(jf["UNDERRUNS"]) or int(jf["HANGS"]) or int(jf["BADPULSE"])
-        exp = "R" if bad else "Y" if int(jf["CAPPED"]) else "G"
-        check(jl == exp, "job: level %s matches its counters" % jl)
-    # 5 (before the clear: an alarm while moving loses the position for real)
-    send("$J=G91 X100 F1000\n")
-    time.sleep(0.4)
-    send("$Alarm/Send=3\n")
-    time.sleep(0.8)
-    lvl, f = health("alarm while moving")
-    check(f.get("POSLOST") == "1" and f.get("POSWHY") == "alarm" and lvl == "R", "alarm while moving: POSWHY=alarm -> R")
-    send("$X\n$DPC/Position/Trust\n")
-    time.sleep(0.5)
+        job_level_ok(l, "job ended")
+    ask("$X", r"^ok")
+    ask("$DPC/Position/Trust", r"^ok")
+    lvl, f = health("trusted again")
+    check(f.get("POSWHY") == "-", "trusted again: POSWHY=-")
     # 4
     l = ask("$Health/Clear", r"^\[HEALTH:")
     check(l is not None and "SINCE=clear" in l, "clear: SINCE=clear (%s)" % l)
