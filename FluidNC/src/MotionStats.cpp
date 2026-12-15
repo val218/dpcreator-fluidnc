@@ -58,7 +58,13 @@ namespace MotionStats {
     uint32_t underrunsTotal() { return underruns_carry + underruns; }
     uint32_t rateCappedTotal() { return rate_capped_carry + rate_capped; }
     float             min_period_us     = 0;
-    void rateCapped() { rate_capped = rate_capped + 1; }
+    uint32_t          rate_capped_axis[MAX_N_AXIS] {};  // per dominant axis ($SST RATE_CAPPED_AXIS)
+    void rateCapped(axis_t axis) {
+        rate_capped = rate_capped + 1;
+        if (axis < MAX_N_AXIS) {
+            rate_capped_axis[axis]++;
+        }
+    }
     void setMinPeriod(uint32_t ticks, uint32_t hz) { min_period_us = hz ? ticks * 1e6f / hz : 0; }
     volatile int32_t  last_rise         = 0;
     volatile bool     rise_valid        = false;
@@ -353,6 +359,10 @@ namespace MotionStats {
             rec_write_count   = 0;
             recov_store_reset_stats();
             rate_capped       = 0;
+            for (auto& c : rate_capped_axis) {
+                c = 0;
+            }
+            pulse_rate_reset();
             min_spacing_ticks = 0xFFFFFFFF;
             gap_seq           = 0;
             gap_max           = 0;
@@ -490,6 +500,15 @@ namespace MotionStats {
             snprintf(b, sizeof(b), "[STEP:RATE_CAPPED=%u,MIN_PERIOD_US=%.2f,CAP_RATE=%u]\n", unsigned(rate_capped), min_period_us,
                      unsigned(min_period_us > 0 ? 1e6f / min_period_us : 0));
             out.print(b);
+            {
+                // The capped segments by their dominant axis (the one with the most steps)
+                std::string ca = "[STEP:RATE_CAPPED_AXIS";
+                for (axis_t a = X_AXIS; a < Axes::_numberAxis; ++a) {
+                    ca += std::string(",") + Axes::axisName(a) + "=" + std::to_string(rate_capped_axis[a]);
+                }
+                out.print((ca + "]\n").c_str());
+            }
+            out.print(pulse_check_report());
             if (!DPC_STEP_DIAG) {
                 // the rest are the step ISR's measurements
             } else {

@@ -28,6 +28,7 @@
 #include <cstring>
 #include <cstdio>
 #include <cstdlib>  // strtoul
+#include <string>   // pulse_check_report()
 #include <algorithm>
 #ifdef ESP_PLATFORM
 #    include <sdkconfig.h>  // CONFIG_IDF_TARGET_ESP32
@@ -1418,7 +1419,14 @@ void Stepper::prep_buffer() {
         }
         if (level == 0 && timerTicks < min_isr_ticks) {
             timerTicks = min_isr_ticks;  // faster than the engine can step: see min_isr_ticks
-            MotionStats::rateCapped();
+            // counted for the block's dominant axis (the one with the most steps)
+            axis_t dom = X_AXIS;
+            for (axis_t a = X_AXIS; a < Axes::_numberAxis; a++) {
+                if (pl_block->steps[a] > pl_block->steps[dom]) {
+                    dom = a;
+                }
+            }
+            MotionStats::rateCapped(dom);
         }
         // The step event rate the ISR actually runs this segment at (timer
         // ticks are whole numbers, AMASS divides the events): $SST PEAK_SENT
@@ -1628,6 +1636,80 @@ uint32_t pulse_mismatch_count() {
     return pv_alarms;
 }
 
+// Sustained step rate at each counted pin: the most pulses counted in one
+// 100 ms window (isr_trace.pv_total, sampled on this core), x 10. Measured
+// at the pins, so it is what the drives got - not what was planned.
+static uint32_t pv_rate_max[4];
+static uint32_t pv_rate_last[4];
+static uint32_t pv_rate_ms = 0;
+static void pulse_rate_sample(uint32_t now) {
+    if (!isr_trace.pv_on) {
+        return;
+    }
+    if (!pv_rate_ms) {
+        pv_rate_ms = now;
+        for (int ch = 0; ch < 4; ch++) {
+            pv_rate_last[ch] = isr_trace.pv_total[ch];
+        }
+        return;
+    }
+    uint32_t dt = now - pv_rate_ms;
+    if (dt < 100) {
+        return;
+    }
+    for (int ch = 0; ch < 4; ch++) {
+        uint32_t t    = isr_trace.pv_total[ch];
+        uint32_t rate = uint32_t((uint64_t(t - pv_rate_last[ch]) * 1000) / dt);
+        if (rate > pv_rate_max[ch]) {
+            pv_rate_max[ch] = rate;
+        }
+        pv_rate_last[ch] = t;
+    }
+    pv_rate_ms = now;
+}
+
+void pulse_rate_reset() {
+    for (int ch = 0; ch < 4; ch++) {
+        pv_rate_max[ch] = 0;
+    }
+    pv_rate_ms = 0;
+}
+
+// $SST: per motor (X, Y, Y2, Z, A ...), whether its STEP pin is counted,
+// mismatches, and (test builds) the sustained rate. "-" = not counted (no
+// RMT channel / PCNT unit, or another engine).
+const char* pulse_check_report() {
+    static char b[300];
+    std::string mm = "[STEP:PULSE_CHECK_MOTORS";
+    std::string sr = "[STEP:SUSTAINED_100MS";
+    bool        any = false;
+    bool        rmt = Stepping::_engine && strcmp(Stepping::_engine->name, "RMT") == 0;
+    for (axis_t a = X_AXIS; a < Axes::_numberAxis; a++) {
+        for (motor_t m = 0; m < 2; m++) {
+            int id = Stepping::stepPinId(a, m);
+            if (id < 0) {
+                continue;
+            }
+            std::string name = std::string(Axes::axisName(a)) + (m ? "2" : "");
+            int         ch   = id - 100;
+            bool        on   = rmt && ch >= 0 && ch < 4 && (isr_trace.pv_on & (1u << ch));
+            mm += "," + name + "=" + (on ? std::to_string(isr_trace.pv_mismatch_ch[ch]) : std::string("-"));
+            sr += "," + name + "=" + (on ? std::to_string(pv_rate_max[ch]) : std::string("-"));
+            any = true;
+        }
+    }
+    if (!any) {
+        return "";
+    }
+    // PULSE_CHECK_MOTORS,<motor>=<mismatches>, "-" = that STEP pin is not counted
+    std::string out = mm + "]\n";
+#if DPC_STEP_DIAG
+    out += sr + "]\n";
+#endif
+    snprintf(b, sizeof(b), "%s", out.c_str());
+    return b;
+}
+
 uint32_t motion_hang_count() {
 #ifdef ESP32
     return hang_count;
@@ -1645,6 +1727,9 @@ void isr_trace_snapshot() {
     motion_hang_check(now);
 #endif
     pulse_mismatch_check();
+#if DPC_STEP_DIAG
+    pulse_rate_sample(now);
+#endif
     // A pass that does not end: the pass count stands still while a pass is
     // in progress. Seen from this core, so it is measured even while the
     // step interrupt's core is held (the interrupt watchdog fires at 300 ms).

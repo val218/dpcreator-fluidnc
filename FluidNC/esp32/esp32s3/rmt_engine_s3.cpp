@@ -285,10 +285,14 @@ static void IRAM_ATTR pv_check() {
         int32_t  cnt = pcnt_ll_get_count(&PCNT, ch);
         uint16_t exp = _pv_expect[ch];
         if (cnt != int32_t(exp)) {
-            isr_trace.pv_ch       = ch;
-            isr_trace.pv_expect   = exp;
-            isr_trace.pv_count    = cnt;
-            isr_trace.pv_mismatch = isr_trace.pv_mismatch + 1;
+            isr_trace.pv_ch              = ch;
+            isr_trace.pv_expect          = exp;
+            isr_trace.pv_count           = cnt;
+            isr_trace.pv_mismatch_ch[ch] = isr_trace.pv_mismatch_ch[ch] + 1;
+            isr_trace.pv_mismatch        = isr_trace.pv_mismatch + 1;
+        }
+        if (cnt > 0) {
+            isr_trace.pv_total[ch] = isr_trace.pv_total[ch] + uint32_t(cnt);  // the sustained rate ($SST)
         }
         pcnt_ll_clear_count(&PCNT, ch);
         _pv_expect[ch] = 0;

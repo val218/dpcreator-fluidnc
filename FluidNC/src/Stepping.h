@@ -97,6 +97,11 @@ namespace Machine {
         static void init();
 
         static steps_t getSteps(axis_t axis) { return axis_steps[axis]; }
+        // The engine's ID of a motor's STEP pin (RMT: 100 + channel), -1 if none
+        static int stepPinId(axis_t axis, motor_t motor) {
+            auto m = axis_motors[axis][motor];
+            return (m && !m->driver) ? int(m->step_pin) : -1;
+        }
         static void    setSteps(axis_t axis, steps_t steps) { axis_steps[axis] = steps; }
 
         static void assignMotor(axis_t axis, motor_t motor, pinnum_t step_pin, bool step_invert, pinnum_t dir_pin, bool dir_invert);

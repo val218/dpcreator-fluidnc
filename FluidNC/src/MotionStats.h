@@ -102,7 +102,7 @@ namespace MotionStats {
     void lateEvent(uint32_t late_ticks);
     // Segment preparation: a segment faster than the engine can step was
     // stretched to the shortest safe ISR period ($SST RATE_CAPPED, MIN_PERIOD_US)
-    void rateCapped();
+    void rateCapped(axis_t dominant_axis);
     void setMinPeriod(uint32_t timer_ticks, uint32_t timer_hz);
     extern volatile uint32_t late_max_ticks;
     extern volatile uint32_t late_count;    // entries more than late_threshold late

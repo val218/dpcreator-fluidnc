@@ -46,6 +46,8 @@ struct IsrTrace {
     volatile uint32_t pv_ch;        // the last mismatch: channel,
     volatile uint32_t pv_expect;    //   pulses started,
     volatile int32_t  pv_count;     //   pulses counted at the pin
+    volatile uint32_t pv_mismatch_ch[4];  // mismatches per RMT channel
+    volatile uint32_t pv_total[4];        // pulses counted at each channel's pin since boot
 };
 extern IsrTrace isr_trace;
 
@@ -56,4 +58,6 @@ const char* isr_trace_report(int part); // the previous run's trace, parts 0..2 
 const char* isr_trace_live();           // this run: $SST line
 uint32_t    motion_hang_count();        // motion-hang watchdog alarms since boot ($Health)
 uint32_t    pulse_mismatch_count();     // step pulse check alarms since boot ($Health)
+const char* pulse_check_report();       // $SST: per motor, which STEP pins are counted, mismatches, sustained rates
+void        pulse_rate_reset();         // $Stepping/Stats=Reset: the sustained rates start again
 const char* tick_wrap_set(const char* value);  // $Test/TickWrap[=passes]: set (0 = off) and report
