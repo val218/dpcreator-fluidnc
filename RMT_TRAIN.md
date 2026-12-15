@@ -219,14 +219,70 @@ finding bugs. Three layers.
 | DIR setup / hold | drives that need DIR stable around the edge | DIR only changes at a boundary, after the train's final LOW; a lead idle of `dir_delay_us` before the first pulse |
 | Flash writes (cache off) | non-IRAM code stalls | boundary ISR in IRAM, its data in DRAM (as `pulse_func` today); a late boundary only adds idle time |
 
+## 11. Research notes (15 Dec 2026) and the per-pulse stream alternative
+
+Checked against the ESP-IDF v5.5.1 sources and the S3 errata:
+
+| Question | Answer | Source |
+|---|---|---|
+| Loop count + auto-stop on S3? | yes: `SOC_RMT_SUPPORT_TX_LOOP_COUNT`, `..._LOOP_AUTO_STOP`, max 1023 per batch (`RMT_LL_MAX_LOOP_COUNT_PER_BATCH`) | `soc_caps.h`, `rmt_ll.h` |
+| Synchronous start? | yes: `SOC_RMT_SUPPORT_TX_SYNCHRO`, register `tx_sim` | `soc_caps.h`, `rmt_ll.h` |
+| Async stop? | yes: `SOC_RMT_SUPPORT_TX_ASYNC_STOP` | `soc_caps.h` |
+| RMT DMA on S3? | **only the last TX channel (ch 3)**: `rmt_tx.c` scans for a DMA channel from `TX_CANDIDATES - 1` only | `rmt_tx.c` |
+| Memory per channel | 48 words; a channel can take its neighbours' blocks (`mem_block_num`), at the cost of those channels | `soc_caps.h`, `rmt_tx.c` |
+| PCNT units | 4 per group, 2 channels each, 2 threshold points; glitch filter up to 1023 APB cycles (12.8 µs); input may be an output pad (`io_loop_back`) | `soc_caps.h`, `pcnt_ll.h`, `pulse_cnt.c` |
+| RMT errata | RMT-176 (idle level after a loop), RMT-897 (status flags, async clock): both handled (§9.4) | Espressif errata |
+| DM856 (Uldis's machine) | max 200 kHz; PUL width > 1.2 µs; DIR ≥ 5 µs before the pulse; rising edge; ENA low = pulses ignored | DM856 manual |
+
+**What this means for the rate:** 200 kHz needs a 5 µs period. With
+`pulse_ns: 2500` (HIGH 2.5, LOW 2.5 µs) the trains make exactly 200 kHz on
+every axis at once — inside the DM856's 1.2 µs minimum, at its 200 kHz top.
+`pulse_ns: 2800` gives 178 kHz. Servo drives with 1 µs pulses: 500 kHz,
+still with no per-step CPU work. **GPIO46 is the E-stop sense on R3.1**, so it
+is not free for the boot self-test (§9.2).
+
+### Why not the per-pulse symbol stream (the alternative spec)
+
+The alternative streams one RMT symbol per pulse from a segment compiler task
+into four rings, refilled through encoder callbacks, with ~2 ms of lead. The
+research rules out its key assumptions on the S3:
+
+- **DMA exists on one TX channel only**, not X and Y: three axes need CPU
+  refills of their 48-word block. At 200 kHz on 4 axes that is ~33 000 refill
+  interrupts a second (one per 24 symbols per channel) — the per-step CPU
+  cost comes back as refills, and the compiler still runs Bresenham and
+  writes a symbol for every step (~800 000 per second on 4 axes).
+- **The lead time is a new hazard**: laser power, synced outputs and feed
+  hold have to be delayed by the lead, a flash write longer than the lead is
+  an underrun, and every DIR reversal needs a transaction split across all
+  four channels (its §4). The trains have no lead: a segment starts at its
+  own boundary, its power and outputs with it, and DIR only changes there.
+- **Engine switching for probing / homing** (delete and recreate channels)
+  hands the step pins between drivers at run time. Per-step mode inside the
+  same engine keeps the pins with one owner.
+
+What the alternative gets right and this design keeps: underrun / mismatch is
+an alarm, never silent; no `log_*` from interrupts; diagnostics behind a
+compile flag with only counter increments in customer builds; the R3 Monitor
+test list (lockstep Y/Y2 within one tick, DIR setup on every reversal, flash
+writes and Ethernet load during 200 kHz moves, Uldis's machine profile as
+regression) — merged into §10.
+
 ## 10. Test ladder (each step must pass before the next)
 
 1. Host simulation: step totals equal to the per-step engine on the existing
    job corpus (carving, arcs, rewind), all stop paths, mode switches.
-2. R3, one axis (Y), R3 Monitor: back and forth at 166 kHz sustained —
+2. R3, one axis (Y), R3 Monitor: back and forth at 166 kHz sustained, then
+   200 kHz with `pulse_ns: 2500` —
    run time as planned, `ISR_SATURATED=0`, diff 0, pulse ≥ 2.8 µs, LOW ≥ pulse,
    spacing even, `TRAIN_MISMATCH=0`.
 3. R3, all axes: stress jobs, the rate sweep 100–178 kHz, diff 0.
 4. Homing with Y/Y2 squaring, probing (hard and soft stop), hold / rewind /
    resume, live Z adjust, E-stop at speed (position after = PCNT), laser M4.
-5. 24 h mixed soak with WebUI, pendant and SD card busy: zero faults, no stalls.
+5. Stress during 200 kHz moves: recovery record writes, config saves, WebUI
+   over Ethernet + pendant polling; Y / Y2 edge timing identical within one
+   RMT tick; DIR ≥ `dir_delay_us` before the first step on every reversal and
+   never inside a pulse; arcs at speed (no marks at reversals).
+6. Regression on Uldis's machine profile (DM856, NEMA23, dual Y): the job that
+   stalled before.
+7. 24 h mixed soak with WebUI, pendant and SD card busy: zero faults, no stalls.
