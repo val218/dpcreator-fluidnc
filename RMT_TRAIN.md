@@ -156,10 +156,12 @@ finding bugs. Three layers.
   registers in it, compiled for the host and the R3 alike. The hardware layer
   only copies a finished plan into registers.
 - **Closed-form counts, cross-checked.** The per-segment step count is the
-  closed form of the Bresenham loop (O(1), not O(n_step)): with counter `c`,
-  increment `s`, event count `E` over `n` events, steps = ⌊(c + n·s − 1) / E⌋ −
-  ⌊(c − 1) / E⌋ for the `counter > E` test used here, and the new counter
-  follows directly. The host proves it equal to the loop (§9.3).
+  closed form of the Bresenham loop (O(1), not O(n_step)). With counter
+  `c` ∈ [0, E], increment `s` ≤ E, event count `E`, over `n` events, and
+  F(x) = ⌊(x − 1) / E⌋ for x ≥ 1, F(0) = 0: steps = F(c + n·s) − F(c), and the
+  new counter = c + n·s − E·steps. Checked against the loop: every case with
+  E < 40, n < 60, plus 300 000 random cases up to E = 2²⁴, n = 4000 — zero
+  mismatches (the host test keeps doing this, §9.3).
 - **One mode at a time.** Train / per-step changes only at a boundary with
   every channel idle and PCNT read; each change rewrites the channel config
   completely (loop off/on, memory reset, sync group), never a partial update.
