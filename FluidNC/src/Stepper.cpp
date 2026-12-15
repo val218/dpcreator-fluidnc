@@ -108,11 +108,12 @@ static const uint32_t ISR_MARGIN_US   = 5;  // pass overhead + room for the task
 // diff 0. A full core 1 also delayed the SPI bus interrupt (SD card, W5500).
 // So the shortest period on RMT is at least this: the planner caps the feed
 // (RATE_CAPPED counts it, $SST CAP_RATE shows it) and the steps stay evenly
-// spaced. 9 us = 111 kHz, ~5 % under the lowest rate the guard sustained.
+// spaced. 10 us = 100 kHz, ~12 % under the lowest rate the guard sustained
+// (113 kHz): the R3's supported RMT maximum.
 // Not the engine's max_pulses_per_sec(): that is the config check (an axis
 // over it is a config error), and the cap must not refuse a config that the
 // pulses allow - Timed's margin works the same way.
-static const uint32_t RMT_PASS_NS     = 9000;
+static const uint32_t RMT_PASS_NS     = 10000;
 static uint32_t       min_isr_ticks   = 0;
 static uint32_t          seg_time_in     = 0;  // ticks of the segments queued (prep only)
 static volatile uint32_t seg_time_out    = 0;  // ticks of the segments finished (step ISR only)
