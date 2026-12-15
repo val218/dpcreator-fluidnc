@@ -8,6 +8,8 @@
 #include "Config.h"
 
 #include <sdkconfig.h>
+#include <esp_idf_version.h>
+#include <soc/soc_caps.h>  // SOC_CPU_CORES_NUM
 
 #ifdef CONFIG_IDF_TARGET_ESP32S3
 #    define HSPI_HOST SPI2_HOST
@@ -45,6 +47,18 @@ bool spi_init_bus(pinnum_t sck_pin, pinnum_t miso_pin, pinnum_t mosi_pin, bool d
     bus_cfg.quadwp_io_num    = -1;
     bus_cfg.quadhd_io_num    = -1;
     bus_cfg.max_transfer_sz  = 4000;
+#if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 2, 0) && SOC_CPU_CORES_NUM > 1
+    // dpCREATOR: the bus interrupt on the support core (0), not on the core
+    // that happens to add the first device. That is the SD card, from setup()
+    // on core 1 - the core of the step timer interrupt, which runs at a higher
+    // level up to ~170000 times a second. Every interrupt-driven transfer (SD
+    // card data and busy waits; the W5500 shares the bus lock) then waited for
+    // it, and at 100-166 kHz the card init timed out (0x107), Ethernet
+    // stuttered and the status output, which writes to the WebUI, stalled for
+    // every port (R3 Monitor rate sweep, 15 Dec 2026; clean at 50 kHz). The
+    // UARTs other than UART0 were moved to core 0 for the same reason.
+    bus_cfg.isr_cpu_id = ESP_INTR_CPU_AFFINITY_0;
+#endif
 
     // Depends on the chip variant
     bool ok = !spi_bus_initialize(HSPI_HOST, &bus_cfg, dma ? SPI_DMA_CH_AUTO : SPI_DMA_DISABLED);

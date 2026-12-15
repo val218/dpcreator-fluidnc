@@ -10,10 +10,13 @@
 #include "HashFS.h"
 #include "string_util.h"
 #include "Logging.h"
+#include "State.h"  // state_is(): no automatic card check while moving
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
 #include <freertos/task.h>
+#include <freertos/queue.h>
 #include <atomic>
+#include <mutex>
 #include "Arduino.h"
 
 Volume SD { "sd" };
@@ -34,13 +37,17 @@ namespace {
     // attempts out; the WebUI asked every few seconds and at every job end.
     //
     // Now one failed mount marks the card absent, and every SD access fails at
-    // once, without touching the card or the lock, until $SD/Mount looks again
-    // - on a task of its own at the lowest priority, so nothing waits for it.
-    // R3 boards have no card-detect pin, so nothing else can tell that a card
-    // went in. The first access after boot (Unknown) still mounts inline: the
+    // once, without touching the card or the lock. A task of its own, at the
+    // lowest priority, looks again a few times (2, 5, 15 s later, not while
+    // the machine moves) - a card that is there but failed once comes back by
+    // itself - and then only on $SD/Mount: R3 boards have no card-detect pin,
+    // so nothing else can tell that a card went in. The first access after boot (Unknown) still mounts inline: the
     // protocol task's first pass reads the hour counters before any motion.
     enum class SdState : uint8_t { Unknown, Present, Absent, Checking };
     std::atomic<SdState> sd_state { SdState::Unknown };
+
+    enum : uint8_t { SD_ASK = 1, SD_REARM = 2 };
+    bool sd_check_send(uint8_t req);  // the card checker (below)
 
     std::error_code sd_absent_error() {
         return std::make_error_code(std::errc::no_such_device);
@@ -112,7 +119,8 @@ SDMountState::SDMountState() {
         auto ec = sd_mount(5);
         if (ec) {
             sd_state = SdState::Absent;
-            log_info("SD card: none (or unreadable); $SD/Mount to look again");
+            log_info("SD card: not answering; looking again in the background");
+            sd_check_send(SD_REARM);
             throw stdfs::filesystem_error { "Failed to mount SD card", ec };
         }
         sd_state = SdState::Present;
@@ -132,44 +140,84 @@ bool sd_unavailable() {
     return st == SdState::Absent || st == SdState::Checking;
 }
 
-static void sd_check_task(void*) {
-    std::error_code ec;
-    {
+// The card checker: one task, created when first needed. It looks for the
+// card when asked ($SD/Mount) and, after a failed mount, by itself a few
+// times (a card that is there but failed once comes back without anyone
+// asking); then it stops until asked, as each look at a missing card keeps
+// the SPI bus - shared with the W5500 - busy for seconds.
+namespace {
+    QueueHandle_t                sd_check_q   = nullptr;
+    std::mutex                   sd_check_mx;  // creates the queue and the task once
+    const uint32_t               sd_retry_ms[] = { 2000, 5000, 15000 };
+    constexpr int                SD_RETRIES   = sizeof(sd_retry_ms) / sizeof(sd_retry_ms[0]);
+
+    // One look. Returns true if the card answered.
+    bool sd_look() {
         SDLock lock(sd_lifecycle_lock, portMAX_DELAY);
         if (sd_mount_users) {
-            sd_state = SdState::Present;  // mounted and in use
-        } else {
-            ec = sd_mount(5);
-            if (!ec) {
-                sd_unmount();  // mounted again by the next user, as always
+            return true;  // mounted and in use
+        }
+        auto ec = sd_mount(5);
+        if (!ec) {
+            sd_unmount();  // mounted again by the next user, as always
+        }
+        return !ec;
+    }
+
+    bool moving() { return state_is(State::Cycle) || state_is(State::Jog) || state_is(State::Homing); }
+
+    void sd_check_task(void*) {
+        int retry = SD_RETRIES;  // automatic looks left; SD_RETRIES = none pending
+        while (true) {
+            TickType_t wait = retry < SD_RETRIES ? pdMS_TO_TICKS(sd_retry_ms[retry]) : portMAX_DELAY;
+            uint8_t    req  = 0;
+            bool       got  = xQueueReceive(sd_check_q, &req, wait) == pdTRUE;
+            if (got && req == SD_REARM) {
+                retry = 0;
+                continue;
             }
-            sd_state = ec ? SdState::Absent : SdState::Present;
+            bool asked = got && req == SD_ASK;
+            if (!asked && retry >= SD_RETRIES) {
+                continue;
+            }
+            if (!asked && moving()) {
+                continue;  // not while the machine moves: the next wait, same retry
+            }
+            sd_state = SdState::Checking;
+            bool found = sd_look();
+            sd_state   = found ? SdState::Present : SdState::Absent;
+            if (found) {
+                retry = SD_RETRIES;
+                log_info("SD card: found");
+            } else if (asked) {
+                retry = SD_RETRIES;
+                log_info("SD card: none (or unreadable)");
+            } else if (++retry >= SD_RETRIES) {
+                log_info("SD card: none (or unreadable); $SD/Mount to look again");
+            }
         }
     }
-    if (ec) {
-        log_info("SD card: none (or unreadable)");
-    } else {
-        log_info("SD card: found");
+
+    bool sd_check_send(uint8_t req) {
+        std::lock_guard<std::mutex> lk(sd_check_mx);
+        if (!sd_check_q) {
+            sd_check_q = xQueueCreate(4, sizeof(uint8_t));
+            // Lowest priority, core 0: the card init busy-polls the SPI bus
+            // while it times out, and only idle time may go to that
+            if (!sd_check_q || xTaskCreatePinnedToCore(sd_check_task, "sd_check", 4096, nullptr, 0, nullptr, 0) != pdPASS) {
+                return false;
+            }
+        }
+        return xQueueSend(sd_check_q, &req, 0) == pdTRUE;
     }
-    vTaskDelete(nullptr);
 }
 
 bool sd_check_async() {
     if (!config->_sdCard || !config->_sdCard->config_ok) {
         return false;
     }
-    SdState expect = sd_state.load();
-    if (expect == SdState::Checking) {
-        return true;  // already looking
-    }
-    if (!sd_state.compare_exchange_strong(expect, SdState::Checking)) {
-        return true;
-    }
-    // Lowest priority, core 0: the card init busy-polls the SPI bus while it
-    // times out, and only idle time may go to that
-    if (xTaskCreatePinnedToCore(sd_check_task, "sd_check", 4096, nullptr, 0, nullptr, 0) != pdPASS) {
-        sd_state = expect;
-        return false;
+    if (sd_state.load() != SdState::Checking) {
+        sd_check_send(SD_ASK);
     }
     return true;
 }

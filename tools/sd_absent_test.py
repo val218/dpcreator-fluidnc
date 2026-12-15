@@ -8,13 +8,16 @@
 #
 # The host's sd_mount() prints "Mounting sd from" for every attempt; it fails
 # while <dir>/native_sd is missing.
-# 1. Boot with no native_sd: one mount attempt, "SD card: none".
-# 2. $SD/List three times: errors, quickly, and no new mount attempt.
+# 1. Boot with no native_sd: "SD card: not answering"; SD access fails at
+#    once meanwhile.
+# 2. The checker looks again by itself (2, 5, 15 s), then gives up:
+#    "SD card: none ... $SD/Mount". After that, $SD/List three times: errors,
+#    quickly, and no new mount attempt.
 # 3. A job from the SD card is refused the same way.
 # 4. native_sd appears, still no mount attempt by itself; $SD/Mount ->
 #    "SD card: checking", then "SD card: found"; $SD/List lists the file.
-# 5. The card goes away again (native_sd removed): the next access fails and
-#    marks it absent again; $SD/Mount -> "SD card: none".
+# 5. The card fails once while it is there (native_sd removed, put back 1 s
+#    later): "not answering", then found again by the checker by itself.
 import os, re, shutil, subprocess, sys, threading, time
 
 prog, d = os.path.abspath(sys.argv[1]), sys.argv[2]
@@ -86,16 +89,18 @@ def wait_for(pat, wait=5.0, start=0):
 try:
     time.sleep(2.5)
     # 1
-    send("?\n")
-    time.sleep(0.5)
-    m0 = mounts()
-    check(m0 == 1, "boot: one mount attempt (%d)" % m0)
-    check(wait_for(r"SD card: none", 2) is not None, "boot: SD card: none")
+    check(wait_for(r"SD card: not answering", 3) is not None, "boot: SD card: not answering")
+    l, got, dt = ask("$SD/List", r"^error|^ok")
+    check(l is not None and l.startswith("error") and dt < 1.0, "$SD/List while absent: error at once (%s, %.2f s)" % (l, dt))
     # 2
+    check(wait_for(r"SD card: none.*SD/Mount", 30) is not None, "the checker looked again by itself, then gave up")
+    m0 = mounts()
+    check(m0 == 4, "boot attempt + 3 automatic looks (%d)" % m0)
     for i in range(3):
         l, got, dt = ask("$SD/List", r"^error|^ok")
         check(l is not None and l.startswith("error"), "$SD/List #%d without a card: %s (%.2f s)" % (i + 1, l, dt))
         check(dt < 1.0, "$SD/List #%d answered at once (%.2f s)" % (i + 1, dt))
+    time.sleep(1)
     check(mounts() == m0, "no new mount attempt (%d)" % mounts())
     # 3
     ask("$DPC/Position/Trust", r"^ok")  # so the refusal is the card's, not the zero gate's
@@ -116,14 +121,16 @@ try:
     check(l == "ok" and any("found.nc" in x for x in got), "$SD/List after $SD/Mount lists the file (%s)" % got)
     # 5
     shutil.rmtree(d + "/native_sd")
-    m1 = mounts()
-    l, got, dt = ask("$SD/List", r"^error|^ok")
-    check(l is not None and l.startswith("error"), "card gone: $SD/List fails (%s)" % l)
-    l, got, dt = ask("$SD/List", r"^error|^ok")
-    check(l is not None and l.startswith("error") and mounts() == m1 + 1, "card gone: absent again after one attempt (%d -> %d)" % (m1, mounts()))
     n = len(lines)
-    ask("$SD/Mount", r"^ok")
-    check(wait_for(r"SD card: none", 5, n) is not None, "$SD/Mount with no card: SD card: none")
+    l, got, dt = ask("$SD/List", r"^error|^ok")
+    check(l is not None and l.startswith("error"), "card fails once: $SD/List fails (%s)" % l)
+    check(wait_for(r"SD card: not answering", 2, n) is not None, "card fails once: not answering")
+    time.sleep(0.5)
+    os.makedirs(d + "/native_sd", exist_ok=True)
+    open(d + "/native_sd/back.nc", "w").write("G0 X1\n")
+    check(wait_for(r"SD card: found", 8, n) is not None, "card back: found again by the checker, no $SD/Mount")
+    l, got, dt = ask("$SD/List", r"^ok|^error")
+    check(l == "ok" and any("back.nc" in x for x in got), "card back: $SD/List lists it (%s)" % got)
     l, got, dt = ask("?", r"^<")
     check(l is not None, "still answering status (%s)" % l)
 finally:
