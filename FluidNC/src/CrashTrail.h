@@ -10,3 +10,4 @@ void crash_trail_boot();                          // at boot: keep the previous 
 void crash_trail_note(const char* line);          // a $ / [ command line was received
 int  crash_trail_count();                         // lines kept from before the restart
 const char* crash_trail_line(int i);              // 0 = oldest
+const char* crash_trail_last();                   // the newest line of this run ("" if none)

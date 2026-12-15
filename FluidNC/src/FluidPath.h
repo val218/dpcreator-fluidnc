@@ -18,6 +18,7 @@ extern Volume LocalFS;
 // fails at once (no card init, no lock) until sd_check_async() ($SD/Mount)
 // finds one. True while absent or while that check runs.
 bool sd_unavailable();
+int  sd_users();  // files / listings on the SD card open now (approximate, for reports)
 // $SD/Mount: look for a card again, in the background; false if there is no
 // SD card in the config. The result is logged ("SD card: found" / "none").
 bool sd_check_async();

@@ -122,6 +122,7 @@ namespace WebUI {
         static void handleEvent(AsyncWebSocket* server, AsyncWebSocketClient* client, AwsEventType type, void* arg, uint8_t* data, size_t len);
 
         static void showChannels();
+        static size_t count() { return _wsChannels.size(); }  // WebUI clients connected (approximate, for reports)
 
         static void registerEvent(pinnum_t index, InputPin* obj);
     };

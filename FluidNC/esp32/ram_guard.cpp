@@ -6,9 +6,14 @@
 #include "Driver/ram_guard.h"
 #include "CrashTrail.h"
 #include "Logging.h"
+#include "Report.h"            // state_name(): the low point's context
+#include "Job.h"               // Job::active()
+#include "FluidPath.h"         // sd_users()
+#include "WebUI/WSChannel.h"   // WebUI clients connected
 
 #include <Arduino.h>  // millis
 #include <atomic>
+#include <cstdint>  // UINT32_MAX
 #include <cstdio>
 #include <esp_attr.h>
 #include <esp_heap_caps.h>
@@ -52,6 +57,29 @@ namespace {
     bool                   s_have_prev = false;
 
     constexpr uint32_t CAP_INT = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
+
+    // The internal RAM low point with what was going on (R3, 16 Dec 2026:
+    // lowest 7 KB during a night run, cause unknown - the IDF keeps only the
+    // number). Sampled on every protocol-loop pass (one counter read); a new
+    // low records the context. Dips shorter than a pass on another task can
+    // be missed: the IDF's exact lowest is still reported next to it.
+    struct LowSeen {
+        uint32_t free  = UINT32_MAX;
+        uint32_t up_ms = 0;
+        char     ctx[120] {};
+    } s_low;
+
+    void low_sample() {
+        uint32_t f = heap_caps_get_free_size(CAP_INT);
+        if (f >= s_low.free) {
+            return;
+        }
+        s_low.free  = f;
+        s_low.up_ms = millis();
+        snprintf(s_low.ctx, sizeof(s_low.ctx), "%s%s, %u WebUI client(s), SD %s, last command \"%s\"", state_name(),
+                 Job::active() ? " (job)" : "", unsigned(WebUI::WSChannels::count()), sd_users() > 0 ? "in use" : "idle",
+                 crash_trail_last());
+    }
     constexpr uint32_t CAP_DMA = MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA;
 
     void take_reserve() {
@@ -208,6 +236,7 @@ void ram_guard_init() {
 }
 
 void ram_guard_poll(bool walk) {
+    low_sample();
     uint32_t now = millis();
     if (now - s_last_poll_ms < 1000) {
         return;
@@ -288,8 +317,8 @@ std::string ram_report(bool walk) {
     } else {
         snprintf(largest, sizeof(largest), "not read (moving)");
     }
-    char b[220];
-    snprintf(b,
+    char b[400];
+    int  n = snprintf(b,
              sizeof(b),
              "internal %u KB free (lowest %u KB), largest block %s, DMA %u KB, PSRAM %u KB, DMA alloc fails %u (saved %u, static %u), reserve %s",
              (unsigned)(i.int_free / 1024),
@@ -301,6 +330,10 @@ std::string ram_report(bool walk) {
              (unsigned)i.rescued,
              (unsigned)pool_hits(),
              i.reserve_held ? "held" : "in use");
+    if (s_low.up_ms && n > 0 && n < int(sizeof(b))) {
+        snprintf(b + n, sizeof(b) - n, "; lowest seen %u KB at up %us: %s", unsigned(s_low.free / 1024), unsigned(s_low.up_ms / 1000),
+                 s_low.ctx);
+    }
     return b;
 }
 

@@ -135,6 +135,10 @@ SDMountState::~SDMountState() {
     }
 }
 
+int sd_users() {
+    return sd_mount_users;
+}
+
 bool sd_unavailable() {
     auto st = sd_state.load();
     return st == SdState::Absent || st == SdState::Checking;
