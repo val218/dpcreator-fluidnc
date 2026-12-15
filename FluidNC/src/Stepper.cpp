@@ -1602,6 +1602,32 @@ static void motion_hang_check(uint32_t now) {
 
 #endif
 
+// Step pulse check (rmt_engine_s3.cpp): the pulses counted at a STEP pin
+// differ from the pulses the step ISR started there - a step lost or added
+// at the pin. Stop, and say so: the position is not what the controller
+// thinks any more.
+static uint32_t pv_alarms = 0;
+static void pulse_mismatch_alarm() {
+    log_error("Step pulse check: STEP output " << isr_trace.pv_ch << " sent " << isr_trace.pv_count << " pulse(s) where "
+                                               << isr_trace.pv_expect << " were started - position lost (state " << state_name() << ")");
+    mc_critical(ExecAlarm::AbortCycle);
+}
+static const NoArgEvent pulseMismatchEvent { pulse_mismatch_alarm };
+
+static void pulse_mismatch_check() {
+    static uint32_t seen = 0;
+    uint32_t        m    = isr_trace.pv_mismatch;
+    if (m != seen) {
+        seen = m;
+        pv_alarms++;
+        protocol_send_event(&pulseMismatchEvent);
+    }
+}
+
+uint32_t pulse_mismatch_count() {
+    return pv_alarms;
+}
+
 uint32_t motion_hang_count() {
 #ifdef ESP32
     return hang_count;
@@ -1618,6 +1644,7 @@ void isr_trace_snapshot() {
 #ifdef ESP32
     motion_hang_check(now);
 #endif
+    pulse_mismatch_check();
     // A pass that does not end: the pass count stands still while a pass is
     // in progress. Seen from this core, so it is measured even while the
     // step interrupt's core is held (the interrupt watchdog fires at 300 ms).
@@ -1677,15 +1704,17 @@ void isr_trace_snapshot() {
 bool isr_trace_kept() { return isr_prev_valid; }
 
 const char* isr_trace_live() {
-    static char b[160];
-    snprintf(b, sizeof(b), "[STEP:TRACE_PASSES=%u,BAD_PULSE_END=%u,B2B_MAX=%u,STUCK_MAX_MS=%u,MOTION_HANGS=%u]\n", unsigned(isr_trace.passes),
-             unsigned(isr_trace.bad_end), unsigned(isr_trace.b2b_max), unsigned(isr_trace.stuck_max_ms),
+    static char b[240];
+    snprintf(b, sizeof(b),
+             "[STEP:TRACE_PASSES=%u,BAD_PULSE_END=%u,B2B_MAX=%u,STUCK_MAX_MS=%u,MOTION_HANGS=%u]\n"
+             "[STEP:PULSE_CHECK=%s,PULSE_CHECKS=%u,PULSE_MISMATCH=%u]\n",
+             unsigned(isr_trace.passes), unsigned(isr_trace.bad_end), unsigned(isr_trace.b2b_max), unsigned(isr_trace.stuck_max_ms),
 #ifdef ESP32
-             unsigned(hang_count)
+             unsigned(hang_count),
 #else
-             0u
+             0u,
 #endif
-    );
+             isr_trace.pv_on ? "on" : "off", unsigned(isr_trace.pv_checks), unsigned(isr_trace.pv_mismatch));
     return b;
 }
 

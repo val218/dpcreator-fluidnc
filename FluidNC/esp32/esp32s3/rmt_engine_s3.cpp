@@ -47,6 +47,19 @@
 // Starting a pulse is two plain stores to the channel's CONF0 register
 // (rewind the read pointer, then latch + start), precomputed per channel:
 // no read-modify-write of the peripheral register in the step ISR.
+//
+// Step pulse check (production safety, Dec 2026): each RMT channel's STEP pin
+// is also an input to one of the S3's 4 pulse counters (PCNT, unit = channel),
+// counting the active edges that actually left the pin. Every PV_EVERY passes
+// the step ISR compares them with the pulses it started on that channel; a
+// difference means a step was lost or added at the pin (a stuck or missed
+// channel start, an RMT fault, an output glitch). It is never silent: it
+// counts in isr_trace.pv_mismatch, and the other core raises an alarm (the
+// machine stops, position lost) - see Stepper.cpp. The comparison is made at
+// the start of a pass, after start_step()'s wait for the previous pulse, so
+// every pulse started before it has had its edge counted (the PCNT filter
+// takes it after half the pulse width). Cost: 4 register reads and clears
+// every PV_EVERY passes (~0.1 % of the step core at 100 kHz).
 
 #include "Driver/step_engine.h"
 #include "Driver/fluidnc_gpio.h"
@@ -64,6 +77,11 @@
 #include <esp_private/periph_ctrl.h>
 #include <esp_rom_gpio.h>
 #include <driver/gpio.h>
+#include <hal/pcnt_ll.h>
+#include <soc/pcnt_struct.h>
+#include <soc/pcnt_periph.h>
+#include <soc/gpio_pins.h>  // GPIO_MATRIX_CONST_ZERO_INPUT
+#include "Driver/isr_trace.h"  // isr_trace.pv_*
 
 #if !defined(CONFIG_IDF_TARGET_ESP32S3)
 #    error "rmt_engine_s3.cpp is for the ESP32-S3 only"
@@ -129,6 +147,13 @@ static volatile int32_t _lowEnd;              // ... and its LOW time ends here
 static volatile bool    _dirPending = false;  // a DIR pin changed ...
 static volatile int32_t _dirReady;            // ... and STEP may rise from here on
 
+// Step pulse check (see the top)
+static const uint32_t PV_EVERY = 64;
+static pinnum_t       _pv_pin[RMT_N_TX_CHANNELS];     // the STEP pin of each counted channel
+static uint16_t       _pv_expect[RMT_N_TX_CHANNELS];  // pulses started since the last comparison
+static uint32_t       _pv_pass = 0;
+
+
 // Wait until `end`, but never longer than `max_ticks`: a mark from a step
 // long ago is in the past, or - after the 32-bit CPU tick counter wrapped
 // (~18 s at 240 MHz) - looks far in the future.
@@ -187,6 +212,90 @@ static void rmt_load_pulse(uint32_t ch) {
     mem[2]                 = 0;  // second end marker, in case the first is skipped
 }
 
+static void pcnt_group_init() {
+    static bool done = false;
+    if (done) {
+        return;
+    }
+    done = true;
+    // As for the RMT: only if nobody turned the counters on before us
+    if (!SYSTEM.perip_clk_en0.pcnt_clk_en) {
+        PERIPH_RCC_ATOMIC() {
+            pcnt_ll_enable_bus_clock(0, true);
+            pcnt_ll_reset_register(0);
+        }
+    }
+}
+
+// The glitch filter ignores input pulses shorter than its threshold (APB
+// cycles, 80 MHz): half the step pulse, so a real pulse always counts and
+// noise far shorter than one does not.
+static void pv_set_filter(uint32_t ch) {
+    uint32_t thres = (_pulse_ns ? _pulse_ns : 1000) * 80 / 1000 / 2;
+    thres          = thres > 1023 ? 1023 : thres < 8 ? 8 : thres;
+    pcnt_ll_set_glitch_filter_thres(&PCNT, ch, thres);
+    pcnt_ll_enable_glitch_filter(&PCNT, ch, true);
+}
+
+// The channel's STEP pad is also read back (input enabled on the output pad)
+// into PCNT unit ch, which counts its active edges. Set again at every motion
+// start (start_timer()), in case anything re-configured the pad.
+static void pv_connect(uint32_t ch) {
+    gpio_input_enable(gpio_num_t(_pv_pin[ch]));
+    const auto& sig = pcnt_periph_signals.groups[0].units[ch].channels[0];
+    esp_rom_gpio_connect_in_signal(_pv_pin[ch], sig.pulse_sig, false);
+    esp_rom_gpio_connect_in_signal(GPIO_MATRIX_CONST_ZERO_INPUT, sig.control_sig, false);
+}
+
+static void pv_init(uint32_t ch, pinnum_t pin, bool inverted) {
+    if (ch >= SOC_PCNT_UNITS_PER_GROUP) {
+        return;
+    }
+    pcnt_group_init();
+    pcnt_ll_stop_count(&PCNT, ch);
+    pcnt_ll_disable_all_events(&PCNT, ch);
+    pcnt_ll_enable_intr(&PCNT, 1u << ch, false);
+    // Channel 0: +1 on the active edge (rising, falling for an inverted STEP
+    // pin), the control input ignored; channel 1 unused
+    auto inc  = PCNT_CHANNEL_EDGE_ACTION_INCREASE;
+    auto hold = PCNT_CHANNEL_EDGE_ACTION_HOLD;
+    pcnt_ll_set_edge_action(&PCNT, ch, 0, inverted ? hold : inc, inverted ? inc : hold);
+    pcnt_ll_set_level_action(&PCNT, ch, 0, PCNT_CHANNEL_LEVEL_ACTION_KEEP, PCNT_CHANNEL_LEVEL_ACTION_KEEP);
+    pcnt_ll_set_edge_action(&PCNT, ch, 1, hold, hold);
+    pcnt_ll_set_level_action(&PCNT, ch, 1, PCNT_CHANNEL_LEVEL_ACTION_KEEP, PCNT_CHANNEL_LEVEL_ACTION_KEEP);
+    pcnt_ll_set_high_limit_value(&PCNT, ch, 32767);
+    pcnt_ll_set_low_limit_value(&PCNT, ch, -32768);
+    _pv_pin[ch] = pin;
+    pv_set_filter(ch);
+    pv_connect(ch);
+    pcnt_ll_clear_count(&PCNT, ch);
+    pcnt_ll_start_count(&PCNT, ch);
+    _pv_expect[ch] = 0;
+    isr_trace.pv_on = isr_trace.pv_on | (1u << ch);
+}
+
+// Step ISR, start of a pass, after start_step()'s wait for the last pulse:
+// nothing is in flight, so pulses counted must equal pulses started.
+static void IRAM_ATTR pv_check() {
+    uint32_t on = isr_trace.pv_on;
+    for (uint32_t ch = 0; ch < _n_channels; ch++) {
+        if (!(on & (1u << ch))) {
+            continue;
+        }
+        int32_t  cnt = pcnt_ll_get_count(&PCNT, ch);
+        uint16_t exp = _pv_expect[ch];
+        if (cnt != int32_t(exp)) {
+            isr_trace.pv_ch       = ch;
+            isr_trace.pv_expect   = exp;
+            isr_trace.pv_count    = cnt;
+            isr_trace.pv_mismatch = isr_trace.pv_mismatch + 1;
+        }
+        pcnt_ll_clear_count(&PCNT, ch);
+        _pv_expect[ch] = 0;
+    }
+    isr_trace.pv_checks = isr_trace.pv_checks + 1;
+}
+
 static uint32_t init_engine(uint32_t dir_delay_us, uint32_t pulse_delay_us, uint32_t& frequency, bool (*callback)(void)) {
     frequency = stepTimerInit(callback);
 
@@ -212,6 +321,9 @@ static uint32_t init_engine(uint32_t dir_delay_us, uint32_t pulse_delay_us, uint
     // the pulse length now.
     for (uint32_t ch = 0; ch < _n_channels; ch++) {
         rmt_load_pulse(ch);
+        if (isr_trace.pv_on & (1u << ch)) {
+            pv_set_filter(ch);
+        }
     }
     return _pulse_delay_us;
 }
@@ -258,6 +370,7 @@ static uint32_t init_step_pin(pinnum_t step_pin, bool step_inverted) {
     // already outputs its idle level, so there is no glitch.
     gpio_write(step_pin, step_inverted);
     esp_rom_gpio_connect_out_signal(step_pin, RMT_SIG_OUT0_IDX + ch, false, false);
+    pv_init(ch, step_pin, step_inverted);
 
     return RMT_ID + ch;
 }
@@ -304,6 +417,13 @@ static void IRAM_ATTR start_step() {
         if (left > 0) {
             spin_bounded(_rmtPulseEnd, max_busy_ticks());
         }
+    }
+    // Only with nothing in flight: the wait above is bounded, so after an
+    // anomaly (bad_end) the last pulse may still be going - then compare on
+    // a later pass, never against a pulse whose edge may not be counted yet.
+    if (++_pv_pass >= PV_EVERY && (!_rmtPulseActive || getCpuTicks() - _rmtPulseEnd >= 0)) {
+        _pv_pass = 0;
+        pv_check();
     }
     int32_t now  = getCpuTicks();
     int32_t lead = 0;
@@ -369,6 +489,7 @@ static void IRAM_ATTR set_step_pin(pinnum_t id, bool level) {
     // stores (the WT bits self-clear), no read-modify-write.
     RMT.chnconf0[ch].val = _conf0_rewind[ch];
     RMT.chnconf0[ch].val = _conf0_start[ch];
+    _pv_expect[ch]       = _pv_expect[ch] + 1;
     _stepped_rmt         = true;
 }
 
@@ -421,7 +542,23 @@ static void IRAM_ATTR set_timer_ticks(uint32_t ticks) {
     stepTimerSetTicks(ticks);
 }
 
+// Called only from Stepper::wake_up() (foreground), at each motion start.
 static void IRAM_ATTR start_timer() {
+    // Step pulse check: read the pads back again (in case anything
+    // re-configured one), and start the counts from zero with nothing in
+    // flight (the last pulse ended long ago, or within one pulse + lead).
+    if (_rmtPulseActive) {
+        spin_bounded(_rmtPulseEnd, max_busy_ticks());
+    }
+    uint32_t on = isr_trace.pv_on;
+    for (uint32_t ch = 0; ch < _n_channels; ch++) {
+        if (on & (1u << ch)) {
+            pv_connect(ch);
+            pcnt_ll_clear_count(&PCNT, ch);
+            _pv_expect[ch] = 0;
+        }
+    }
+    _pv_pass = 0;
     stepTimerStart();
 }
 

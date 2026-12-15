@@ -37,7 +37,9 @@ namespace Health {
         uint32_t last_poll_ms = 0;
 
         uint32_t hangs() { return motion_hang_count(); }
-        uint32_t bad() { return isr_trace.bad_end; }
+        // Bad pulses: a pulse-end spin skipped, or the step pulse check found
+        // a step lost or added at a STEP pin (each one also stopped the machine)
+        uint32_t bad() { return isr_trace.bad_end + pulse_mismatch_count(); }
 
         int ram_low_kb() {
 #ifdef ESP32
