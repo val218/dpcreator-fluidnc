@@ -32,8 +32,8 @@
 #include <atomic>
 
 namespace Spindles {
-    // number of commands that can be queued up.
-    const int VFD_RS485_QUEUE_SIZE = 10;
+    // Speeds reported by the drive while a speed sync waits for them.
+    const int VFD_SPEED_QUEUE_SIZE = 10;
 
     // ================== Class methods ==================================
 
@@ -71,9 +71,8 @@ namespace Spindles {
         _current_state = SpindleState::Disable;
 
         // Initialization is complete, so now it's okay to run the queue task:
-        if (!VFD::VFDProtocol::vfd_cmd_queue) {  // init can happen many times, we only want to start one task
-            VFD::VFDProtocol::vfd_cmd_queue   = xQueueCreate(VFD_RS485_QUEUE_SIZE, sizeof(VFD::VFDProtocol::VFDaction));
-            VFD::VFDProtocol::vfd_speed_queue = xQueueCreate(VFD_RS485_QUEUE_SIZE, sizeof(uint32_t));
+        if (!VFD::VFDProtocol::vfd_cmdTaskHandle) {  // init can happen many times, we only want to start one task
+            VFD::VFDProtocol::vfd_speed_queue = xQueueCreate(VFD_SPEED_QUEUE_SIZE, sizeof(uint32_t));
 
             xTaskCreateAffinitySet(VFD::VFDProtocol::vfd_cmd_task,  // task
                                     "vfd_cmdTaskHandle",             // name for task
@@ -99,15 +98,7 @@ namespace Spindles {
 
     void VFDSpindle::set_mode(SpindleState mode, bool critical) {
         _last_override_value = sys.spindle_speed_ovr();  // sync these on mode changes
-        if (VFD::VFDProtocol::vfd_cmd_queue) {
-            VFD::VFDProtocol::VFDaction action;
-            action.action   = VFD::VFDProtocol::actionSetMode;
-            action.arg      = uint32_t(mode);
-            action.critical = critical;
-            if (xQueueSend(VFD::VFDProtocol::vfd_cmd_queue, &action, 0) != pdTRUE) {
-                log_info("VFD Queue Full");
-            }
-        }
+        VFD::VFDProtocol::request_mode(mode, critical);  // replaces a mode still waiting; never dropped
     }
 
     void VFDSpindle::setState(SpindleState state, SpindleSpeed speed) {
@@ -200,27 +191,11 @@ namespace Spindles {
 
         _last_speed = dev_speed;
 
-        if (VFD::VFDProtocol::vfd_cmd_queue) {
-            VFD::VFDProtocol::VFDaction action;
-            action.action   = VFD::VFDProtocol::actionSetSpeed;
-            action.arg      = dev_speed;
-            action.critical = (dev_speed == 0);
-            // Ignore errors because reporting is not safe from an ISR.
-            // Perhaps set a flag instead?
-            xQueueSendFromISR(VFD::VFDProtocol::vfd_cmd_queue, &action, 0);
-        }
+        VFD::VFDProtocol::request_speed(dev_speed);  // two atomic stores: safe here, cannot fail
     }
 
     void VFDSpindle::setSpeed(uint32_t dev_speed) {
-        if (VFD::VFDProtocol::vfd_cmd_queue) {
-            VFD::VFDProtocol::VFDaction action;
-            action.action   = VFD::VFDProtocol::actionSetSpeed;
-            action.arg      = dev_speed;
-            action.critical = dev_speed == 0;
-            if (xQueueSend(VFD::VFDProtocol::vfd_cmd_queue, &action, 0) != pdTRUE) {
-                log_info("VFD Queue Full");
-            }
-        }
+        VFD::VFDProtocol::request_speed(dev_speed);  // replaces a speed still waiting; never dropped
     }
 
     void VFDSpindle::validate() {

@@ -1,5 +1,7 @@
 #pragma once
 
+#include <atomic>
+
 #include <cstdint>
 #include <string>
 #include "Spindles/Spindle.h"
@@ -50,13 +52,32 @@ namespace Spindles {
         private:
             friend class Spindles::VFDSpindle;  // For ISR related things.
 
-            enum VFDactionType : uint8_t { actionSetSpeed, actionSetMode };
+            // What the spindle wants the drive to do, newest wins. These are
+            // states, not events: the drive only has to end up at the last
+            // speed and the last mode asked for, so a newer request replaces
+            // one that is still waiting instead of queueing behind it. Nothing
+            // can overflow and nothing is ever dropped - least of all a stop.
+            // (A 10-entry queue used to fill while the task waited poll_ms
+            // between sends, and then threw the newest command away.)
+            // Written by the protocol task and the step ISR (speed only), read
+            // by the VFD task; value first, then the flag, so a set flag
+            // always has its value. Plain 32-bit atomics: lock-free on the S3,
+            // safe from the ISR.
+            static std::atomic<uint32_t> want_speed;
+            static std::atomic<bool>     speed_pending;
+            static std::atomic<uint8_t>  want_mode;  // a SpindleState
+            static std::atomic<bool>     mode_critical;
+            static std::atomic<bool>     mode_pending;
 
-            struct VFDaction {
-                VFDactionType action;
-                bool          critical;
-                uint32_t      arg;
-            };
+            static void request_speed(uint32_t dev_speed) {
+                want_speed.store(dev_speed);
+                speed_pending.store(true);
+            }
+            static void request_mode(SpindleState mode, bool critical) {
+                want_mode.store(uint8_t(mode));
+                mode_critical.store(critical);
+                mode_pending.store(true);
+            }
 
             // Careful observers will notice that these *shouldn't* be static, but they are. The reason is
             // hard to track down. In the spindle class, you can find:
@@ -66,7 +87,6 @@ namespace Spindles {
             // With init being called multiple times, static suddenly makes more sense - especially since there is
             // no de-init. Oh well...
 
-            static QueueHandle_t vfd_cmd_queue;
             static TaskHandle_t  vfd_cmdTaskHandle;
             static void          vfd_cmd_task(void* pvParameters);
 
@@ -81,7 +101,7 @@ namespace Spindles {
             static QueueHandle_t vfd_speed_queue;
 
             // True while VFD commands wait to be sent (a shared Modbus bus lets them go first).
-            static bool commands_waiting() { return vfd_cmd_queue && uxQueueMessagesWaiting(vfd_cmd_queue) > 0; }
+            static bool commands_waiting() { return speed_pending.load() || mode_pending.load(); }
 
             // What the VFD task has learned about the drive ($VFD/State).
             struct Health {
