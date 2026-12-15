@@ -78,6 +78,7 @@
 #include "Module.h"
 #include "FluidPath.h"
 #include "FileStream.h"
+#include <cstdlib>  // strtol
 #include "NetSettings.h"
 
 #include <WiFi.h>
@@ -503,7 +504,11 @@ namespace WebUI {
         size_t      port_pos  = host_port.find(':');
         if (port_pos != std::string::npos) {
             host = host_port.substr(0, port_pos);
-            port = std::stoi(host_port.substr(port_pos + 1));
+            // strtol, not std::stoi: a bad port ("host:x") must not throw
+            port = int(strtol(host_port.c_str() + port_pos + 1, nullptr, 10));
+            if (port <= 0 || port > 65535) {
+                return false;
+            }
         } else {
             host = host_port;
             port = (protocol == "https") ? 443 : 80;
@@ -600,7 +605,7 @@ namespace WebUI {
         if (space1 != std::string::npos) {
             size_t space2 = status_line.find(' ', space1 + 1);
             if (space2 != std::string::npos) {
-                status_code = std::stoi(status_line.substr(space1 + 1, space2 - space1 - 1));
+                status_code = int(strtol(status_line.c_str() + space1 + 1, nullptr, 10));  // no throw on a garbled status line
             }
         }
 
