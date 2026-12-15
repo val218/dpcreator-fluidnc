@@ -99,6 +99,20 @@ static uint32_t          seg_time_budget = 0;  // step timer ticks of motion pre
 // (pulse_us 3: 11 us, 90.9 kHz; the firmware's own ISR_LIMIT said ~80k).
 // RMT makes the pulse and the LOW time in hardware and uses no margin.
 static const uint32_t ISR_MARGIN_US   = 5;  // pass overhead + room for the tasks on that core
+// RMT: the pulse and the LOW time are hardware, but the step interrupt still
+// runs once per step event, ~8 us a pass on average (more on a DIR change or a
+// new segment). Planned faster, the passes ran back to back, the saturation
+// guard stretched the period and the move silently ran slower, in bursts:
+// R3 Monitor, 15 Dec 2026, Y back and forth at F7781 (166 kHz planned, 1280
+// steps/mm): 113-124 kHz sustained, ISR_SATURATED=9668, RATE_CAPPED=0, step
+// diff 0. A full core 1 also delayed the SPI bus interrupt (SD card, W5500).
+// So the shortest period on RMT is at least this: the planner caps the feed
+// (RATE_CAPPED counts it, $SST CAP_RATE shows it) and the steps stay evenly
+// spaced. 9 us = 111 kHz, ~5 % under the lowest rate the guard sustained.
+// Not the engine's max_pulses_per_sec(): that is the config check (an axis
+// over it is a config error), and the cap must not refuse a config that the
+// pulses allow - Timed's margin works the same way.
+static const uint32_t RMT_PASS_NS     = 9000;
 static uint32_t       min_isr_ticks   = 0;
 static uint32_t          seg_time_in     = 0;  // ticks of the segments queued (prep only)
 static volatile uint32_t seg_time_out    = 0;  // ticks of the segments finished (step ISR only)
@@ -163,8 +177,12 @@ void Stepper::init() {
     seg_time_budget = uint32_t(Stepping::_segments - 1) * (Stepping::fStepperTimer / ACCELERATION_TICKS_PER_SECOND);
     {
         // RMT: pulse + minimum LOW (the hardware makes both; the ISR does not
-        // spin them out). Timed: plus ISR_MARGIN_US for the spin's overhead.
-        uint64_t ns   = uint64_t(2 * Stepping::pulseNs()) + (Stepping::hardwarePulse() ? 0 : uint64_t(ISR_MARGIN_US) * 1000);
+        // spin them out), but never shorter than RMT_PASS_NS. Timed: plus
+        // ISR_MARGIN_US for the spin's overhead.
+        uint64_t ns = uint64_t(2 * Stepping::pulseNs()) + (Stepping::hardwarePulse() ? 0 : uint64_t(ISR_MARGIN_US) * 1000);
+        if (Stepping::_engine && strcmp(Stepping::_engine->name, "RMT") == 0 && ns < RMT_PASS_NS) {
+            ns = RMT_PASS_NS;
+        }
         min_isr_ticks = uint32_t((uint64_t(Stepping::fStepperTimer) * ns + 999999999) / 1000000000);
         uint32_t eng  = Stepping::maxPulsesPerSec();  // the engine's own limit, if lower
         if (eng && Stepping::fStepperTimer / eng > min_isr_ticks) {
