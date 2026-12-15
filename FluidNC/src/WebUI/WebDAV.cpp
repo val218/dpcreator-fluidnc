@@ -433,12 +433,19 @@ void WebDAV::handleRequest(AsyncWebServerRequest* request) {
     log_verbose("fpath with method " << request->methodToString() << " on " << path);
 
     FluidPath fpath { path.string(), _volume, ec };
+    if (ec) {
+        // The volume itself is not there (no SD card, or not configured).
+        // Answer now: fpath holds no mount, and every later step would only
+        // reach for the card again - handleGet() did, with a throwing
+        // constructor, and aborted the firmware (R3 crash of 15 Dec 2026).
+        return handleUnavailable(path, ec, request);
+    }
     // The throwing overloads of is_regular_file() / is_directory() must not be
     // used here.  This runs in the async web server task, where nothing
     // catches the exception: an SD card that fails to answer aborted the
     // firmware instead of returning an HTTP error.  See FsProbe.h for how the
     // outcomes are told apart.
-    if (!ec) {
+    {
         auto st = stdfs::status(fpath, ec);
         switch (fs_probe(st, ec)) {
             case FsProbe::FILE:
@@ -467,8 +474,8 @@ void WebDAV::handleRequest(AsyncWebServerRequest* request) {
             // A later PUT request with a body might populate it.
             // MacOS tends to create an empty file first, then
             // lock it and write to it.
-            FileStream file(fpath, "w", LocalFS);
-        } catch (const ErrorException& err) {
+            FileStream file(fpath, "w");  // the FluidPath overload: no second mount
+        } catch (...) {
             log_debug(fpath << " cannot be opened");
             return request->send(403);
         }
@@ -553,8 +560,8 @@ void WebDAV::handleBody(AsyncWebServerRequest* request, unsigned char* data, siz
             // to open for appending instead of recreating the
             // file if it already exists.
             try {
-                state->outFile = new FileStream(fpath, "w", LocalFS);
-            } catch (const ErrorException& err) {
+                state->outFile = new FileStream(fpath, "w");
+            } catch (...) {
                 log_debug(fpath << " cannot be opened");
                 return request->send(500);
             }
@@ -677,17 +684,22 @@ void WebDAV::handleGet(const FluidPath& fpath, DavResource resource, AsyncWebSer
     bool isGzip = false;
     if (resource == DavResource::NONE) {
         if (acceptsEncoding(request, T_gzip)) {
-            stdfs::path gzpath(fpath);
+            // A FluidPath copy, not a stdfs::path: that one went through the
+            // throwing FluidPath(name, volume) constructor, which mounts the
+            // card again, and its filesystem_error was not caught here - an
+            // uncaught exception in the async web server task (std::terminate,
+            // R3 crash of 15 Dec 2026, no SD card inserted).
+            FluidPath gzpath { fpath };
             gzpath += ".gz";
             try {
-                file   = new FileStream(gzpath, "r", LocalFS);
+                file   = new FileStream(gzpath, "r");
                 isGzip = true;
-            } catch (const ErrorException& err) {}
+            } catch (...) {}  // nothing may escape into the async web server task
         }
     } else {
         try {
-            file = new FileStream(fpath, "r", LocalFS);
-        } catch (const ErrorException& err) {}
+            file = new FileStream(fpath, "r");
+        } catch (...) {}
     }
 
     if (!file) {
@@ -730,10 +742,10 @@ void WebDAV::handlePut(
     }
 
     try {
-        FileStream file(fpath, index ? "a" : "w", LocalFS);
+        FileStream file(fpath, index ? "a" : "w");
         file.write(data, len);
         file.flush();
-    } catch (const ErrorException& err) { log_debug(fpath << " cannot be opened"); }
+    } catch (...) { log_debug(fpath << " cannot be opened"); }
 }
 
 void WebDAV::handleLock(const stdfs::path& path, AsyncWebServerRequest* request) {

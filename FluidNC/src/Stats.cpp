@@ -47,29 +47,37 @@ namespace {
         if (!ec) stdfs::create_directory(p, ec);
     }
 
+    // Adds the stored totals to what was counted since boot: with no card at
+    // boot (or one put in later, $SD/Mount) the hours run meanwhile are not
+    // lost, and a card that could not be read never gets its totals
+    // overwritten by a save of the counts since boot.
     void load() {
+        if (sd_unavailable()) return;  // no card: fail fast, no exception per protocol pass
         try {
             FileStream f(STATS, "r", SD);
             char       b[160] = {};
             int        n      = f.read(b, sizeof(b) - 1);
-            if (n <= 0) {
-                _loaded = true;
-                return;
+            if (n > 0) {
+                b[n]     = '\0';
+                auto get = [&](const char* k) -> uint32_t {
+                    const char* p = strstr(b, k);
+                    return p ? (uint32_t)strtoul(p + strlen(k), nullptr, 10) : 0;
+                };
+                _run     = _run + get("run=");
+                _spindle = _spindle + get("spindle=");
+                _service = _service + get("service=");
+                _jobs    = _jobs + get("jobs=");
             }
-            b[n]      = '\0';
-            auto get  = [&](const char* k) -> uint32_t {
-                const char* p = strstr(b, k);
-                return p ? (uint32_t)strtoul(p + strlen(k), nullptr, 10) : 0;
-            };
-            _run     = get("run=");
-            _spindle = get("spindle=");
-            _service = get("service=");
-            _jobs    = get("jobs=");
-        } catch (...) {}
+        } catch (const ErrorException&) {
+            // The card is there, the file is not (yet): start from zero
+        } catch (...) {
+            return;  // the card did not mount: not loaded, try when it is back
+        }
         _loaded = true;  // after reading: the polling task saves only from then on
     }
 
     void save() {
+        if (sd_unavailable()) return;  // no card: nothing to do, and no wait
         std::lock_guard<std::mutex> lk(_saveMx);
         make_dir();
         try {
@@ -102,7 +110,7 @@ void stats_poll() {
     if (dt < 200) return;
     _lastTick = now;
     if (dt > 5000) return;  // stalled / just started: do not count
-    if (_loaded && _dirty && now - _lastSave > 300000) save();  // every 5 minutes while counting
+    if (_loaded && _dirty && now - _lastSave > 300000) save();  // every 5 minutes while counting (no card: returns at once)
     if (state_is(State::Cycle)) {
         _msRun += dt;
         if (_msRun >= 1000) { _run = _run + _msRun / 1000; _msRun %= 1000; _dirty = true; }
@@ -142,6 +150,7 @@ void stats_job_end(const char* result, uint32_t line) {
     MotionStats::noteJob(false);
     Health::jobEnd(result, line);
     _jobs  = _jobs + 1;
+    if (sd_unavailable()) return;  // no card: the history line is skipped (the counters stay in RAM)
     make_dir();
     try {
         FileStream f(LOG, "a", SD);

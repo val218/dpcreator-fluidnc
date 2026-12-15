@@ -280,6 +280,9 @@ jobs:
       - name: Controller health check ($Health keys and levels, position lost, the last job, clear, the HC level in the status report)
         run: mkdir -p health && python3 tools/health_test.py .pio/build/linux_x86_64/program health
 
+      - name: No SD card check (one failed mount marks it absent, later access fails at once, $SD/Mount finds a card)
+        run: mkdir -p sdabsent && python3 tools/sd_absent_test.py .pio/build/linux_x86_64/program sdabsent
+
       - name: Jog cancel check (jog lines received before a jog cancel are dropped, jog keep-alive)
         run: mkdir -p jogcancel && python3 tools/jog_cancel_test.py .pio/build/linux_x86_64/program jogcancel
 

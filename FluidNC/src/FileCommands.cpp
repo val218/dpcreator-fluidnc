@@ -744,6 +744,18 @@ static Error showSDStatus(const char* parameter, AuthenticationLevel auth_level,
     return Error::Ok;
 }
 
+// dpCREATOR: $SD/Mount - look for a card again after "SD card: none" (no
+// card-detect pin on the R3, so a card put in later is not noticed). The check
+// runs in the background; its result comes as [MSG:INFO: SD card: found|none].
+static Error mountSD(const char* parameter, AuthenticationLevel auth_level, Channel& out) {
+    if (!sd_check_async()) {
+        log_string(out, "No SD card in the config");
+        return Error::FsFailedMount;
+    }
+    log_string(out, "SD card: checking");
+    return Error::Ok;
+}
+
 extern TaskHandle_t pollingTask;
 
 static Error xmodem_receive(const char* value, AuthenticationLevel auth_level, Channel& out) {
@@ -858,6 +870,7 @@ void make_file_commands() {
     new WebCommand(NULL, WEBCMD, WU, "ESP210", "SD/List", listSDFiles);
     new WebCommand("path", WEBCMD, WU, NULL, "SD/ListJSON", listSDFilesJSON);
     new WebCommand(NULL, WEBCMD, WU, "ESP200", "SD/Status", showSDStatus);
+    new WebReportCommand(NULL, WEBCMD, WU, NULL, "SD/Mount", mountSD);  // any state, also during a job: it only starts a task
     new WebCommand("path", WEBCMD, WU, NULL, "Files/ListGCode", listGCodeFiles);
     new UserCommand("XR", "Xmodem/Receive", xmodem_receive, allowConfigStates);
     new UserCommand("XS", "Xmodem/Send", xmodem_send, allowConfigStates);

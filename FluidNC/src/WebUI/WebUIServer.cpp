@@ -632,13 +632,13 @@ namespace WebUI {
         FileStream* file   = NULL;
         try {
             file = new FileStream(fpath, "r");  // fpath is already resolved (re-resolving it broke the host build, whose prefix is relative)
-        } catch (const ErrorException& err) {
+        } catch (...) {  // nothing may escape into the async web server task
             if (acceptGz) {
                 try {
                     fpath += ".gz";
                     file   = new FileStream(fpath, "r");
                     isGzip = true;
-                } catch (const ErrorException& err) {}
+                } catch (...) {}
             }
         }
         if (!file) {
@@ -1820,7 +1820,7 @@ namespace WebUI {
                     stdfs::remove(filepath, ec);
                     HashFS::delete_file(filepath);
                 });
-            } catch (const ErrorException& err) {
+            } catch (...) {  // nothing may escape into the async web server task
                 _uploadFile    = nullptr;
                 _upload_status = UploadStatus::FAILED;
                 log_info("Upload failed - cannot create file");

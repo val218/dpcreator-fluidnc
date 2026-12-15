@@ -9,8 +9,11 @@
 #include "FluidError.hpp"
 #include "HashFS.h"
 #include "string_util.h"
+#include "Logging.h"
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
+#include <freertos/task.h>
+#include <atomic>
 #include "Arduino.h"
 
 Volume SD { "sd" };
@@ -20,12 +23,28 @@ namespace {
     SemaphoreHandle_t sd_lifecycle_lock = xSemaphoreCreateMutex();
     uint32_t          sd_mount_users    = 0;
 
-    // Set when a mount attempt fails, so repeated requests do not each pay for
-    // a full card initialisation.  Cleared on the next success.
-    std::error_code       sd_failed_ec;
-    uint32_t              sd_failed_at         = 0;
-    constexpr uint32_t    sd_retry_holdoff_ms  = 3000;
+    // Whether there is a card (dpCREATOR, R3 crash of 15 Dec 2026).
+    //
+    // Without a card every mount attempt runs sdmmc_card_init() into its
+    // timeouts, twice: seconds of busy SPI polling on whichever task asked.
+    // That was the async web server task (priority 10, core 0) for the WebUI's
+    // file list, which starved the polling task (priority 1, same core): no
+    // status reports on any port for 2-10 s, so the pendant and the R3 Monitor
+    // dropped the link and reconnected. The old 3 s hold-off only spaced the
+    // attempts out; the WebUI asked every few seconds and at every job end.
+    //
+    // Now one failed mount marks the card absent, and every SD access fails at
+    // once, without touching the card or the lock, until $SD/Mount looks again
+    // - on a task of its own at the lowest priority, so nothing waits for it.
+    // R3 boards have no card-detect pin, so nothing else can tell that a card
+    // went in. The first access after boot (Unknown) still mounts inline: the
+    // protocol task's first pass reads the hour counters before any motion.
+    enum class SdState : uint8_t { Unknown, Present, Absent, Checking };
+    std::atomic<SdState> sd_state { SdState::Unknown };
 
+    std::error_code sd_absent_error() {
+        return std::make_error_code(std::errc::no_such_device);
+    }
     // Waiting forever for this lock is not safe.  It is taken by whichever task
     // wants the card, and a slow or failing card holds it for as long as the
     // mount takes.  A web request blocked behind a mount running on the polling
@@ -68,22 +87,22 @@ namespace {
 // share a state, while independently created paths may have separate states.
 // The protected user count keeps the card mounted until the last state exits.
 SDMountState::SDMountState() {
+    // Before the lock: $SD/Mount holds it for as long as the card takes to fail
+    {
+        auto st = sd_state.load();
+        if (st == SdState::Absent || st == SdState::Checking) {
+            throw stdfs::filesystem_error { "No SD card ($SD/Mount after inserting one)", sd_absent_error() };
+        }
+    }
     SDLock lock(sd_lifecycle_lock);
     if (!lock.locked()) {
         throw stdfs::filesystem_error { "Failed to lock SD card mount state", sd_lock_error() };
     }
 
     if (sd_mount_users == 0) {
-        // A card that cannot be initialised takes a long time to fail, and
-        // sd_mount() tries twice.  WebUI asks for a directory listing every few
-        // seconds, and each attempt runs on the network task, which the task
-        // watchdog watches - so an unreadable card used to reboot the board
-        // over and over rather than simply reporting that it is unusable.
-        // Remember a failure briefly and fail fast within that window.  The
-        // window is short enough that swapping in a working card still gets
-        // picked up on the next attempt.
-        if (sd_failed_ec && (millis() - sd_failed_at) < sd_retry_holdoff_ms) {
-            throw stdfs::filesystem_error { "Failed to mount SD card", sd_failed_ec };
+        auto st = sd_state.load();
+        if (st == SdState::Absent || st == SdState::Checking) {
+            throw stdfs::filesystem_error { "No SD card ($SD/Mount after inserting one)", sd_absent_error() };
         }
         // Up to 5 open files: a running job, the WebUI / WebDAV / pendant
         // reading or uploading, and a .viz build (input + output).  With the
@@ -92,11 +111,11 @@ SDMountState::SDMountState() {
         // here (FF_FS_TINY), so this costs well under 1 KB.
         auto ec = sd_mount(5);
         if (ec) {
-            sd_failed_ec = ec;
-            sd_failed_at = millis();
+            sd_state = SdState::Absent;
+            log_info("SD card: none (or unreadable); $SD/Mount to look again");
             throw stdfs::filesystem_error { "Failed to mount SD card", ec };
         }
-        sd_failed_ec = {};
+        sd_state = SdState::Present;
     }
     ++sd_mount_users;
 }
@@ -106,6 +125,53 @@ SDMountState::~SDMountState() {
     if (lock.locked() && sd_mount_users && --sd_mount_users == 0) {
         sd_unmount();
     }
+}
+
+bool sd_unavailable() {
+    auto st = sd_state.load();
+    return st == SdState::Absent || st == SdState::Checking;
+}
+
+static void sd_check_task(void*) {
+    std::error_code ec;
+    {
+        SDLock lock(sd_lifecycle_lock, portMAX_DELAY);
+        if (sd_mount_users) {
+            sd_state = SdState::Present;  // mounted and in use
+        } else {
+            ec = sd_mount(5);
+            if (!ec) {
+                sd_unmount();  // mounted again by the next user, as always
+            }
+            sd_state = ec ? SdState::Absent : SdState::Present;
+        }
+    }
+    if (ec) {
+        log_info("SD card: none (or unreadable)");
+    } else {
+        log_info("SD card: found");
+    }
+    vTaskDelete(nullptr);
+}
+
+bool sd_check_async() {
+    if (!config->_sdCard || !config->_sdCard->config_ok) {
+        return false;
+    }
+    SdState expect = sd_state.load();
+    if (expect == SdState::Checking) {
+        return true;  // already looking
+    }
+    if (!sd_state.compare_exchange_strong(expect, SdState::Checking)) {
+        return true;
+    }
+    // Lowest priority, core 0: the card init busy-polls the SPI bus while it
+    // times out, and only idle time may go to that
+    if (xTaskCreatePinnedToCore(sd_check_task, "sd_check", 4096, nullptr, 0, nullptr, 0) != pdPASS) {
+        sd_state = expect;
+        return false;
+    }
+    return true;
 }
 
 const std::string FluidPath::canonPath(std::string_view filename, const Volume& defaultFs) {

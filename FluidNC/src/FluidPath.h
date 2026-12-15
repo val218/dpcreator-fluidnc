@@ -14,6 +14,14 @@ struct Volume {
 extern Volume SD;
 extern Volume LocalFS;
 
+// dpCREATOR: after a failed mount the card counts as absent, and SD access
+// fails at once (no card init, no lock) until sd_check_async() ($SD/Mount)
+// finds one. True while absent or while that check runs.
+bool sd_unavailable();
+// $SD/Mount: look for a card again, in the background; false if there is no
+// SD card in the config. The result is logged ("SD card: found" / "none").
+bool sd_check_async();
+
 // Helper class to manage SD card mount/unmount lifecycle
 class SDMountState {
 public:
