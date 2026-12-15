@@ -44,8 +44,8 @@ struct IsrTrace {
     volatile uint32_t pv_checks;    // comparisons made
     volatile uint32_t pv_mismatch;  // comparisons that did not match (each one is an alarm)
     volatile uint32_t pv_ch;        // the last mismatch: channel,
-    volatile uint32_t pv_expect;    //   pulses started,
-    volatile int32_t  pv_count;     //   pulses counted at the pin
+    volatile int32_t  pv_expect;    //   net pulses started (+1 with DIR HIGH, -1 LOW),
+    volatile int32_t  pv_count;     //   net pulses counted at the pin
     volatile uint32_t pv_mismatch_ch[4];  // mismatches per RMT channel
     volatile uint32_t pv_total[4];        // pulses counted at each channel's pin since boot
 };

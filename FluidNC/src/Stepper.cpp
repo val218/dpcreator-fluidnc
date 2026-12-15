@@ -1616,8 +1616,11 @@ static void motion_hang_check(uint32_t now) {
 // thinks any more.
 static uint32_t pv_alarms = 0;
 static void pulse_mismatch_alarm() {
-    log_error("Step pulse check: STEP output " << isr_trace.pv_ch << " sent " << isr_trace.pv_count << " pulse(s) where "
-                                               << isr_trace.pv_expect << " were started - position lost (state " << state_name() << ")");
+    // Net counts: +1 per pulse with the DIR pin HIGH, -1 with it LOW. Off by
+    // an even number with the same total: pulses taken in the wrong direction.
+    log_error("Step pulse check: STEP output " << isr_trace.pv_ch << " counted " << isr_trace.pv_count << " net pulse(s) where "
+                                               << isr_trace.pv_expect << " were started (+ DIR high, - DIR low) - position lost (state "
+                                               << state_name() << ")");
     mc_critical(ExecAlarm::AbortCycle);
 }
 static const NoArgEvent pulseMismatchEvent { pulse_mismatch_alarm };

@@ -119,7 +119,7 @@ namespace Health {
 
         Error cmdHealth(const char* value, AuthenticationLevel auth_level, Channel& out) {
             Now  n = now();
-            char b[200];
+            char b[260];
             // OVERCAP (added at the end, so readers of the older line still parse
             // it): the axes whose max_rate_mm_per_min is above what the step
             // engine runs (boot warning "Stepping: X max_rate_mm_per_min ..."), "-" none
@@ -135,9 +135,10 @@ namespace Health {
             }
             snprintf(b, sizeof(b),
                      "[HEALTH:%c,UNDERRUNS=%u,HANGS=%u,BADPULSE=%u,CAPPED=%u,CRASH24H=%d,CRASHJOB=%d,RAMLOW_KB=%d,POSLOST=%d,POSWHY=%s,SINCE=%s,"
-                     "OVERCAP=%s]\n",
+                     "OVERCAP=%s,UPTIME_S=%u]\n",
                      n.level, unsigned(n.under), unsigned(n.hang), unsigned(n.bad), unsigned(n.capped), n.crash24, int(n.crashjob), n.ram,
-                     int(n.poslost), !n.poslost ? "-" : n.posalarm ? "alarm" : "restart", cleared ? "clear" : "boot", over);
+                     int(n.poslost), !n.poslost ? "-" : n.posalarm ? "alarm" : "restart", cleared ? "clear" : "boot", over,
+                     unsigned(restart_log_uptime_s()));
             out.print(b);
             return Error::Ok;
         }

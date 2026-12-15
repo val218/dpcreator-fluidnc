@@ -32,7 +32,7 @@ open(d + "/native_localfs/config.yaml", "w").write("name: health\nboard: host\na
 g = ["G21 G91"] + ["G1 X%d F600" % (1 if i % 2 == 0 else -1) for i in range(300)] + ["G90", "M2"]
 open(d + "/native_sd/job.nc", "w").write("\n".join(g) + "\n")
 
-KEYS = ["UNDERRUNS", "HANGS", "BADPULSE", "CAPPED", "CRASH24H", "CRASHJOB", "RAMLOW_KB", "POSLOST", "POSWHY", "SINCE", "OVERCAP"]
+KEYS = ["UNDERRUNS", "HANGS", "BADPULSE", "CAPPED", "CRASH24H", "CRASHJOB", "RAMLOW_KB", "POSLOST", "POSWHY", "SINCE", "OVERCAP", "UPTIME_S"]
 fails = []
 
 

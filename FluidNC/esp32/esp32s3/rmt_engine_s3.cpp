@@ -150,7 +150,9 @@ static volatile int32_t _dirReady;            // ... and STEP may rise from here
 // Step pulse check (see the top)
 static const uint32_t PV_EVERY = 64;
 static pinnum_t       _pv_pin[RMT_N_TX_CHANNELS];     // the STEP pin of each counted channel
-static uint16_t       _pv_expect[RMT_N_TX_CHANNELS];  // pulses started since the last comparison
+static int16_t        _pv_expect[RMT_N_TX_CHANNELS];  // pulses started since the last comparison: +1 with the DIR pin HIGH, -1 LOW
+static pinnum_t       _pv_dir[RMT_N_TX_CHANNELS];     // the channel's motor's DIR pin, INVALID_PINNUM if none
+static bool           _pv_dirlvl[RMT_N_TX_CHANNELS];  // the level last written to it
 static uint32_t       _pv_pass = 0;
 
 
@@ -240,11 +242,38 @@ static void pv_set_filter(uint32_t ch) {
 // The channel's STEP pad is also read back (input enabled on the output pad)
 // into PCNT unit ch, which counts its active edges. Set again at every motion
 // start (start_timer()), in case anything re-configured the pad.
+// The control input is the motor's DIR pad, also read back: the count goes
+// up with DIR HIGH and down with DIR LOW at each STEP edge, so a step taken
+// with DIR on the wrong level is a mismatch too (each one is 2 off in the
+// net count). The level is read from the pad here, at each motion start.
 static void pv_connect(uint32_t ch) {
     gpio_input_enable(gpio_num_t(_pv_pin[ch]));
     const auto& sig = pcnt_periph_signals.groups[0].units[ch].channels[0];
     esp_rom_gpio_connect_in_signal(_pv_pin[ch], sig.pulse_sig, false);
-    esp_rom_gpio_connect_in_signal(GPIO_MATRIX_CONST_ZERO_INPUT, sig.control_sig, false);
+    if (_pv_dir[ch] != INVALID_PINNUM) {
+        gpio_input_enable(gpio_num_t(_pv_dir[ch]));
+        esp_rom_gpio_connect_in_signal(_pv_dir[ch], sig.control_sig, false);
+        _pv_dirlvl[ch] = gpio_get_level(gpio_num_t(_pv_dir[ch]));
+        pcnt_ll_set_level_action(&PCNT, ch, 0, PCNT_CHANNEL_LEVEL_ACTION_KEEP, PCNT_CHANNEL_LEVEL_ACTION_INVERSE);
+    } else {
+        esp_rom_gpio_connect_in_signal(GPIO_MATRIX_CONST_ONE_INPUT, sig.control_sig, false);
+        _pv_dirlvl[ch] = true;  // no DIR pin: always counted up
+        pcnt_ll_set_level_action(&PCNT, ch, 0, PCNT_CHANNEL_LEVEL_ACTION_KEEP, PCNT_CHANNEL_LEVEL_ACTION_KEEP);
+    }
+}
+
+static void bind_dir(uint32_t step_id, pinnum_t dir_pin) {
+    if (step_id < RMT_ID) {
+        return;
+    }
+    uint32_t ch = step_id - RMT_ID;
+    if (ch >= RMT_N_TX_CHANNELS || !(isr_trace.pv_on & (1u << ch))) {
+        return;
+    }
+    _pv_dir[ch] = dir_pin;
+    pv_connect(ch);
+    pcnt_ll_clear_count(&PCNT, ch);
+    _pv_expect[ch] = 0;
 }
 
 static void pv_init(uint32_t ch, pinnum_t pin, bool inverted) {
@@ -260,7 +289,7 @@ static void pv_init(uint32_t ch, pinnum_t pin, bool inverted) {
     auto inc  = PCNT_CHANNEL_EDGE_ACTION_INCREASE;
     auto hold = PCNT_CHANNEL_EDGE_ACTION_HOLD;
     pcnt_ll_set_edge_action(&PCNT, ch, 0, inverted ? hold : inc, inverted ? inc : hold);
-    pcnt_ll_set_level_action(&PCNT, ch, 0, PCNT_CHANNEL_LEVEL_ACTION_KEEP, PCNT_CHANNEL_LEVEL_ACTION_KEEP);
+    _pv_dir[ch] = INVALID_PINNUM;  // until bind_dir(); pv_connect() sets the level action
     pcnt_ll_set_edge_action(&PCNT, ch, 1, hold, hold);
     pcnt_ll_set_level_action(&PCNT, ch, 1, PCNT_CHANNEL_LEVEL_ACTION_KEEP, PCNT_CHANNEL_LEVEL_ACTION_KEEP);
     pcnt_ll_set_high_limit_value(&PCNT, ch, 32767);
@@ -282,18 +311,16 @@ static void IRAM_ATTR pv_check() {
         if (!(on & (1u << ch))) {
             continue;
         }
-        int32_t  cnt = pcnt_ll_get_count(&PCNT, ch);
-        uint16_t exp = _pv_expect[ch];
-        if (cnt != int32_t(exp)) {
+        int32_t cnt = pcnt_ll_get_count(&PCNT, ch);
+        int32_t exp = _pv_expect[ch];
+        if (cnt != exp) {
             isr_trace.pv_ch              = ch;
             isr_trace.pv_expect          = exp;
             isr_trace.pv_count           = cnt;
             isr_trace.pv_mismatch_ch[ch] = isr_trace.pv_mismatch_ch[ch] + 1;
             isr_trace.pv_mismatch        = isr_trace.pv_mismatch + 1;
         }
-        if (cnt > 0) {
-            isr_trace.pv_total[ch] = isr_trace.pv_total[ch] + uint32_t(cnt);  // the sustained rate ($SST)
-        }
+        isr_trace.pv_total[ch] = isr_trace.pv_total[ch] + uint32_t(cnt < 0 ? -cnt : cnt);  // the sustained rate ($SST)
         pcnt_ll_clear_count(&PCNT, ch);
         _pv_expect[ch] = 0;
     }
@@ -393,6 +420,11 @@ static void IRAM_ATTR set_dir_pin(pinnum_t pin, bool level) {
         spin_bounded(_rmtPulseEnd, max_busy_ticks());
     }
     gpio_write(pin, level);
+    for (uint32_t ch = 0; ch < _n_channels; ch++) {
+        if (_pv_dir[ch] == pin) {
+            _pv_dirlvl[ch] = level;  // the step pulse check's expected direction
+        }
+    }
 }
 
 // Some drivers need time between a DIR change and the next STEP edge
@@ -493,7 +525,7 @@ static void IRAM_ATTR set_step_pin(pinnum_t id, bool level) {
     // stores (the WT bits self-clear), no read-modify-write.
     RMT.chnconf0[ch].val = _conf0_rewind[ch];
     RMT.chnconf0[ch].val = _conf0_start[ch];
-    _pv_expect[ch]       = _pv_expect[ch] + 1;
+    _pv_expect[ch]       = int16_t(_pv_expect[ch] + (_pv_dirlvl[ch] ? 1 : -1));
     _stepped_rmt         = true;
 }
 
@@ -586,7 +618,8 @@ static step_engine_t engine = {
     set_timer_ticks,
     start_timer,
     stop_timer,
-    NULL
+    NULL,
+    bind_dir,
 };
 
 REGISTER_STEP_ENGINE(RMT, &engine);
