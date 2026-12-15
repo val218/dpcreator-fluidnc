@@ -154,12 +154,15 @@ try:
     # Clients ask only when the machine is not in Run: hold it, as the pendant would
     time.sleep(0.5)
     send("!")
-    held = wait_state("Hold:1", 5)
+    held = wait_state("Hold", 5)
     check(held, "job: held")
     l = ask("$Health/Job", r"^\[HEALTH_JOB:")
     check(l is not None and "STATE=running" in l, "job: running while held (%s)" % l)
     if l and "STATE=running" in l:
         job_level_ok(l, "job running")
+    # Resume is ignored while the hold still decelerates (Hold:1): a client
+    # resumes once the hold is complete (Hold:0), so wait for that first
+    check(wait_state("Hold:0", 5), "job: hold complete")
     send("~")
     check(wait_state("Run", 5), "job: resumed")
     time.sleep(0.3)
