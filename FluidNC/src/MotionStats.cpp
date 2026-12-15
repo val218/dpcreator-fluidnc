@@ -377,8 +377,9 @@ namespace MotionStats {
                 return Error::InvalidValue;
             }
             char     b[320];
-            bool     measured     = false;
-            uint32_t engine_limit = engineLimit(&measured);
+            bool        measured     = false;
+            const char* limit_from   = "theory";
+            uint32_t    engine_limit = engineLimit(&measured, &limit_from);
             // ENGINE_LIMIT: what the engine manages - the theory (pulse and
             // direction times) until enough ISR passes are measured, then the
             // lower of the theory and 85 % of 1e6 / ISR_AVG_US. LIMIT_FROM says which.
@@ -386,7 +387,7 @@ namespace MotionStats {
             // (ISR timing, late entries, pulses, step spacing, gaps)
             snprintf(b, sizeof(b), "[STEP:ENGINE=%s,PULSE_US=%u,DIR_US=%u,ENGINE_LIMIT=%u,THEORY_LIMIT=%u,LIMIT_FROM=%s,SCURVE=%s,PULSE_NS=%u,DIAG=%d]\n",
                      engineName(), unsigned(Machine::Stepping::_pulseUsecs), unsigned(Machine::Stepping::_directionDelayUsecs),
-                     unsigned(engine_limit), unsigned(Machine::Stepping::maxPulsesPerSec()), measured ? "measured" : "theory",
+                     unsigned(engine_limit), unsigned(Machine::Stepping::maxPulsesPerSec()), limit_from,
                      scurveMode() == 2 ? "Full" : scurveMode() == 1 ? "Light" : "Off", unsigned(Machine::Stepping::pulseNs()),
                      int(DPC_STEP_DIAG));
             out.print(b);
@@ -633,25 +634,47 @@ namespace MotionStats {
     bool     recoverySaves() { return !recSave || recSave->get() != 0; }
     uint32_t recoveryIntervalMs() { return uint32_t(recInterval ? recInterval->get() : 5) * 1000u; }
 
-    uint32_t engineLimit(bool* measured) {
-        uint32_t theory = Machine::Stepping::_engine ? Machine::Stepping::maxPulsesPerSec() : 0;
-        uint32_t passes = isr_passes;
-        uint64_t sum    = isr_sum_ticks;
-        bool     m      = false;
-        uint32_t lim    = theory;
+    // The rate the planner lets the engine run at (CAP_RATE): the shortest
+    // step ISR period (Stepper.cpp: Timed's margin, RMT's RMT_PASS_NS).
+    uint32_t capRate() { return min_period_us > 0 ? uint32_t(1e6f / min_period_us) : 0; }
+
+    // What the engine really does: the lowest of the theory (pulse and
+    // direction times), the measured ISR (once enough passes are measured)
+    // and the planner's cap. *from says which ("theory", "measured", "cap").
+    uint32_t engineLimit(bool* measured, const char** from) {
+        uint32_t    theory = Machine::Stepping::_engine ? Machine::Stepping::maxPulsesPerSec() : 0;
+        uint32_t    passes = isr_passes;
+        uint64_t    sum    = isr_sum_ticks;
+        bool        m      = false;
+        uint32_t    lim    = theory;
+        const char* f      = "theory";
         if (passes >= MEASURED_PASSES && sum && ticks_per_us) {
             float    avg_us = float(double(sum) / passes) / float(ticks_per_us);
             uint32_t meas   = avg_us > 0 ? uint32_t(0.85f * 1000000.0f / avg_us) : 0;
             if (meas && (!lim || meas < lim)) {
                 lim = meas;
+                f   = "measured";
             }
             m = true;
+        }
+        uint32_t cap = capRate();
+        if (cap && (!lim || cap < lim)) {
+            lim = cap;
+            f   = "cap";
         }
         if (measured) {
             *measured = m;
         }
+        if (from) {
+            *from = f;
+        }
         return lim;
     }
+
+    // Axes whose max_rate_mm_per_min needs more steps/s than engineLimit():
+    // their G0 and top feeds run capped ($Health OVERCAP, Y)
+    static AxisMask over_mask = 0;
+    AxisMask        overCapAxes() { return over_mask; }
 
     void poll() {
         static uint32_t lastCheck = 0, lastSig = 0;
@@ -674,21 +697,28 @@ namespace MotionStats {
             sig     = (sig ^ need[a]) * 16777619u;
         }
         sig |= 1;
-        bool     measured = false;
-        uint32_t limit    = engineLimit(&measured);
+        bool        measured = false;
+        const char* from     = "theory";
+        uint32_t    limit    = engineLimit(&measured, &from);
+        sig                  = (sig ^ limit) * 16777619u | 1;  // the cap is known only after Stepper::init()
         // checked at boot, after a setting change, and when the limit becomes measured
         if (sig == lastSig && measured == wasMeasured) {
             return;
         }
         lastSig     = sig;
         wasMeasured = measured;
+        AxisMask over = 0;
         for (axis_t a = X_AXIS; a < n_axis && a < MAX_N_AXIS; ++a) {
             if (limit && need[a] > limit) {
-                log_warn("Stepping: " << Axes::axisName(a) << " needs " << need[a] << " steps/s at max_rate_mm_per_min, the "
-                                      << engineName() << " step engine manages about " << limit << " ("
-                                      << (measured ? "measured" : "theory") << ") - lower max_rate_mm_per_min or steps_per_mm");
+                set_bitnum(over, a);
+                auto     ax  = config->_axes->_axis[a];
+                uint32_t mmm = ax && ax->_stepsPerMm > 0 ? uint32_t(limit * 60.0f / ax->_stepsPerMm) : 0;
+                log_warn("Stepping: " << Axes::axisName(a) << " max_rate_mm_per_min needs " << need[a] << " steps/s, the " << engineName()
+                                      << " step engine runs at most " << limit << " (" << from << "): its moves are capped to about "
+                                      << mmm << " mm/min - lower max_rate_mm_per_min or steps_per_mm");
             }
         }
+        over_mask = over;
     }
 
     void make_settings() {

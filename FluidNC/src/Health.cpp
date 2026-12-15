@@ -8,6 +8,7 @@
 #include "Settings.h"             // UserCommand
 #include "Channel.h"
 #include "System.h"           // sys.state(): nothing is worked out while moving
+#include "Machine/MachineConfig.h"  // Axes: OVERCAP axis names
 
 #include <cstdio>
 #include <cstring>
@@ -86,6 +87,7 @@ namespace Health {
             uint32_t under, hang, bad, capped;
             int      crash24, ram;
             bool     crashjob, poslost, posalarm;
+            AxisMask overcap;
             char     level;
         };
 
@@ -98,13 +100,14 @@ namespace Health {
             n.crash24  = crashes_24h();
             n.ram      = ram_low_kb();
             n.crashjob = restart_log_crashed_in_job();
+            n.overcap  = MotionStats::overCapAxes();  // a max rate the engine cannot step: its moves run capped
             n.poslost  = DpcPosition::lost_axes() != 0;
             n.posalarm = DpcPosition::lost_by_alarm();
             // Position lost since the power-on / restart is expected (every
             // axis until homed or zeroed): Y. Lost by an alarm: R.
             if (n.under || n.hang || n.bad || n.crashjob || n.crash24 >= 2 || n.posalarm) {
                 n.level = 'R';
-            } else if (n.capped || (n.ram >= 0 && n.ram < 10) || n.crash24 == 1 || n.poslost) {
+            } else if (n.capped || n.overcap || (n.ram >= 0 && n.ram < 10) || n.crash24 == 1 || n.poslost) {
                 n.level = 'Y';
             } else {
                 n.level = 'G';
@@ -117,10 +120,24 @@ namespace Health {
         Error cmdHealth(const char* value, AuthenticationLevel auth_level, Channel& out) {
             Now  n = now();
             char b[200];
+            // OVERCAP (added at the end, so readers of the older line still parse
+            // it): the axes whose max_rate_mm_per_min is above what the step
+            // engine runs (boot warning "Stepping: X max_rate_mm_per_min ..."), "-" none
+            char over[MAX_N_AXIS + 2] = "-";
+            if (n.overcap) {
+                int k = 0;
+                for (axis_t a = X_AXIS; a < Machine::Axes::_numberAxis && k < MAX_N_AXIS; ++a) {
+                    if (bitnum_is_true(n.overcap, a)) {
+                        over[k++] = Machine::Axes::axisName(a)[0];
+                    }
+                }
+                over[k] = 0;
+            }
             snprintf(b, sizeof(b),
-                     "[HEALTH:%c,UNDERRUNS=%u,HANGS=%u,BADPULSE=%u,CAPPED=%u,CRASH24H=%d,CRASHJOB=%d,RAMLOW_KB=%d,POSLOST=%d,POSWHY=%s,SINCE=%s]\n",
+                     "[HEALTH:%c,UNDERRUNS=%u,HANGS=%u,BADPULSE=%u,CAPPED=%u,CRASH24H=%d,CRASHJOB=%d,RAMLOW_KB=%d,POSLOST=%d,POSWHY=%s,SINCE=%s,"
+                     "OVERCAP=%s]\n",
                      n.level, unsigned(n.under), unsigned(n.hang), unsigned(n.bad), unsigned(n.capped), n.crash24, int(n.crashjob), n.ram,
-                     int(n.poslost), !n.poslost ? "-" : n.posalarm ? "alarm" : "restart", cleared ? "clear" : "boot");
+                     int(n.poslost), !n.poslost ? "-" : n.posalarm ? "alarm" : "restart", cleared ? "clear" : "boot", over);
             out.print(b);
             return Error::Ok;
         }

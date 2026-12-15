@@ -13,6 +13,7 @@
 #pragma once
 
 #include "Platform.h"  // IRAM_ATTR
+#include "Types.h"     // AxisMask
 #include <cstdint>
 
 namespace MotionStats {
@@ -25,7 +26,9 @@ namespace MotionStats {
     // step engine manages (at boot, after a setting change, once a measured limit exists)
     void poll();
     // the step engine's limit, steps/s: min(theory, 0.85 x 1e6 / ISR_AVG_US once measured)
-    uint32_t engineLimit(bool* measured = nullptr);
+    uint32_t engineLimit(bool* measured = nullptr, const char** from = nullptr);  // theory / measured / planner cap, the lowest
+    uint32_t capRate();                                                          // the planner's cap (CAP_RATE)
+    AxisMask overCapAxes();                                                      // axes whose max rate needs more than engineLimit()
 
     // From the segment generator (main / protocol task): one segment of n step
     // events (dominant axis) over dt minutes, at speed mm/min.
