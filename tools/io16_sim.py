@@ -95,11 +95,14 @@ class IO16:
                 self.utf += bytes([b])
                 need = 2 if self.utf[0] < 0xE0 else 3 if self.utf[0] < 0xF0 else 4
                 if len(self.utf) == need:
-                    c = ord(self.utf.decode("utf-8", "replace"))
+                    # An invalid sequence (noise, a stray byte) decodes to more
+                    # than one replacement character: take each one
+                    text = self.utf.decode("utf-8", "replace")
                     self.utf = b""
                     if self.line[:1] in (b"<", b"[") and not self.line.endswith((b">", b"]")):
                         continue  # a non-ASCII letter inside a text line
-                    self.codepoint(c)
+                    for ch in text:
+                        self.codepoint(ord(ch))
                 continue
             if b in (10, 13):
                 if self.line:
