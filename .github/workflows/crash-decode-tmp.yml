@@ -17,13 +17,13 @@ jobs:
           path: elf
       - name: toolchain
         run: |
-          curl -sL -o tc.tar.xz https://github.com/espressif/esp-idf/releases/download/v5.1/xtensa-esp32s3-elf-13.2.0_20230928-linux-amd64.tar.xz
-          mkdir tc && tar -xf tc.tar.xz -C tc
-          echo "BIN=$(find tc -type d -name bin | head -1)" >> $GITHUB_ENV
+          sudo apt-get install -y -qq binutils-multiarch >/dev/null
+          A2L=$(ls /usr/bin/*addr2line* | tr '\n' ' '); echo "$A2L"
+          echo "A2L=/usr/bin/addr2line" >> $GITHUB_ENV
       - name: decode
         run: |
           ls -R elf | head -30
           E=$(find elf -name '*.elf' | grep -v diag | head -1); echo "ELF=$E"
           for f in $(find elf -name '*.elf'); do echo "== $f"; done
           A="0x4037f494 0x4037f45c 0x403865fc 0x421980be 0x421980f3 0x421981ce 0x42052d00 0x42050f2e 0x420b35b8 0x420b5650 0x421b73f6 0x4200f265 0x4200f538 0x4200f8f5 0x4200f265 0x4200f4b4 0x420b5c35 0x4200f3f6 0x4200f4e4 0x420b5dac 0x4200f3f6 0x4200f4e4 0x4200f265 0x4200f6e8 0x4200f4e4 0x4200f265 0x4200f610 0x42010262 0x42012ca8 0x42012e40"
-          for f in $(find elf -name '*.elf'); do echo "######## $f"; $BIN/xtensa-esp32s3-elf-addr2line -e $f -f -C -i -p $A; done
+          for f in $(find elf -name '*.elf'); do echo "######## $f"; file $f; $A2L -e $f -f -C -i -p $A; done
