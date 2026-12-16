@@ -13,6 +13,7 @@
 #    include "SettingsDefinitions.h"
 #    include "Limit.h"
 #    include "Protocol.h"
+#    include "NutsBolts.h"  // delay_ms
 #    include "System.h"
 #    include "Driver/Console.h"
 #    include "MotionControl.h"
@@ -209,9 +210,39 @@ void setup() {
     FwUpdate::setup_done();  // the self-test 60 s after a new firmware's first start checks this
 }
 
+// An exception out of the main loop (an assertion, std::bad_alloc when
+// internal RAM ran out) used to put the machine in ConfigAlarm without
+// stopping the motion already queued, and a second one at any later time -
+// a week later - stalled the board for good (while (1) {}). Now it stops
+// motion the way a reset does (Stepper::reset() and an alarm if it was
+// moving: the job cannot be trusted past that point), says why, and runs
+// on. Only repeated failures (3 within a minute) lock the machine in
+// ConfigAlarm, which still answers and can be restarted.
+static void loop_failed(const char* what) {
+    static uint32_t first_ms = 0;
+    static int      recent   = 0;
+    uint32_t        now      = millis();
+    if (recent == 0 || now - first_ms > 60000) {
+        first_ms = now;
+        recent   = 0;
+    }
+    ++recent;
+    if (recent > 3) {
+        delay_ms(1000);  // failing on every pass: no log storm, the board stays reachable
+        return;
+    }
+    try {
+        protocol_send_event(&rtResetEvent);  // first thing on the next pass
+        if (recent >= 3) {
+            log_config_error("Critical error in loop(): " << what << " (" << recent << " within a minute) - restart the controller");
+        } else {
+            log_error("Critical error in loop(): " << what << " - motion stopped");
+        }
+    } catch (...) {}
+}
+
 void loop() {
     vTaskPrioritySet(NULL, 2);
-    static size_t tries = 0;
     try {
         // Start the main loop. Processes program inputs and executes them.
         // This can exit on a system abort condition, in which case loop()
@@ -219,23 +250,9 @@ void loop() {
         // throw that is caught and handled below.
         protocol_main_loop();
     } catch (std::exception& ex) {
-        // If an assertion fails, we display a message and restart.
-        // This could result in repeated restarts if the assertion
-        // happens before waiting for input, but that is unlikely
-        // because the code in reset_variables() and the code
-        // that precedes the input loop has few configuration
-        // dependencies.  The safest approach would be to set
-        // a "reconfiguration" flag and redo the configuration
-        // step, but that would require combining setup()
-        // and loop() into a single control flow, and it would
-        // require careful teardown of the existing configuration
-        // to avoid memory leaks. It is probably worth doing eventually.
-        log_config_error("Critical error in loop(): " << ex.what());
-    }
-    // sys.abort is a user-initiated exit via ^x so we don't limit the number of occurrences
-    if (!sys.abort() && ++tries > 1) {
-        log_info("Stalling due to too many failures");
-        while (1) {}
+        loop_failed(ex.what());
+    } catch (...) {
+        loop_failed("unknown exception");
     }
 }
 #endif

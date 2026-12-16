@@ -15,6 +15,7 @@
 #include "Automation.h"
 #include "Event.h"
 
+#include <atomic>
 #include <climits>      // UINT_MAX
 #include <string_view>  // std::string_view (single-block line preview)
 
@@ -1655,16 +1656,73 @@ void protocol_init() {
     cmd_queue     = xQueueCreate(CMD_QUEUE_DEPTH, sizeof(LineItem));
 }
 
+// The event queue holds 50. A burst - override keys or an MPG sending
+// overrides while the protocol task is busy, a bouncing input - could fill it,
+// and a full queue used to drop the newest event silently: a reset, a feed
+// hold or an alarm among them. The events that must never be lost are kept
+// in a slot of their own when the queue is full (the latest of each; for an
+// event with an argument, the latest argument) and run first at the next
+// pass, safest first: reset, fault, limit, alarm, door, cycle stop, cycle
+// start, then feed hold - so a hold always wins over a start that came with
+// it. Other events (overrides, reports) are counted and reported.
+#if __has_include(<esp_attr.h>)
+#    include <esp_attr.h>
+#endif
+#ifndef DRAM_ATTR
+#    define DRAM_ATTR
+#endif
+namespace {
+    enum Keep : uint8_t { K_RESET, K_FAULT, K_LIMIT, K_ALARM, K_DOOR, K_STOP, K_START, K_HOLD, K_N };
+    std::atomic<bool>     kept[K_N];
+    std::atomic<void*>    kept_arg[K_N];
+    std::atomic<bool>     any_kept { false };
+    std::atomic<uint32_t> events_dropped { 0 };
+
+    // Read from interrupts, so in internal RAM (flash may be busy then)
+    DRAM_ATTR const Event* const keep_event[K_N] = { &rtResetEvent,    &faultPinEvent,   &limitEvent,      &alarmEvent,
+                                           &safetyDoorEvent, &cycleStopEvent, &cycleStartEvent, &feedHoldEvent };
+
+    void IRAM_ATTR keep_or_count(const Event* evt, void* arg) {
+        for (int k = 0; k < K_N; ++k) {
+            if (keep_event[k] == evt) {
+                kept_arg[k].store(arg);
+                kept[k].store(true);
+                any_kept.store(true);
+                return;
+            }
+        }
+        events_dropped.fetch_add(1);
+    }
+}
+
 void IRAM_ATTR protocol_send_event_from_ISR(const Event* evt, void* arg) {
     EventItem item { evt, arg };
-    xQueueSendFromISR(event_queue, &item, NULL);
+    if (xQueueSendFromISR(event_queue, &item, NULL) != pdTRUE) {
+        keep_or_count(evt, arg);
+    }
 }
 void protocol_send_event(const Event* evt, void* arg) {
     EventItem item { evt, arg };
-    xQueueSend(event_queue, &item, 0);
+    if (xQueueSend(event_queue, &item, 0) != pdTRUE) {
+        keep_or_count(evt, arg);
+    }
 }
 void protocol_handle_events() {
     feed_watchdog();
+    if (any_kept.exchange(false)) {
+        for (int k = 0; k < K_N; ++k) {
+            if (kept[k].exchange(false)) {
+                keep_event[k]->run(kept_arg[k].load());
+                feed_watchdog();
+            }
+        }
+    }
+    static uint32_t reported = 0;
+    uint32_t        dropped  = events_dropped.load();
+    if (dropped != reported) {
+        log_warn("Event queue full: " << (dropped - reported) << " event(s) dropped (overrides or reports; stop, hold, reset and alarms are kept)");
+        reported = dropped;
+    }
     EventItem item;
     while (xQueueReceive(event_queue, &item, 0)) {
         item.event->run(item.arg);

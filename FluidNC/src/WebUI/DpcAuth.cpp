@@ -1,4 +1,5 @@
 // DpcAuth.cpp - see DpcAuth.h
+#include "../FilesLock.h"  // no flash writes while a job runs
 #include "DpcAuth.h"
 
 #include "Channel.h"
@@ -113,6 +114,11 @@ namespace {
     void save_clock() {
         uint32_t t = now_min();
         if (t == clockSaved) return;
+        // An NVS write can erase a flash page, which halts both cores' flash
+        // access for tens of ms: not while a job runs or the machine moves.
+        // The 10-minute timer tries again; the clock only has to survive a
+        // restart roughly.
+        if (files_locked()) return;
         nvs_handle_t h;
         if (nvs_open(NS, NVS_READWRITE, &h) != ESP_OK) return;
         if (nvs_set_u32(h, "clock", t) == ESP_OK && nvs_commit(h) == ESP_OK) clockSaved = t;

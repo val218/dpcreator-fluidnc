@@ -154,16 +154,39 @@ namespace Spindles {
                 _syncing = false;
                 return;
             }
-            // This runs on the protocol task, which is subscribed to the task
-            // watchdog, and a spinup that keeps making progress can hold us here
-            // well past the TWDT timeout.  Each wait below is bounded at 3 s,
-            // under the 5 s timeout, so feeding once per pass is enough.
-            feed_watchdog();
-            if (!xQueueReceive(VFD::VFDProtocol::vfd_speed_queue, &_sync_dev_speed, 3000)) {
+            // This runs on the protocol task. A drive that ramps slowly holds
+            // us here for its whole ramp, so wait for its answer in short
+            // slices and handle realtime events between them, as dwell_ms()
+            // does: a reset or feed hold during spin-up acts at once instead
+            // of after the ramp. Still 3 s without an answer is an alarm.
+            bool       got        = false;
+            TickType_t wait_start = xTaskGetTickCount();
+            while (!got) {
+                feed_watchdog();
+                got = xQueueReceive(VFD::VFDProtocol::vfd_speed_queue, &_sync_dev_speed, pdMS_TO_TICKS(20));
+                if (got) {
+                    break;
+                }
+                protocol_exec_rt_system();
+                if (sys.abort() || state_is(State::SafetyDoor) || sys.suspend().bit.restartRetract) {
+                    _syncing = false;  // reset, or the door stops the spindle: no speed to wait for
+                    return;
+                }
+                if (_last_override_value != sys.spindle_speed_ovr()) {
+                    break;  // the override changed: the loop condition ends the wait
+                }
+                if ((xTaskGetTickCount() - wait_start) >= pdMS_TO_TICKS(3000)) {
+                    break;
+                }
+            }
+            if (!got && _last_override_value == sys.spindle_speed_ovr()) {
                 mc_critical(ExecAlarm::SpindleControl);
                 log_error(name() << ": spindle did not reach device units " << dev_speed << ". Reported value is " << _sync_dev_speed);
                 _syncing = false;
                 return;
+            }
+            if (!got) {
+                continue;
             }
 
             if (_sync_dev_speed == prev_sync_speed) {
