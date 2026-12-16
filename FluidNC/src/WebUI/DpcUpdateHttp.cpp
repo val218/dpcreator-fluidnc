@@ -11,6 +11,7 @@
 #include "DpcUpdateHttp.h"
 #include "../DpcUp/DpcUpdate.h"
 #include "../Logging.h"
+#include "../FilesLock.h"  // no update staging while a job runs
 
 #include <ESPAsyncWebServer.h>
 
@@ -58,6 +59,11 @@ namespace WebUI {
                     DpcUpdate::stageAbort(_stage);  // an earlier upload that never finished
                 }
                 _err.clear();
+                if (files_locked()) {
+                    _err = FILES_LOCKED_MSG;
+                    _stage  = nullptr;
+                    return;
+                }
                 _stage               = DpcUpdate::stageBegin(filename.c_str(), r->contentLength(), _err);
                 const uint32_t thisG = ++_gen;
                 r->onDisconnect([thisG]() {
@@ -97,6 +103,11 @@ namespace WebUI {
                     DpcUpdate::webuiAbort(_webui);
                 }
                 _err.clear();
+                if (files_locked()) {
+                    _err = FILES_LOCKED_MSG;
+                    _webui  = nullptr;
+                    return;
+                }
                 _webui               = DpcUpdate::webuiBegin(_err);
                 const uint32_t thisG = ++_gen;
                 r->onDisconnect([thisG]() {

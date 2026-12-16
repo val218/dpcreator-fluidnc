@@ -23,6 +23,7 @@
 
 #include "WebDAV.h"
 #include "FsProbe.h"
+#include "FilesLock.h"  // no file changes while a job runs
 #include "FileStream.h"
 #include "HashFS.h"
 #include "Driver/watchdog.h"  // WatchdogSuspend
@@ -386,6 +387,17 @@ bool WebDAV::rejectMacMetadata(AsyncWebServerRequest* request, stdfs::path& path
            (path.filename() == ".DS_Store" || string_util::starts_with_ignore_case(path.filename().string(), "._"));
 }
 
+// Methods that change files: refused while a job runs (FilesLock.h).
+static bool changes_files(WebRequestMethodComposite m) {
+    return m == HTTP_PUT || m == HTTP_MKCOL || m == HTTP_MOVE || m == HTTP_DELETE || m == HTTP_COPY || m == HTTP_PROPPATCH;
+}
+
+// 423 Locked: Windows Explorer and macOS Finder report "in use" instead of
+// retrying the way they do on a 503.
+static void refuse_locked(AsyncWebServerRequest* request) {
+    request->send(423, "text/plain", FILES_LOCKED_MSG);
+}
+
 void WebDAV::handleRequest(AsyncWebServerRequest* request) {
     // Check if handleBody already did the work
     auto state = static_cast<RequestState*>(request->_tempObject);
@@ -405,6 +417,10 @@ void WebDAV::handleRequest(AsyncWebServerRequest* request) {
         delete state;
         request->_tempObject = nullptr;
         return;
+    }
+
+    if (changes_files(request->method()) && files_locked()) {
+        return refuse_locked(request);
     }
 
     // parse the url to a proper path
@@ -520,6 +536,9 @@ void WebDAV::handleBody(AsyncWebServerRequest* request, unsigned char* data, siz
             // parse the url to a proper path
             stdfs::path path { request->url().substring(_url.length()).c_str() };
 
+            if (files_locked()) {
+                return refuse_locked(request);
+            }
             if (rejectMacMetadata(request, path)) {
                 return request->send(403);
             }

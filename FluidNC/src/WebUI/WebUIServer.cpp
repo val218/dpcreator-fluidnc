@@ -58,6 +58,8 @@
 #include <AsyncTCP.h>
 #include "WebDAV.h"
 #include "VizGenerator.h"  // pendant .viz rebuild after SD uploads
+#include "FilesLock.h"     // no uploads while a job runs
+#include "Driver/ram_guard.h"  // ram_info(): the web server's RAM floor
 
 // Upper bound on concurrent WebSocket clients. Each client carries a WSChannel
 // (line-assembly std::string) plus an AsyncWebSocket send queue of up to
@@ -358,6 +360,29 @@ namespace WebUI {
         _headerFilter->keep("Destination");
 
         _webserver->addMiddlewares({ _headerFilter });
+
+        // RAM floor. Each new request (a page load opens ~6 at once, Windows
+        // Explorer keeps re-listing over WebDAV) holds internal RAM while it
+        // runs. Below this, new requests are answered 503 with Retry-After -
+        // browsers and WebDAV clients retry by themselves - so the running
+        // job, the open WebUI/pendant connections and the SPI bus keep what
+        // they need. Commands (feed hold, reset, the WebUI's console) always
+        // pass. Reads only the free-RAM counter: no heap walk.
+        _webserver->addMiddleware([](AsyncWebServerRequest* request, ArMiddlewareNext next) {
+            static constexpr uint32_t WEB_RAM_FLOOR = 32 * 1024;
+            if (ram_info(false).int_free < WEB_RAM_FLOOR) {
+                const String& url = request->url();
+                bool always = url.startsWith("/command") || url.endsWith("_reload") || url == "/did_restart";
+                if (!always) {
+                    AsyncWebServerResponse* r = request->beginResponse(503, "text/plain", "Controller busy, retrying shortly");
+                    r->addHeader("Retry-After", "2");
+                    r->addHeader(T_Cache_Control, T_no_cache);
+                    request->send(r);
+                    return;
+                }
+            }
+            next();
+        });
         // Login (DpcAuth.h): every route needs a session key or the password,
         // except the pages themselves and the login routes. Before any handler,
         // the WebSocket upgrade and WebDAV included.
@@ -1470,7 +1495,10 @@ namespace WebUI {
         } else {
             //Upload start
             //**************
-            if (!index) {  //upload.status == UPLOAD_FILE_START) {
+            if (!index && files_locked()) {
+                _upload_status = UploadStatus::FAILED;
+                pushError(request, ESP_ERROR_UPLOAD, FILES_LOCKED_MSG, 409);
+            } else if (!index) {  //upload.status == UPLOAD_FILE_START) {
                 log_info("Update Firmware");
                 _upload_status = UploadStatus::ONGOING;
                 std::string sizeargname(filename.c_str());
@@ -1664,6 +1692,13 @@ namespace WebUI {
     // File upload
     void WebUI_Server::uploadStart(AsyncWebServerRequest* request, const char* filename, uintmax_t filesize, const Volume& fs) {
         std::error_code ec;
+
+        if (files_locked()) {
+            _upload_status = UploadStatus::FAILED;
+            log_info("Upload refused: a job is running");
+            pushError(request, ESP_ERROR_UPLOAD, FILES_LOCKED_MSG, 409);
+            return;
+        }
 
         // An upload that never finished leaves its file open.  The onDisconnect
         // handler installed below normally closes it, but if that callback is
