@@ -14,13 +14,14 @@
 # 3. Not homed: #<_dpc_safe_z> is 10 mm above the work Z zero, never below the
 #    tool; Park (G53 G0 Z#<_dpc_safe_z>) only goes up. Homed: 0 (the top).
 # 4. Home Z, jog, E-stop while jogging: alarm, |H: empty.
-# 5. Home Z, E-stop while Idle: alarm, |H:Z stays.
+# 5. Home Z, E-stop while Idle: alarm, |H: empty - the R3.1 E-stop cuts the
+#    drives' power, so the position is lost at rest too.
 # 6. A job started before homing, power cut: after homing, the recovery asks
 #    for the zero again (RecoveryReady:rezero); $Job/Zeroed; then ok.
 # 7. A job started after homing Z, power cut: X Y (no homing) need the zero again.
 # 8. Position not trusted: lost at boot / alarm 3, a job refused (error:140),
 #    a macro still runs, homing / G10 L20 (active WCS) / G92 / Trust clear it,
-#    an E-stop at rest does not set it.
+#    an E-stop at rest sets it (alarm 13), and Trust clears it again.
 import os, re, signal, subprocess, sys, threading, time
 
 prog, d = os.path.abspath(sys.argv[1]), sys.argv[2]
@@ -263,12 +264,12 @@ try:
     setpin(ESTOP, True)
     s = pr.wait_state("Alarm", 3)
     check(s.startswith("<Alarm"), "E-stop while Idle: alarm (%s)" % s[:30])
-    check(pr.homed() == "Z", "E-stop while Idle: |H:Z stays (%r)" % pr.homed())
+    check(pr.homed() == "", "E-stop while Idle: |H: with no axes (%r)" % pr.homed())
     setpin(ESTOP, False)
     pr.send("\x18")
     time.sleep(1.0)
     pr.status()
-    check(pr.homed() == "Z", "after the reset: |H:Z (%r)" % pr.homed())
+    check(pr.homed() == "", "after the reset: still not homed (%r)" % pr.homed())
     pr.quit()
 
     # 6. A job started before homing, cut off; homing alone is not enough
@@ -356,10 +357,14 @@ try:
     setpin(ESTOP, True)
     pr.wait_state("Alarm", 3)
     l = pr.ask("$DPC/Position", r"JSON")
-    check('"lost":""' in l, "E-stop at rest: still trusted (%s)" % l)
+    check(l == '[JSON:{"lost":"XYZ","since":"alarm 13"}]', "E-stop at rest: every axis lost, alarm 13 (%s)" % l)
     setpin(ESTOP, False)
     pr.send("\x18")
     time.sleep(1.0)
+    pr.ask("$X", r"^ok|error")
+    pr.ask("$DPC/Position/Trust", r"^ok")
+    l = pr.ask("$DPC/Position", r"JSON")
+    check(l == '[JSON:{"lost":"","since":""}]', "after an E-stop the operator can take the position (Trust) (%s)" % l)
     pr.quit()
 finally:
     setpin(LIMIT, False)
