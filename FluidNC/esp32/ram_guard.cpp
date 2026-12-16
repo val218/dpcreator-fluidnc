@@ -31,6 +31,13 @@ namespace {
     // "free" threshold: how much a healthy board has free is not known for
     // every config, and a guess too high would stop previews for good.
     constexpr size_t TIGHT_LARGEST = 2 * 1024;
+    // While the machine moves there is no largest-block read (a heap walk),
+    // so the reserve is retaken by trying the allocation itself once the
+    // free counter shows this much: TLSF allocates in constant time, so the
+    // attempt costs what any other malloc costs. Without this a reserve spent
+    // during a job stayed out - and the preview paused - until the job ended,
+    // however much RAM came back.
+    constexpr size_t RETAKE_FREE_MOVING = 32 * 1024;
 
     std::atomic<void*>    s_reserve { nullptr };
     std::atomic<uint32_t> s_fails { 0 };
@@ -261,8 +268,14 @@ void ram_guard_poll(bool walk) {
     }
     if (walk) {
         s_tight = !s_reserve.load() || dma_largest < TIGHT_LARGEST;
-    } else if (!s_reserve.load()) {
-        s_tight = true;  // the reserve was spent: tight until a walk shows room again
+    } else {
+        if (!s_reserve.load() && dma_free >= RETAKE_FREE_MOVING) {
+            take_reserve();
+            if (s_reserve.load()) {
+                log_info("Internal RAM recovered (" << dma_free / 1024 << " KB free)");
+            }
+        }
+        s_tight = !s_reserve.load();  // the reserve is out: tight until it is back
     }
 
     uint32_t fails = s_fails.load();
