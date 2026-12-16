@@ -362,18 +362,19 @@ namespace WebUI {
         _webserver->addMiddlewares({ _headerFilter });
 
         // RAM floor: new requests wait (503 + Retry-After: 2, browsers and
-        // WebDAV clients retry by themselves) only while internal RAM is
-        // genuinely tight - the RAM guard's reserve is out (an SPI transfer
-        // could not get RAM: the signal that also pauses previews) or less
-        // than 12 KB is free. In normal running with the WebUI open the R3
-        // has ~30-40 KB free (lowest ~16 KB), so a fixed 32 KB floor (77a09b2a)
-        // refused nearly every page load and the SD list. Commands (feed
-        // hold, reset, the console) always pass. Counters only, no heap walk.
+        // WebDAV clients retry by themselves) only in a real emergency: less
+        // than 10 KB of internal RAM free. The R3 runs at ~23 KB free with the
+        // WebUI open (lowest ~15 KB over a night's soak). A 32 KB floor
+        // (77a09b2a) refused nearly everything; adding "the RAM guard's
+        // reserve is out" (b212aa55) locked the WebUI and the SD card out for
+        // the rest of a job once one SPI transfer had used the reserve.
+        // Commands (feed hold, reset, the console) always pass. Reads only the
+        // free counter: no heap walk.
         _webserver->addMiddleware([](AsyncWebServerRequest* request, ArMiddlewareNext next) {
-            static constexpr uint32_t WEB_RAM_FLOOR = 12 * 1024;
+            static constexpr uint32_t WEB_RAM_FLOOR = 10 * 1024;
             static bool               paused        = false;
             uint32_t                  free_now      = ram_info(false).int_free;
-            bool                      tight         = ram_tight() || free_now < WEB_RAM_FLOOR;
+            bool                      tight         = free_now < WEB_RAM_FLOOR;
             if (tight) {
                 const String& url    = request->url();
                 bool          always = url.startsWith("/command") || url.endsWith("_reload") || url == "/did_restart";

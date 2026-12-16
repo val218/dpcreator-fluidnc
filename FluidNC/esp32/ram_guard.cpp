@@ -37,7 +37,10 @@ namespace {
     // attempt costs what any other malloc costs. Without this a reserve spent
     // during a job stayed out - and the preview paused - until the job ended,
     // however much RAM came back.
-    constexpr size_t RETAKE_FREE_MOVING = 32 * 1024;
+    // 16 KB: the reserve itself (8 KB) plus 8 KB left. The R3 runs at ~23 KB
+    // free with the WebUI open (lowest ~15 KB over a night's soak), so the
+    // first try at 32 KB (570d9395) never retook it during a job.
+    constexpr size_t RETAKE_FREE_MOVING = 16 * 1024;
 
     std::atomic<void*>    s_reserve { nullptr };
     std::atomic<uint32_t> s_fails { 0 };
