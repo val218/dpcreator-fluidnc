@@ -68,6 +68,7 @@
 
 #include <sdkconfig.h>
 #include <esp_attr.h>  // IRAM_ATTR
+#include <freertos/FreeRTOS.h>  // xPortInIsrContext
 #include <soc/soc_caps.h>
 #include <soc/rmt_struct.h>
 #include <soc/gpio_sig_map.h>
@@ -598,8 +599,22 @@ static void IRAM_ATTR start_timer() {
     stepTimerStart();
 }
 
+// Motion ends: compare once more after the last pulse. The check runs every
+// PV_EVERY passes, and the tail of a move (fewer than PV_EVERY passes) used
+// to be cleared uncompared at the next start_timer() - a tail that never
+// left the pin would have gone unseen. Now it is counted here, after the
+// stop: the pulse in flight ends within one pulse + lead. Only for the
+// step ISR's own end of motion: a stop from a task (reset, abort) already
+// marks the position lost, and could race a pass already under way.
 static void IRAM_ATTR stop_timer() {
     stepTimerStop();
+    if (isr_trace.pv_on && xPortInIsrContext()) {
+        if (_rmtPulseActive) {
+            spin_bounded(_rmtPulseEnd, max_busy_ticks());
+        }
+        _pv_pass = 0;
+        pv_check();
+    }
 }
 
 // clang-format off
