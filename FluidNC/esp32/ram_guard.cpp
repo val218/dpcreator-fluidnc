@@ -6,9 +6,14 @@
 #include "Driver/ram_guard.h"
 #include "CrashTrail.h"
 #include "Logging.h"
+#include "Report.h"            // state_name(): the low point's context
+#include "Job.h"               // Job::active()
+#include "FluidPath.h"         // sd_users()
+#include "WebUI/WSChannel.h"   // WebUI clients connected
 
 #include <Arduino.h>  // millis
 #include <atomic>
+#include <cstdint>  // UINT32_MAX
 #include <cstdio>
 #include <esp_attr.h>
 #include <esp_heap_caps.h>
@@ -26,6 +31,16 @@ namespace {
     // "free" threshold: how much a healthy board has free is not known for
     // every config, and a guess too high would stop previews for good.
     constexpr size_t TIGHT_LARGEST = 2 * 1024;
+    // While the machine moves there is no largest-block read (a heap walk),
+    // so the reserve is retaken by trying the allocation itself once the
+    // free counter shows this much: TLSF allocates in constant time, so the
+    // attempt costs what any other malloc costs. Without this a reserve spent
+    // during a job stayed out - and the preview paused - until the job ended,
+    // however much RAM came back.
+    // 16 KB: the reserve itself (8 KB) plus 8 KB left. The R3 runs at ~23 KB
+    // free with the WebUI open (lowest ~15 KB over a night's soak), so the
+    // first try at 32 KB (570d9395) never retook it during a job.
+    constexpr size_t RETAKE_FREE_MOVING = 16 * 1024;
 
     std::atomic<void*>    s_reserve { nullptr };
     std::atomic<uint32_t> s_fails { 0 };
@@ -52,6 +67,29 @@ namespace {
     bool                   s_have_prev = false;
 
     constexpr uint32_t CAP_INT = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
+
+    // The internal RAM low point with what was going on (R3, 16 Dec 2026:
+    // lowest 7 KB during a night run, cause unknown - the IDF keeps only the
+    // number). Sampled on every protocol-loop pass (one counter read); a new
+    // low records the context. Dips shorter than a pass on another task can
+    // be missed: the IDF's exact lowest is still reported next to it.
+    struct LowSeen {
+        uint32_t free  = UINT32_MAX;
+        uint32_t up_ms = 0;
+        char     ctx[120] {};
+    } s_low;
+
+    void low_sample() {
+        uint32_t f = heap_caps_get_free_size(CAP_INT);
+        if (f >= s_low.free) {
+            return;
+        }
+        s_low.free  = f;
+        s_low.up_ms = millis();
+        snprintf(s_low.ctx, sizeof(s_low.ctx), "%s%s, %u WebUI client(s), SD %s, last command \"%s\"", state_name(),
+                 Job::active() ? " (job)" : "", unsigned(WebUI::WSChannels::count()), sd_users() > 0 ? "in use" : "idle",
+                 crash_trail_last());
+    }
     constexpr uint32_t CAP_DMA = MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA;
 
     void take_reserve() {
@@ -208,6 +246,7 @@ void ram_guard_init() {
 }
 
 void ram_guard_poll(bool walk) {
+    low_sample();
     uint32_t now = millis();
     if (now - s_last_poll_ms < 1000) {
         return;
@@ -232,8 +271,14 @@ void ram_guard_poll(bool walk) {
     }
     if (walk) {
         s_tight = !s_reserve.load() || dma_largest < TIGHT_LARGEST;
-    } else if (!s_reserve.load()) {
-        s_tight = true;  // the reserve was spent: tight until a walk shows room again
+    } else {
+        if (!s_reserve.load() && dma_free >= RETAKE_FREE_MOVING) {
+            take_reserve();
+            if (s_reserve.load()) {
+                log_info("Internal RAM recovered (" << dma_free / 1024 << " KB free)");
+            }
+        }
+        s_tight = !s_reserve.load();  // the reserve is out: tight until it is back
     }
 
     uint32_t fails = s_fails.load();
@@ -288,8 +333,8 @@ std::string ram_report(bool walk) {
     } else {
         snprintf(largest, sizeof(largest), "not read (moving)");
     }
-    char b[220];
-    snprintf(b,
+    char b[400];
+    int  n = snprintf(b,
              sizeof(b),
              "internal %u KB free (lowest %u KB), largest block %s, DMA %u KB, PSRAM %u KB, DMA alloc fails %u (saved %u, static %u), reserve %s",
              (unsigned)(i.int_free / 1024),
@@ -301,6 +346,10 @@ std::string ram_report(bool walk) {
              (unsigned)i.rescued,
              (unsigned)pool_hits(),
              i.reserve_held ? "held" : "in use");
+    if (s_low.up_ms && n > 0 && n < int(sizeof(b))) {
+        snprintf(b + n, sizeof(b) - n, "; lowest seen %u KB at up %us: %s", unsigned(s_low.free / 1024), unsigned(s_low.up_ms / 1000),
+                 s_low.ctx);
+    }
     return b;
 }
 

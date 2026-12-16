@@ -4,7 +4,7 @@ on:
   push:
     # bt-decode: a copy of a released commit plus .github/backtrace.txt, to
     # decode a crash backtrace against that build (see the Decode step)
-    branches: [ fluidnc-4.1.1-w5500, bt-decode, flash16m ]
+    branches: [ fluidnc-4.1.1-w5500, bt-decode, flash16m, sd-absent ]
   workflow_dispatch:
     inputs:
       backtrace:
@@ -236,6 +236,18 @@ jobs:
       # Plain downloads, no GitHub login and no zip: Actions artifacts need a
       # login (other browsers show "page missing") and zipped firmware is
       # often blocked by browsers. Replaced on every push.
+      - name: TEMP publish test build "sd-absent-test"
+        if: github.ref == 'refs/heads/sd-absent'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          SHORT=$(git rev-parse --short HEAD)
+          echo "$SHORT $(git log -1 --format=%s)" > out/version.txt
+          gh release delete sd-absent-test -y --cleanup-tag || true
+          gh release create sd-absent-test out/* --prerelease --target "$GITHUB_SHA" \
+            --title "TEST sd-absent ($SHORT) - not for customers" \
+            --notes "Test build of branch sd-absent: SPI bus interrupt on core 0, SD card fixes. R3: r3-16m-firmware.bin.sig in the WebUI's System update (keeps config.yaml)."
+
       - name: Publish as release "w5500-latest"
         if: github.ref == 'refs/heads/fluidnc-4.1.1-w5500'
         env:

@@ -115,6 +115,9 @@ void Stepping::assignMotor(axis_t axis, motor_t motor, pinnum_t step_pin, bool s
     m->blocked               = false;
     m->limited               = false;
     m->driver                = nullptr;
+    if (_engine->bind_dir && dir_pin != INVALID_PINNUM) {
+        _engine->bind_dir(step_pin, dir_pin);  // the step pulse check counts this STEP pin up / down by it
+    }
 
     if (motor == 0 && dir_invert) {
         set_bitnum(direction_mask, axis);

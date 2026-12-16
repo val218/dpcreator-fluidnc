@@ -1,4 +1,5 @@
 // DpcAuth.cpp - see DpcAuth.h
+#include "../FilesLock.h"  // no flash writes while a job runs
 #include "DpcAuth.h"
 
 #include "Channel.h"
@@ -113,12 +114,27 @@ namespace {
     void save_clock() {
         uint32_t t = now_min();
         if (t == clockSaved) return;
+        // An NVS write can erase a flash page, which halts both cores' flash
+        // access for tens of ms: not while a job runs or the machine moves.
+        // The 10-minute timer tries again; the clock only has to survive a
+        // restart roughly.
+        if (files_locked()) return;
         nvs_handle_t h;
         if (nvs_open(NS, NVS_READWRITE, &h) != ESP_OK) return;
         if (nvs_set_u32(h, "clock", t) == ESP_OK && nvs_commit(h) == ESP_OK) clockSaved = t;
         nvs_close(h);
     }
+    bool sessions_dirty = false;  // a login or logout during a job, not yet in flash
     void store_sessions() {
+        // An NVS write can erase a flash page: not while a job runs. The
+        // sessions are in RAM and work at once; they reach flash on the next
+        // 10-minute tick after the job (a restart before that only asks for
+        // the login again).
+        if (files_locked()) {
+            sessions_dirty = true;
+            return;
+        }
+        sessions_dirty = false;
         nvs_handle_t h;
         if (nvs_open(NS, NVS_READWRITE, &h) != ESP_OK) return;
         nvs_set_blob(h, "sess", sess, sizeof(sess));
@@ -149,6 +165,9 @@ namespace {
             a.callback                = [](void*) {
                 std::lock_guard<std::recursive_mutex> l(mtx);
                 save_clock();
+                if (sessions_dirty) {
+                    store_sessions();  // a login or logout from during a job
+                }
             };
             a.name = "dpcauth";
             if (esp_timer_create(&a, &tick) == ESP_OK) esp_timer_start_periodic(tick, 10ULL * 60 * 1000000);
@@ -240,6 +259,7 @@ namespace DpcAuth {
         if (pw.size() < MIN_LEN) { err = "at least " + std::to_string(MIN_LEN) + " characters"; return false; }
         if (pw.size() > MAX_LEN) { err = "at most " + std::to_string(MAX_LEN) + " characters"; return false; }
         for (char c : pw) if ((unsigned char)c < 0x20) { err = "no control characters"; return false; }
+        if (files_locked()) { err = "a job is running: change the password after it ends"; return false; }
         std::lock_guard<std::recursive_mutex> l(mtx);
         load();
         esp_fill_random(salt, sizeof(salt));

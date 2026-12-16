@@ -7,8 +7,8 @@
 // sender on USB):
 //
 //   set      at boot (every axis), and on every alarm where steps can be lost
-//            (1, 3, 6-9, 12, 13 while moving, 18) - not on a probe fail (4, 5)
-//            or an E-stop / fault input while nothing moved
+//            (1, 3, 6-9, 12, 13, 18) - an E-stop / fault input at rest too:
+//            it cuts the drives' power (R3.1) - not on a probe fail (4, 5)
 //   cleared  per axis by its homing cycle, or by setting its work zero again
 //            in the active WCS (G10 L2 / L20, G92); all by $DPC/Position/Trust
 //            or the recovery's $Job/Zeroed (the operator says it is right)

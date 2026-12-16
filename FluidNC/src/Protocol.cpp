@@ -15,6 +15,7 @@
 #include "Automation.h"
 #include "Event.h"
 
+#include <atomic>
 #include <climits>      // UINT_MAX
 #include <string_view>  // std::string_view (single-block line preview)
 
@@ -790,15 +791,8 @@ static void protocol_do_start() {
     protocol_send_event(&runStartupLinesEvent);
 }
 
-// dpCREATOR: the E-stop / fault input opened while nothing moved (Idle, or a
-// finished hold): no steps were cut, so the position and the homed axes stay
-// (R3.1 E-stop sense on GPIO46). Set just before its HardStop alarm.
-static bool hardStopAtRest = false;
-
 static void protocol_do_alarm(void* alarmVoid) {
     lastAlarm = (ExecAlarm)((int)(intptr_t)alarmVoid);
-    bool atRest = lastAlarm == ExecAlarm::HardStop && hardStopAtRest;
-    hardStopAtRest = false;
     // dpCREATOR: motion stopped abruptly (a reset or E-stop while moving, a hard
     // limit or stop, a failed homing, a probe into a limit): steps may be lost,
     // so a recovery resume needs homing again ($X alone is not enough there).
@@ -812,11 +806,9 @@ static void protocol_do_alarm(void* alarmVoid) {
         case ExecAlarm::HomingAmbiguousSwitch:
         case ExecAlarm::HardStop:
         case ExecAlarm::ProbeHardLimit:
-            if (!atRest) {
-                recov_position_lost();
-                Homing::lose_homed();  // |H: empty - the pendant / WebUI no longer lift to G53 Z0
-                DpcPosition::lost(("alarm " + std::to_string(int(lastAlarm))).c_str());
-            }
+            recov_position_lost();
+            Homing::lose_homed();  // |H: empty - the pendant / WebUI no longer lift to G53 Z0
+            DpcPosition::lost(("alarm " + std::to_string(int(lastAlarm))).c_str());
             break;
         default:
             break;
@@ -835,9 +827,7 @@ static void protocol_do_alarm(void* alarmVoid) {
     }
     if (lastAlarm == ExecAlarm::HardLimit || lastAlarm == ExecAlarm::HardStop) {
         protocol_disable_steppers();
-        if (!atRest) {
-            Homing::set_all_axes_unhomed();
-        }
+        Homing::set_all_axes_unhomed();
         set_state(State::Critical);  // Set system alarm state
         alarm_msg(lastAlarm);
         report_error_message(Message::CriticalEvent);
@@ -1567,9 +1557,12 @@ static void protocol_do_limit(void* arg) {
 }
 static void protocol_do_fault_pin(void* arg) {
     if (inMotionState() || state_is(State::Idle) || state_is(State::Hold) || state_is(State::SafetyDoor)) {
-        // Steps going out (a cycle, jog, homing, a hold still stopping, a
-        // parking or rewind move): position lost. At rest: it is kept.
-        hardStopAtRest = !(inMotionState() || sys.step_control.executeSysMotion || rewind_moving());
+        // The position is lost on every E-stop, at rest too: the R3.1 E-stop
+        // cuts the cabinet power, an unpowered stepper holds nothing (a Z
+        // without a brake can drop), and a driver powering up again starts
+        // from its own phase, a few full steps off. Nothing here can see
+        // that, so a job waits for homing, a new work zero, or the
+        // operator's $DPC/Position/Trust (DpcPosition.h).
         mc_critical(ExecAlarm::HardStop);  // Initiate system kill.
     }
     ControlPin* pin = (ControlPin*)arg;
@@ -1655,16 +1648,82 @@ void protocol_init() {
     cmd_queue     = xQueueCreate(CMD_QUEUE_DEPTH, sizeof(LineItem));
 }
 
+// The event queue holds 50. A burst - override keys or an MPG sending
+// overrides while the protocol task is busy, a bouncing input - could fill it,
+// and a full queue used to drop the newest event silently: a reset, a feed
+// hold or an alarm among them. The events that must never be lost are kept
+// in a slot of their own when the queue is full (the latest of each; for an
+// event with an argument, the latest argument) and run first at the next
+// pass, safest first: reset, fault, limit, alarm, door, cycle stop, cycle
+// start, then feed hold - so a hold always wins over a start that came with
+// it. Other events (overrides, reports) are counted and reported.
+#if __has_include(<esp_attr.h>)
+#    include <esp_attr.h>
+#endif
+#ifndef DRAM_ATTR
+#    define DRAM_ATTR
+#endif
+namespace {
+    enum Keep : uint8_t { K_RESET, K_FAULT, K_LIMIT, K_ALARM, K_DOOR, K_STOP, K_START, K_HOLD, K_N };
+    std::atomic<bool>     kept[K_N];
+    std::atomic<void*>    kept_arg[K_N];
+    std::atomic<bool>     any_kept { false };
+    std::atomic<uint32_t> events_dropped { 0 };
+
+    // Read from interrupts, so in internal RAM (flash may be busy then)
+    DRAM_ATTR const Event* const keep_event[K_N] = { &rtResetEvent,    &faultPinEvent,   &limitEvent,      &alarmEvent,
+                                           &safetyDoorEvent, &cycleStopEvent, &cycleStartEvent, &feedHoldEvent };
+
+    void IRAM_ATTR keep_or_count(const Event* evt, void* arg) {
+        for (int k = 0; k < K_N; ++k) {
+            if (keep_event[k] == evt) {
+                kept_arg[k].store(arg);
+                kept[k].store(true);
+                any_kept.store(true);
+                return;
+            }
+        }
+        events_dropped.fetch_add(1);
+    }
+}
+
 void IRAM_ATTR protocol_send_event_from_ISR(const Event* evt, void* arg) {
     EventItem item { evt, arg };
-    xQueueSendFromISR(event_queue, &item, NULL);
+    if (xQueueSendFromISR(event_queue, &item, NULL) != pdTRUE) {
+        keep_or_count(evt, arg);
+    }
 }
 void protocol_send_event(const Event* evt, void* arg) {
     EventItem item { evt, arg };
-    xQueueSend(event_queue, &item, 0);
+    if (xQueueSend(event_queue, &item, 0) != pdTRUE) {
+        keep_or_count(evt, arg);
+    }
 }
 void protocol_handle_events() {
     feed_watchdog();
+    if (any_kept.exchange(false)) {
+        for (int k = 0; k < K_N; ++k) {
+            if (kept[k].exchange(false)) {
+                keep_event[k]->run(kept_arg[k].load());
+                feed_watchdog();
+            }
+        }
+    }
+    static uint32_t reported = 0;
+    uint32_t        dropped  = events_dropped.load();
+    if (dropped != reported) {
+        log_warn("Event queue full: " << (dropped - reported) << " event(s) dropped (overrides or reports; stop, hold, reset and alarms are kept)");
+        reported = dropped;
+    }
+    static uint32_t logs_reported = 0;
+    uint32_t        logs_dropped  = log_messages_dropped();
+    // Reported only once the queue has room again: a report that did not
+    // fit would itself count as dropped and be reported on every pass.
+    if (logs_dropped != logs_reported && message_queue && uxQueueSpacesAvailable(message_queue) > 16) {
+        uint32_t n    = logs_dropped - logs_reported;
+        logs_reported = logs_dropped;
+        log_warn("Message queue full: " << n << " log message(s) dropped");
+    }
     EventItem item;
     while (xQueueReceive(event_queue, &item, 0)) {
         item.event->run(item.arg);

@@ -16,8 +16,19 @@ namespace Spindles {
         const int        RESPONSE_WAIT_MS   = 100;                                    // how long to wait for a response
         const TickType_t response_ticks     = RESPONSE_WAIT_MS / portTICK_PERIOD_MS;  // in milliseconds between commands
 
-        QueueHandle_t VFDProtocol::vfd_cmd_queue     = nullptr;
         QueueHandle_t VFDProtocol::vfd_speed_queue   = nullptr;
+
+        std::atomic<uint32_t> VFDProtocol::want_speed { 0 };
+        std::atomic<bool>     VFDProtocol::speed_pending { false };
+        std::atomic<uint8_t>  VFDProtocol::want_mode { uint8_t(SpindleState::Disable) };
+        std::atomic<bool>     VFDProtocol::mode_critical { false };
+        std::atomic<bool>     VFDProtocol::mode_pending { false };
+
+        // Gap before the next send while more commands wait (instead of
+        // poll_ms, which paces only the idle polling). Modbus RTU needs 3.5
+        // character times of silence between frames (4 ms at 9600 baud); the
+        // rest is room for the drive to act on the last write.
+        const uint32_t COMMAND_GAP_MS = 20;
         TaskHandle_t  VFDProtocol::vfd_cmdTaskHandle = nullptr;
 
         // ---- what the task learns about the drive ($VFD/State)
@@ -138,7 +149,7 @@ namespace Spindles {
 
             active = instance;
 
-            for (; true; delay_ms(instance->_poll_ms)) {
+            for (; true; delay_ms(commands_waiting() ? COMMAND_GAP_MS : instance->_poll_ms)) {
                 std::atomic_thread_fence(std::memory_order_seq_cst);  // read fence for settings
                 response_parser parser   = nullptr;
                 bool            presence = false;  // an "are you there" poll
@@ -151,27 +162,26 @@ namespace Spindles {
                 }
                 cmd.critical = false;
 
-                VFDaction action;
                 if (parser == nullptr) {
-                    // If we don't have a parser, the queue goes first.
-                    if (xQueueReceive(vfd_cmd_queue, &action, 0)) {
-                        switch (action.action) {
-                            case actionSetSpeed:
-                                if (!impl->prepareSetSpeedCommand(action.arg, cmd, instance)) {
-                                    // prepareSetSpeedCommand() can return false if the speed
-                                    // change is unnecessary - already at that speed.
-                                    // In that case we just discard the command.
-                                    continue;  // main loop
-                                }
-                                cmd.critical = action.critical;
-                                break;
-                            case actionSetMode:
-                                if (!impl->prepareSetModeCommand(SpindleState(action.arg), cmd, instance)) {
-                                    continue;  // main loop
-                                }
-                                cmd.critical = action.critical;
-                                break;
+                    // If we don't have a parser, waiting commands go first. A
+                    // stop goes before anything else; otherwise the speed goes
+                    // before the mode, so the drive starts at the new speed.
+                    bool have_mode  = mode_pending.load();
+                    bool stop_first = have_mode && SpindleState(want_mode.load()) == SpindleState::Disable;
+                    if (!stop_first && speed_pending.exchange(false)) {
+                        uint32_t speed = want_speed.load();
+                        if (!impl->prepareSetSpeedCommand(speed, cmd, instance)) {
+                            // prepareSetSpeedCommand() returns false if the drive is
+                            // already at that speed: nothing to send.
+                            continue;  // main loop
                         }
+                        cmd.critical = speed == 0;
+                    } else if (have_mode && mode_pending.exchange(false)) {
+                        bool critical = mode_critical.load();
+                        if (!impl->prepareSetModeCommand(SpindleState(want_mode.load()), cmd, instance)) {
+                            continue;  // main loop
+                        }
+                        cmd.critical = critical;
                     } else {
                         // We do not have a parser and there is nothing in the queue, so we cycle
                         // through the set of periodic queries.
@@ -328,12 +338,6 @@ namespace Spindles {
         bool VFDProtocol::prepareSetModeCommand(SpindleState mode, ModbusCommand& data, VFDSpindle* spindle) {
             // Do variant-specific command preparation
             direction_command(mode, data);
-
-            if (mode == SpindleState::Disable) {
-                if (!xQueueReset(vfd_cmd_queue)) {
-                    log_info(spindle->name() << " spindle off, queue could not be reset");
-                }
-            }
 
             spindle->_current_state = mode;
             return true;

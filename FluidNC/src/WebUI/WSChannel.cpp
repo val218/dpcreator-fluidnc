@@ -138,38 +138,67 @@ namespace WebUI {
         return true;
     }
 
-    // Ship whatever is pending in _output_line as a single frame.  The buffer
-    // (capacity included) is released on success, and also when the client has
-    // gone away - send_frame() clears _active in that case and the pending
-    // bytes will never be sent.  A transient failure with may_block=false (send
-    // queue full, client still connected) leaves the data pending for the next
-    // flush from pollLine().
+    // Ship what is pending in _output_line, in frames of up to
+    // WS_OUT_FLUSH_LEN bytes that end at a line end (a single longer line goes
+    // whole), as far as the client's send queue takes them. Each frame is
+    // copied into the WebSocket send queue, so a frame - not the whole
+    // backlog - is what that costs in RAM. The buffer is released once all is
+    // sent, and also when the client has gone away (send_frame() clears
+    // _active; the bytes will never be sent). A full send queue leaves the
+    // rest pending for the next flush from pollLine().
     void WSChannel::flush_output(bool may_block) {
         OutLock lock(_out_mutex);
-        if (_output_line.empty()) {
-            return;
+        while (pending() > 0) {
+            size_t n = pending();
+            if (n > WS_OUT_FLUSH_LEN) {
+                size_t eol = _output_line.rfind('\n', _out_off + WS_OUT_FLUSH_LEN - 1);
+                if (eol != PsramString::npos && eol >= _out_off) {
+                    n = eol + 1 - _out_off;
+                } else {
+                    size_t e = _output_line.find('\n', _out_off);
+                    n        = e == PsramString::npos ? pending() : e + 1 - _out_off;
+                }
+            }
+            if (!send_frame(reinterpret_cast<const uint8_t*>(_output_line.data() + _out_off), n, may_block)) {
+                if (!_active) {
+                    PsramString().swap(_output_line);
+                    _out_off              = 0;
+                    _output_pending_since = 0;
+                }
+                return;
+            }
+            _out_off += n;
         }
-        if (send_frame(reinterpret_cast<const uint8_t*>(_output_line.data()), _output_line.length(), may_block) || !_active) {
-            std::string().swap(_output_line);  // frees the buffer, unlike clear()
-            _output_pending_since = 0;
+        PsramString().swap(_output_line);  // frees the buffer, unlike clear()
+        _out_off              = 0;
+        _output_pending_since = 0;
+    }
+
+    // Drop the part already sent, so the search and the size checks see only
+    // what is pending.
+    void WSChannel::compact() {
+        if (_out_off) {
+            _output_line.erase(0, _out_off);
+            _out_off = 0;
         }
     }
 
     // Remove every "<...>" status report line from the backlog but the newest.
     void WSChannel::drop_old_reports() {
-        size_t last = std::string::npos;
+        compact();
+        size_t last = PsramString::npos;
         for (size_t pos = 0; pos < _output_line.size();) {
             size_t eol = _output_line.find('\n', pos);
-            if (eol == std::string::npos) break;
+            if (eol == PsramString::npos) break;
             if (_output_line[pos] == '<') last = pos;
             pos = eol + 1;
         }
-        std::string kept;
+        PsramString kept;
         kept.reserve(_output_line.size());
         for (size_t pos = 0; pos < _output_line.size();) {
             size_t eol = _output_line.find('\n', pos);
-            size_t end = eol == std::string::npos ? _output_line.size() : eol + 1;
-            if (_output_line[pos] != '<' || pos == last || eol == std::string::npos) kept.append(_output_line, pos, end - pos);
+            size_t end = eol == PsramString::npos ? _output_line.size() : eol + 1;
+            if (_output_line[pos] != '<' || pos == last || eol == PsramString::npos) kept.append(_output_line, pos, end - pos);
             pos = end;
         }
         _output_line.swap(kept);
@@ -196,12 +225,13 @@ namespace WebUI {
         // fires, briefly defeating the bounded-heap guarantee this is for.
         // A slow client first loses only superseded status reports: a newer
         // "<...>" line replaces every older one still waiting here.
-        if (_output_line.length() + size > WS_OUT_MAX_BACKLOG) {
+        if (pending() + size > WS_OUT_MAX_BACKLOG) {
             drop_old_reports();
         }
-        if (_output_line.length() + size > WS_OUT_MAX_BACKLOG) {
-            size_t dropped = _output_line.length();
-            std::string().swap(_output_line);
+        if (pending() + size > WS_OUT_MAX_BACKLOG) {
+            size_t dropped = pending();
+            PsramString().swap(_output_line);
+            _out_off = 0;
             _active = false;  // clear/deactivate first: the diagnostic below can
                                // throw (it queues through the shared log path),
                                // and state must not be left half-torn-down if it does.
@@ -217,12 +247,15 @@ namespace WebUI {
         // pollLine() once output goes idle, or explicitly via flush().  This
         // turns a multi-line command response from N tiny frames (each costing
         // a full-MSS oversized pbuf until ACK) into a couple of large ones.
-        if (_output_line.empty()) {
+        if (pending() == 0) {
             _output_pending_since = millis();
+        }
+        if (_out_off > _output_line.size() / 2) {
+            compact();  // keep the sent part from piling up in front
         }
         _output_line.append(reinterpret_cast<const char*>(buffer), size);
 
-        if (_output_line.length() >= WS_OUT_FLUSH_LEN) {
+        if (pending() >= WS_OUT_FLUSH_LEN) {
             flush_output(false);  // non-blocking - this runs on the polling task
         }
         return size;
@@ -233,7 +266,7 @@ namespace WebUI {
         // just defers the flush to the next poll.
         {
             OutLock lock(_out_mutex);
-            if (!_output_line.empty() && (int32_t)(millis() - _output_pending_since) >= (int32_t)WS_OUT_IDLE_MS) {
+            if (pending() > 0 && (int32_t)(millis() - _output_pending_since) >= (int32_t)WS_OUT_IDLE_MS) {
                 flush_output(false);
             }
         }

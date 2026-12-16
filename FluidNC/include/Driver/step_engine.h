@@ -63,6 +63,11 @@ typedef struct step_engine {
 
     // Reserved for compatibility with older engine definitions.
     struct step_engine* link;
+
+    // Optional (null in most engines): the DIR pin of the motor whose STEP
+    // pin has this ID (from init_step_pin). The RMT engine's step pulse check
+    // counts each STEP pin up or down by its DIR pin's level.
+    void (*bind_dir)(uint32_t step_id, pinnum_t dir_pin);
 } step_engine_t;
 
 // Step pulse HIGH time in ns from stepping/pulse_ns, set by Stepping::init()

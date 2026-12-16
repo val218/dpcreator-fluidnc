@@ -328,3 +328,6 @@ public:
     uint32_t pending_log_refs() const;
     uint32_t pending_processing_refs() const;
 };
+
+// Log messages dropped because the message queue was full (see Channel.cpp).
+uint32_t log_messages_dropped();

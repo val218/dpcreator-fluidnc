@@ -49,3 +49,8 @@ const char* crash_trail_line(int i) {
     uint32_t first = _prev.next - (uint32_t)_prevCount;  // oldest kept
     return _prev.line[(first + (uint32_t)i) % N];
 }
+
+const char* crash_trail_last() {
+    if (_rtc.magic != MAGIC || _rtc.next == 0) return "";
+    return _rtc.line[(_rtc.next - 1) % N];
+}

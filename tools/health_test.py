@@ -32,7 +32,7 @@ open(d + "/native_localfs/config.yaml", "w").write("name: health\nboard: host\na
 g = ["G21 G91"] + ["G1 X%d F600" % (1 if i % 2 == 0 else -1) for i in range(300)] + ["G90", "M2"]
 open(d + "/native_sd/job.nc", "w").write("\n".join(g) + "\n")
 
-KEYS = ["UNDERRUNS", "HANGS", "BADPULSE", "CAPPED", "CRASH24H", "CRASHJOB", "RAMLOW_KB", "POSLOST", "POSWHY", "SINCE"]
+KEYS = ["UNDERRUNS", "HANGS", "BADPULSE", "CAPPED", "CRASH24H", "CRASHJOB", "RAMLOW_KB", "POSLOST", "POSWHY", "SINCE", "OVERCAP", "UPTIME_S"]
 fails = []
 
 
@@ -82,7 +82,7 @@ def rule(f):
     if n("UNDERRUNS") or n("HANGS") or n("BADPULSE") or n("CRASHJOB") or n("CRASH24H") >= 2 or f["POSWHY"] == "alarm":
         return "R"
     ram = n("RAMLOW_KB")
-    if n("CAPPED") or (0 <= ram < 10) or n("CRASH24H") == 1 or n("POSLOST"):
+    if n("CAPPED") or f["OVERCAP"] != "-" or (0 <= ram < 10) or n("CRASH24H") == 1 or n("POSLOST"):
         return "Y"
     return "G"
 
@@ -94,6 +94,7 @@ def health(what):
         return None, {}
     lvl, f = fields(l)
     check(list(f.keys()) == KEYS, what + ": keys " + ",".join(f.keys()))
+    check(f.get("OVERCAP") == "-", what + ": OVERCAP=- (3000 mm/min x 80 steps/mm is far under any cap)")
     check(lvl == rule(f), what + ": level %s matches its counters (%s)" % (lvl, l))
     return lvl, f
 

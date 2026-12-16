@@ -24,6 +24,8 @@
 #include "Driver/ram_guard.h"  // ram_tight(): previews wait while internal RAM is short
 
 #include <Arduino.h>  // millis
+#include <freertos/FreeRTOS.h>
+#include <freertos/task.h>  // xTaskGetCurrentTaskHandle
 #include <atomic>
 #include <mutex>
 #include <vector>
@@ -1071,6 +1073,13 @@ static std::mutex              _q_mutex;
 static std::vector<VizRequest> _queue;
 static std::atomic<int>        _q_len { 0 };
 static const uint32_t          settle_ms = 1500;
+// Previews built ahead for new files (Auto) wait here for Idle. A card
+// filled through WebDAV or a folder copy brings hundreds of files at once,
+// and each waiting entry holds its path in internal RAM: past this many the
+// rest are not built ahead. Nothing is lost - the pendant's request or the
+// job start builds a missing preview on demand (those go to the front and
+// are never capped).
+static const size_t            AUTO_MAX  = 32;
 
 static bool is_gcode(const std::string& p) {
     static const char* const exts[] = { ".nc", ".gcode", ".gc", ".ngc", ".tap", ".cnc", ".g" };
@@ -1095,6 +1104,14 @@ static void enqueue(const std::string& path, uint32_t delay, VizMode mode, bool 
                 r.push = r.push || push;
                 found = true;
                 break;
+            }
+        }
+        if (!found && mode == VizMode::Auto) {
+            size_t autos = 0;
+            for (auto& r : _queue) autos += r.mode == VizMode::Auto;
+            if (autos >= AUTO_MAX) {
+                _q_len = _queue.size();
+                return;  // built on demand instead (see AUTO_MAX); no "queued" notice
             }
         }
         if (!found) {
@@ -1437,16 +1454,37 @@ bool viz_command(const char* line, Channel& out, bool on_protocol_task) {
         run_command(line, from_pendant);
         return true;
     }
+    // Never dropped: past 16 waiting, a pendant request ($Viz/Push, $Job/...)
+    // used to vanish and the pendant waited for an answer that never came.
+    // A repeat of a waiting request is skipped; the queue empties on every
+    // protocol loop, so it holds no more than the requests since.
     std::lock_guard<std::mutex> lock(_cmd_mutex);
-    if (_cmds.size() < 16) _cmds.push_back({ line, from_pendant });
+    for (auto& c : _cmds) {
+        if (c.from_pendant == from_pendant && c.line == line) return true;
+    }
+    _cmds.push_back({ line, from_pendant });
     _cmd_len = _cmds.size();
     return true;
 }
 
 // Work for the protocol task from any task (file hooks).
+static TaskHandle_t _viz_task = nullptr;  // the task that runs viz_poll() (protocol)
+
+// $Viz/Changed and $Viz/Gone must never be lost: a dropped Changed left the
+// old preview in place for a rewritten file. On the protocol task itself
+// (a file copied by a $ command) it runs at once; from other tasks a repeat
+// of a waiting line is skipped and the rest always queue. The queue empties
+// on every protocol loop, so it holds no more than the files written since.
 static void queue_internal(const std::string& line) {
+    if (_viz_task && xTaskGetCurrentTaskHandle() == _viz_task) {
+        run_command(line, false);
+        return;
+    }
     std::lock_guard<std::mutex> lock(_cmd_mutex);
-    if (_cmds.size() < 32) _cmds.push_back({ line, false });
+    for (auto& c : _cmds) {
+        if (!c.from_pendant && c.line == line) return;
+    }
+    _cmds.push_back({ line, false });
     _cmd_len = _cmds.size();
 }
 
@@ -1475,6 +1513,7 @@ static void ram_wait_notice() {
 }
 
 void viz_poll() {
+    if (!_viz_task) _viz_task = xTaskGetCurrentTaskHandle();
     static uint32_t last_slice_ms = 0;
     // No heap walks while the machine moves (this runs on the step interrupt's core)
     ram_guard_poll((state_is(State::Idle) || state_is(State::Alarm)) && !Job::active());

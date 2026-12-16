@@ -9,8 +9,14 @@
 #include "FluidError.hpp"
 #include "HashFS.h"
 #include "string_util.h"
+#include "Logging.h"
+#include "State.h"  // state_is(): no automatic card check while moving
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
+#include <freertos/task.h>
+#include <freertos/queue.h>
+#include <atomic>
+#include <mutex>
 #include "Arduino.h"
 
 Volume SD { "sd" };
@@ -20,12 +26,32 @@ namespace {
     SemaphoreHandle_t sd_lifecycle_lock = xSemaphoreCreateMutex();
     uint32_t          sd_mount_users    = 0;
 
-    // Set when a mount attempt fails, so repeated requests do not each pay for
-    // a full card initialisation.  Cleared on the next success.
-    std::error_code       sd_failed_ec;
-    uint32_t              sd_failed_at         = 0;
-    constexpr uint32_t    sd_retry_holdoff_ms  = 3000;
+    // Whether there is a card (dpCREATOR, R3 crash of 15 Dec 2026).
+    //
+    // Without a card every mount attempt runs sdmmc_card_init() into its
+    // timeouts, twice: seconds of busy SPI polling on whichever task asked.
+    // That was the async web server task (priority 10, core 0) for the WebUI's
+    // file list, which starved the polling task (priority 1, same core): no
+    // status reports on any port for 2-10 s, so the pendant and the R3 Monitor
+    // dropped the link and reconnected. The old 3 s hold-off only spaced the
+    // attempts out; the WebUI asked every few seconds and at every job end.
+    //
+    // Now one failed mount marks the card absent, and every SD access fails at
+    // once, without touching the card or the lock. A task of its own, at the
+    // lowest priority, looks again a few times (2, 5, 15 s later, not while
+    // the machine moves) - a card that is there but failed once comes back by
+    // itself - and then only on $SD/Mount: R3 boards have no card-detect pin,
+    // so nothing else can tell that a card went in. The first access after boot (Unknown) still mounts inline: the
+    // protocol task's first pass reads the hour counters before any motion.
+    enum class SdState : uint8_t { Unknown, Present, Absent, Checking };
+    std::atomic<SdState> sd_state { SdState::Unknown };
 
+    enum : uint8_t { SD_ASK = 1, SD_REARM = 2 };
+    bool sd_check_send(uint8_t req);  // the card checker (below)
+
+    std::error_code sd_absent_error() {
+        return std::make_error_code(std::errc::no_such_device);
+    }
     // Waiting forever for this lock is not safe.  It is taken by whichever task
     // wants the card, and a slow or failing card holds it for as long as the
     // mount takes.  A web request blocked behind a mount running on the polling
@@ -68,22 +94,22 @@ namespace {
 // share a state, while independently created paths may have separate states.
 // The protected user count keeps the card mounted until the last state exits.
 SDMountState::SDMountState() {
+    // Before the lock: $SD/Mount holds it for as long as the card takes to fail
+    {
+        auto st = sd_state.load();
+        if (st == SdState::Absent || st == SdState::Checking) {
+            throw stdfs::filesystem_error { "No SD card ($SD/Mount after inserting one)", sd_absent_error() };
+        }
+    }
     SDLock lock(sd_lifecycle_lock);
     if (!lock.locked()) {
         throw stdfs::filesystem_error { "Failed to lock SD card mount state", sd_lock_error() };
     }
 
     if (sd_mount_users == 0) {
-        // A card that cannot be initialised takes a long time to fail, and
-        // sd_mount() tries twice.  WebUI asks for a directory listing every few
-        // seconds, and each attempt runs on the network task, which the task
-        // watchdog watches - so an unreadable card used to reboot the board
-        // over and over rather than simply reporting that it is unusable.
-        // Remember a failure briefly and fail fast within that window.  The
-        // window is short enough that swapping in a working card still gets
-        // picked up on the next attempt.
-        if (sd_failed_ec && (millis() - sd_failed_at) < sd_retry_holdoff_ms) {
-            throw stdfs::filesystem_error { "Failed to mount SD card", sd_failed_ec };
+        auto st = sd_state.load();
+        if (st == SdState::Absent || st == SdState::Checking) {
+            throw stdfs::filesystem_error { "No SD card ($SD/Mount after inserting one)", sd_absent_error() };
         }
         // Up to 5 open files: a running job, the WebUI / WebDAV / pendant
         // reading or uploading, and a .viz build (input + output).  With the
@@ -92,11 +118,12 @@ SDMountState::SDMountState() {
         // here (FF_FS_TINY), so this costs well under 1 KB.
         auto ec = sd_mount(5);
         if (ec) {
-            sd_failed_ec = ec;
-            sd_failed_at = millis();
+            sd_state = SdState::Absent;
+            log_info("SD card: not answering; looking again in the background");
+            sd_check_send(SD_REARM);
             throw stdfs::filesystem_error { "Failed to mount SD card", ec };
         }
-        sd_failed_ec = {};
+        sd_state = SdState::Present;
     }
     ++sd_mount_users;
 }
@@ -106,6 +133,97 @@ SDMountState::~SDMountState() {
     if (lock.locked() && sd_mount_users && --sd_mount_users == 0) {
         sd_unmount();
     }
+}
+
+int sd_users() {
+    return sd_mount_users;
+}
+
+bool sd_unavailable() {
+    auto st = sd_state.load();
+    return st == SdState::Absent || st == SdState::Checking;
+}
+
+// The card checker: one task, created when first needed. It looks for the
+// card when asked ($SD/Mount) and, after a failed mount, by itself a few
+// times (a card that is there but failed once comes back without anyone
+// asking); then it stops until asked, as each look at a missing card keeps
+// the SPI bus - shared with the W5500 - busy for seconds.
+namespace {
+    QueueHandle_t                sd_check_q   = nullptr;
+    std::mutex                   sd_check_mx;  // creates the queue and the task once
+    const uint32_t               sd_retry_ms[] = { 2000, 5000, 15000 };
+    constexpr int                SD_RETRIES   = sizeof(sd_retry_ms) / sizeof(sd_retry_ms[0]);
+
+    // One look. Returns true if the card answered.
+    bool sd_look() {
+        SDLock lock(sd_lifecycle_lock, portMAX_DELAY);
+        if (sd_mount_users) {
+            return true;  // mounted and in use
+        }
+        auto ec = sd_mount(5);
+        if (!ec) {
+            sd_unmount();  // mounted again by the next user, as always
+        }
+        return !ec;
+    }
+
+    bool moving() { return state_is(State::Cycle) || state_is(State::Jog) || state_is(State::Homing); }
+
+    void sd_check_task(void*) {
+        int retry = SD_RETRIES;  // automatic looks left; SD_RETRIES = none pending
+        while (true) {
+            TickType_t wait = retry < SD_RETRIES ? pdMS_TO_TICKS(sd_retry_ms[retry]) : portMAX_DELAY;
+            uint8_t    req  = 0;
+            bool       got  = xQueueReceive(sd_check_q, &req, wait) == pdTRUE;
+            if (got && req == SD_REARM) {
+                retry = 0;
+                continue;
+            }
+            bool asked = got && req == SD_ASK;
+            if (!asked && retry >= SD_RETRIES) {
+                continue;
+            }
+            if (!asked && moving()) {
+                continue;  // not while the machine moves: the next wait, same retry
+            }
+            sd_state = SdState::Checking;
+            bool found = sd_look();
+            sd_state   = found ? SdState::Present : SdState::Absent;
+            if (found) {
+                retry = SD_RETRIES;
+                log_info("SD card: found");
+            } else if (asked) {
+                retry = SD_RETRIES;
+                log_info("SD card: none (or unreadable)");
+            } else if (++retry >= SD_RETRIES) {
+                log_info("SD card: none (or unreadable); $SD/Mount to look again");
+            }
+        }
+    }
+
+    bool sd_check_send(uint8_t req) {
+        std::lock_guard<std::mutex> lk(sd_check_mx);
+        if (!sd_check_q) {
+            sd_check_q = xQueueCreate(4, sizeof(uint8_t));
+            // Lowest priority, core 0: the card init busy-polls the SPI bus
+            // while it times out, and only idle time may go to that
+            if (!sd_check_q || xTaskCreatePinnedToCore(sd_check_task, "sd_check", 4096, nullptr, 0, nullptr, 0) != pdPASS) {
+                return false;
+            }
+        }
+        return xQueueSend(sd_check_q, &req, 0) == pdTRUE;
+    }
+}
+
+bool sd_check_async() {
+    if (!config->_sdCard || !config->_sdCard->config_ok) {
+        return false;
+    }
+    if (sd_state.load() != SdState::Checking) {
+        sd_check_send(SD_ASK);
+    }
+    return true;
 }
 
 const std::string FluidPath::canonPath(std::string_view filename, const Volume& defaultFs) {

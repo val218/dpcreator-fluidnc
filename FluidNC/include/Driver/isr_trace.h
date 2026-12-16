@@ -37,6 +37,17 @@ struct IsrTrace {
     volatile uint32_t snap_i;        // the polling task's snapshots: uptime ms and passes
     volatile uint32_t snap_ms[2];
     volatile uint32_t snap_passes[2];
+    // Step pulse check (RMT engine, ESP32-S3): a hardware counter (PCNT) on
+    // each STEP pin counts the pulses that actually left the pin; the step
+    // interrupt compares them with the pulses it started.
+    volatile uint32_t pv_on;        // bit per RMT channel whose pin is counted
+    volatile uint32_t pv_checks;    // comparisons made
+    volatile uint32_t pv_mismatch;  // comparisons that did not match (each one is an alarm)
+    volatile uint32_t pv_ch;        // the last mismatch: channel,
+    volatile int32_t  pv_expect;    //   net pulses started (+1 with DIR HIGH, -1 LOW),
+    volatile int32_t  pv_count;     //   net pulses counted at the pin
+    volatile uint32_t pv_mismatch_ch[4];  // mismatches per RMT channel
+    volatile uint32_t pv_total[4];        // pulses counted at each channel's pin since boot
 };
 extern IsrTrace isr_trace;
 
@@ -46,4 +57,7 @@ bool        isr_trace_kept();           // the previous run's trace survived the
 const char* isr_trace_report(int part); // the previous run's trace, parts 0..2 ("" if none)
 const char* isr_trace_live();           // this run: $SST line
 uint32_t    motion_hang_count();        // motion-hang watchdog alarms since boot ($Health)
+uint32_t    pulse_mismatch_count();     // step pulse check alarms since boot ($Health)
+const char* pulse_check_report();       // $SST: per motor, which STEP pins are counted, mismatches, sustained rates
+void        pulse_rate_reset();         // $Stepping/Stats=Reset: the sustained rates start again
 const char* tick_wrap_set(const char* value);  // $Test/TickWrap[=passes]: set (0 = off) and report
