@@ -1454,8 +1454,15 @@ bool viz_command(const char* line, Channel& out, bool on_protocol_task) {
         run_command(line, from_pendant);
         return true;
     }
+    // Never dropped: past 16 waiting, a pendant request ($Viz/Push, $Job/...)
+    // used to vanish and the pendant waited for an answer that never came.
+    // A repeat of a waiting request is skipped; the queue empties on every
+    // protocol loop, so it holds no more than the requests since.
     std::lock_guard<std::mutex> lock(_cmd_mutex);
-    if (_cmds.size() < 16) _cmds.push_back({ line, from_pendant });
+    for (auto& c : _cmds) {
+        if (c.from_pendant == from_pendant && c.line == line) return true;
+    }
+    _cmds.push_back({ line, from_pendant });
     _cmd_len = _cmds.size();
     return true;
 }

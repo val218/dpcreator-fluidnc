@@ -13,6 +13,7 @@
 #include <freertos/semphr.h>
 
 #include "Channel.h"
+#include "PsramAlloc.h"  // the backlog lives in PSRAM
 
 namespace WebUI {
     class WSChannel : public Channel {
@@ -67,9 +68,17 @@ namespace WebUI {
         static constexpr uint32_t WS_OUT_IDLE_MS   = 8;
         // A client that has stopped draining is dropped once its undelivered
         // backlog passes this, so write() (on the polling task) never grows
-        // _output_line without bound.  ~8 frames.
-        static constexpr size_t WS_OUT_MAX_BACKLOG = 8 * WS_OUT_FLUSH_LEN;
-        std::string               _output_line;
+        // _output_line without bound. It was ~8 frames (11 KB) in internal
+        // RAM, and a long reply ($SD/List of a full card, $Config) to a tab
+        // on slow Wi-Fi closed that tab. The backlog is in PSRAM now and
+        // sent in frames of up to WS_OUT_FLUSH_LEN, split at line ends, so
+        // it can be large without costing internal RAM: only a client that
+        // has really stopped (a sleeping laptop) reaches this.
+        static constexpr size_t WS_OUT_MAX_BACKLOG = 256 * 1024;
+        PsramString               _output_line;
+        size_t                    _out_off = 0;  // bytes of _output_line already sent
+        size_t                    pending() const { return _output_line.size() - _out_off; }
+        void                      compact();
         // _output_line is written from any task (AllChannels::write runs on
         // the polling task, the protocol task, the viz builder...) and flushed
         // from pollLine(). Unguarded, two appends at once corrupted the heap

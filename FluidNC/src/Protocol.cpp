@@ -1723,6 +1723,15 @@ void protocol_handle_events() {
         log_warn("Event queue full: " << (dropped - reported) << " event(s) dropped (overrides or reports; stop, hold, reset and alarms are kept)");
         reported = dropped;
     }
+    static uint32_t logs_reported = 0;
+    uint32_t        logs_dropped  = log_messages_dropped();
+    // Reported only once the queue has room again: a report that did not
+    // fit would itself count as dropped and be reported on every pass.
+    if (logs_dropped != logs_reported && message_queue && uxQueueSpacesAvailable(message_queue) > 16) {
+        uint32_t n    = logs_dropped - logs_reported;
+        logs_reported = logs_dropped;
+        log_warn("Message queue full: " << n << " log message(s) dropped");
+    }
     EventItem item;
     while (xQueueReceive(event_queue, &item, 0)) {
         item.event->run(item.arg);

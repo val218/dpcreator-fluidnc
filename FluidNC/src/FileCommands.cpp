@@ -11,6 +11,7 @@
 #include "Recovery.h"      // recov_job_start
 #include "MacroLib.h"      // macros: no preview / recovery
 #include "Job.h"          // Job::
+#include "FilesLock.h"    // no file changes while a job runs
 #include "xmodem.h"       // xmodemReceive(), xmodemTransmit()
 #include "Serial.h"       // allChannels.hold()
 #include "Protocol.h"     // drain_messages()
@@ -402,8 +403,23 @@ static Error runLocalFile(const char* parameter, AuthenticationLevel auth_level,
     return runFile(LocalFS, parameter, auth_level, out);
 }
 
+// File changes wait for the end of a job (FilesLock.h). The commands' own
+// state checks already refuse them while moving; this also covers a job that
+// is active while the state reads Idle (waiting for the pendant to confirm,
+// between lines).
+static bool refuse_while_job(Channel& out) {
+    if (files_locked()) {
+        log_error_to(out, FILES_LOCKED_MSG);
+        return true;
+    }
+    return false;
+}
+
 static Error deleteObject(const Volume& fs, const char* name, Channel& out) {
     std::error_code ec;
+    if (refuse_while_job(out)) {
+        return Error::IdleError;
+    }
 
     if (!name || !*name || (strcmp(name, "/") == 0)) {
         // Disallow deleting everything
@@ -593,6 +609,9 @@ static Error renameObject(const Volume& fs, const char* parameter, Authenticatio
     if (!parameter || *parameter == '\0') {
         return Error::InvalidValue;
     }
+    if (refuse_while_job(out)) {
+        return Error::IdleError;
+    }
     std::string_view opath(parameter);
     std::string_view ipath;
     string_util::split_prefix(opath, ipath, '>');
@@ -618,6 +637,9 @@ static Error renameLocalObject(const char* parameter, AuthenticationLevel auth_l
 }
 
 static Error copyFile(const Volume& ifs, const char* ipath, const Volume& ofs, const char* opath, Channel& out) {  // No ESP command
+    if (refuse_while_job(out)) {
+        return Error::IdleError;
+    }
     std::filesystem::path filepath;
     bool                  readFailed = false;
     try {

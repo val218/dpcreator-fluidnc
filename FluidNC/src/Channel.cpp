@@ -11,6 +11,8 @@
 #include "Logging.h"
 #include "Job.h"
 #include "Protocol.h"  // poll_task_drain_one_message()
+#include "State.h"     // state_is: no waiting for log room while moving
+#include <atomic>
 #include <string_view>
 #include <algorithm>
 
@@ -18,13 +20,24 @@ namespace {
     constexpr TickType_t message_queue_retry_ticks = 10;
     constexpr uint32_t   message_queue_max_retries = 25;
 
+    std::atomic<uint32_t> log_dropped { 0 };
+
     bool enqueue_log_message(LogMessage& msg) {
         if (!message_queue) {
             return false;
         }
 
-        for (uint32_t attempt = 0; attempt < message_queue_max_retries; ++attempt) {
-            if (xQueueSend(message_queue, &msg, message_queue_retry_ticks)) {
+        // With the queue full (128 waiting) a log call used to wait up to
+        // 25 x 10 ticks. On the protocol task during a job that is 250 ms
+        // without planning - the moves run dry. While the machine is not
+        // at rest nobody waits: one try, and a message that does not fit is
+        // dropped, counted and reported (log_messages_dropped()).
+        bool     at_rest = state_is(State::Idle) || state_is(State::Alarm) || state_is(State::ConfigAlarm) || state_is(State::Sleep);
+        uint32_t tries   = at_rest ? message_queue_max_retries : 1;
+        TickType_t wait  = at_rest ? message_queue_retry_ticks : 0;
+
+        for (uint32_t attempt = 0; attempt < tries; ++attempt) {
+            if (xQueueSend(message_queue, &msg, wait)) {
                 return true;
             }
             // If this is the polling task, it is also the drainer: blocking on
@@ -37,8 +50,13 @@ namespace {
             }
         }
 
+        log_dropped.fetch_add(1);
         return false;
     }
+}
+
+uint32_t log_messages_dropped() {
+    return log_dropped.load();
 }
 
 Channel::Channel(const std::string& name, bool addCR) : _name(name), _linelen(0), _addCR(addCR) {}
