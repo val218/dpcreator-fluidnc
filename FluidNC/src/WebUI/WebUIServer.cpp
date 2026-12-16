@@ -361,25 +361,35 @@ namespace WebUI {
 
         _webserver->addMiddlewares({ _headerFilter });
 
-        // RAM floor. Each new request (a page load opens ~6 at once, Windows
-        // Explorer keeps re-listing over WebDAV) holds internal RAM while it
-        // runs. Below this, new requests are answered 503 with Retry-After -
-        // browsers and WebDAV clients retry by themselves - so the running
-        // job, the open WebUI/pendant connections and the SPI bus keep what
-        // they need. Commands (feed hold, reset, the WebUI's console) always
-        // pass. Reads only the free-RAM counter: no heap walk.
+        // RAM floor: new requests wait (503 + Retry-After: 2, browsers and
+        // WebDAV clients retry by themselves) only while internal RAM is
+        // genuinely tight - the RAM guard's reserve is out (an SPI transfer
+        // could not get RAM: the signal that also pauses previews) or less
+        // than 12 KB is free. In normal running with the WebUI open the R3
+        // has ~30-40 KB free (lowest ~16 KB), so a fixed 32 KB floor (77a09b2a)
+        // refused nearly every page load and the SD list. Commands (feed
+        // hold, reset, the console) always pass. Counters only, no heap walk.
         _webserver->addMiddleware([](AsyncWebServerRequest* request, ArMiddlewareNext next) {
-            static constexpr uint32_t WEB_RAM_FLOOR = 32 * 1024;
-            if (ram_info(false).int_free < WEB_RAM_FLOOR) {
-                const String& url = request->url();
-                bool always = url.startsWith("/command") || url.endsWith("_reload") || url == "/did_restart";
+            static constexpr uint32_t WEB_RAM_FLOOR = 12 * 1024;
+            static bool               paused        = false;
+            uint32_t                  free_now      = ram_info(false).int_free;
+            bool                      tight         = ram_tight() || free_now < WEB_RAM_FLOOR;
+            if (tight) {
+                const String& url    = request->url();
+                bool          always = url.startsWith("/command") || url.endsWith("_reload") || url == "/did_restart";
                 if (!always) {
+                    if (!paused) {
+                        paused = true;
+                        log_info("Web requests wait: internal RAM is tight (" << free_now / 1024 << " KB free)");
+                    }
                     AsyncWebServerResponse* r = request->beginResponse(503, "text/plain", "Controller busy, retrying shortly");
                     r->addHeader("Retry-After", "2");
                     r->addHeader(T_Cache_Control, T_no_cache);
                     request->send(r);
                     return;
                 }
+            } else {
+                paused = false;
             }
             next();
         });
