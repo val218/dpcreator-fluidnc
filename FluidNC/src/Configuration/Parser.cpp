@@ -8,6 +8,7 @@
 
 #include "Config.h"
 #include "string_util.h"
+#include "Logging.h"  // log_warn: an engine this firmware does not have
 
 #include <climits>
 #include <math.h>  // round
@@ -184,12 +185,23 @@ namespace Configuration {
                 return engine;
             }
         }
+        // A name this firmware does not have (RMT_Queued and RMT_Train are
+        // not in the R3 builds) used to run silently on whichever engine
+        // matched its start - or registered first, an order no build fixes.
+        // Now it is said, and an unknown name always means Timed.
         for (auto const engine : step_engines) {
             if (string_util::starts_with_ignore_case(token, engine->name)) {
+                log_warn("Stepping: engine " << token << " is not in this firmware - using " << engine->name);
                 return engine;
             }
         }
-        return step_engines[0];  // First value is default
+        for (auto const engine : step_engines) {
+            if (string_util::equal_ignore_case(engine->name, "Timed")) {
+                log_warn("Stepping: engine " << token << " is not in this firmware - using Timed");
+                return engine;
+            }
+        }
+        return step_engines[0];  // no Timed engine in this build: the first one
     }
 
     // cppcheck-suppress unusedFunction
