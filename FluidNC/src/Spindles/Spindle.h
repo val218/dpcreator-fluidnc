@@ -258,11 +258,3 @@ extern Spindles::Spindle* spindle;
 // never reads a vtable out of flash and never pairs an object with another
 // spindle's function. Null before setup finishes.
 extern std::atomic<Spindles::Spindle*> spindle_isr;
-
-// For the step ISR: set the active spindle's speed (one pointer read).
-inline void IRAM_ATTR spindle_isr_set_speed(uint32_t dev_speed) {
-    Spindles::Spindle* s = spindle_isr.load(std::memory_order_acquire);
-    if (s && s->_isr_fn) {
-        s->_isr_fn(s, dev_speed);
-    }
-}

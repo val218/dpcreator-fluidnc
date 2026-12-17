@@ -481,6 +481,17 @@ const char* tick_wrap_set(const char*) {
 // fires but the ISR thinks it should not be running")
 static volatile uint32_t isr_calls = 0;
 
+// Set the active spindle's speed from the step ISR: one pointer read, so the
+// object and its own thunk always belong together (Spindle.h: spindle_isr).
+// Defined here, not as an inline in Spindle.h: an inline IRAM_ATTR function
+// from a header fails to link on Xtensa ("l32r: literal placed after use").
+static void IRAM_ATTR spindle_isr_set_speed(uint32_t dev_speed) {
+    Spindles::Spindle* s = spindle_isr.load(std::memory_order_acquire);
+    if (s && s->_isr_fn) {
+        s->_isr_fn(s, dev_speed);
+    }
+}
+
 bool IRAM_ATTR Stepper::pulse_func() {
 #ifdef DEBUG_STEPPER_ISR
     isr_count++;
