@@ -4,7 +4,8 @@
 #   python3 tools/isr_flash_check.py <objdump> <firmware.elf>
 #
 # Walks the direct calls from the step ISR's entry points (timer_isr,
-# Stepper::pulse_func, the Timed / RMT engine functions) and reports
+# Stepper::pulse_func, the Timed / RMT engine functions, and the spindles'
+# ISR speed thunks that pulse_func calls through spindle_isr_speed_fn) and reports
 #   - functions it reaches that live in flash (0x42xxxxxx: run from the cache:
 #     slow on a cache miss, and a crash while the cache is off),
 #   - literal loads of flash-mapped data (0x3cxxxxxx DROM: const tables,
@@ -35,7 +36,8 @@ def in_flash(a):
 
 seeds = [n for n in body if re.search(r"(^|::)timer_isr\(|Stepper::pulse_func|Stepping::step\(|Stepping::unstep\(|"
                                       r"start_step|finish_step|start_unstep|finish_unstep|finish_dir|set_timer_ticks|"
-                                      r"stepTimerSetTicks|spinUntil|getCpuTicks|usToEndTicks|gpio_write", n)]
+                                      r"stepTimerSetTicks|spinUntil|getCpuTicks|usToEndTicks|gpio_write|"
+                                      r"_speed_thunk|setSpeedfromISR", n)]
 print("entry points:", len(seeds))
 for s in seeds:
     print("   ", hex(addr_of.get(s, 0)), s)
