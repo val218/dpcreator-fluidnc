@@ -431,12 +431,16 @@ namespace WebUI {
         _webserver->on("/login", HTTP_ANY, handle_login);
 
         // dpCREATOR login (DpcAuth.h)
-        _webserver->on("/dpc/auth", HTTP_GET, handle_dpc_auth);
+        // The /dpc/auth/... routes before /dpc/auth: the server matches by
+        // prefix, so /dpc/auth first would answer GET /dpc/auth/key (and a GET
+        // of /dpc/auth/logout) with the login status. The Uploader renews its
+        // 30-day key through /dpc/auth/key.
         _webserver->on("/dpc/auth/setup", HTTP_POST, handle_dpc_auth_setup);
         _webserver->on("/dpc/auth/login", HTTP_POST, handle_dpc_auth_login);
         _webserver->on("/dpc/auth/change", HTTP_POST, handle_dpc_auth_change);
         _webserver->on("/dpc/auth/logout", HTTP_ANY, handle_dpc_auth_logout);
         _webserver->on("/dpc/auth/key", HTTP_GET, handle_dpc_auth_key);
+        _webserver->on("/dpc/auth", HTTP_GET, handle_dpc_auth);
         // The WebUI update card's settings (before /dpc/update, which would
         // also match /dpc/update/... and come first)
         _webserver->on("/dpc/update/prefs", HTTP_GET, prefs_get);
