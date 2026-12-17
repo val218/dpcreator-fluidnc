@@ -4,7 +4,7 @@ on:
   push:
     # bt-decode: a copy of a released commit plus .github/backtrace.txt, to
     # decode a crash backtrace against that build (see the Decode step)
-    branches: [ fluidnc-4.1.1-w5500, bt-decode, flash16m, sd-absent ]
+    branches: [ fluidnc-4.1.1-w5500, bt-decode, flash16m, sd-absent, ram-web ]
   workflow_dispatch:
     inputs:
       backtrace:
@@ -247,6 +247,18 @@ jobs:
           gh release create sd-absent-test out/* --prerelease --target "$GITHUB_SHA" \
             --title "TEST sd-absent ($SHORT) - not for customers" \
             --notes "Test build of branch sd-absent: SPI bus interrupt on core 0, SD card fixes. R3: r3-16m-firmware.bin.sig in the WebUI's System update (keeps config.yaml)."
+
+      - name: TEMP publish test build "ram-web-test"
+        if: github.ref == 'refs/heads/ram-web'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          SHORT=$(git rev-parse --short HEAD)
+          echo "$SHORT $(git log -1 --format=%s)" > out/version.txt
+          gh release delete ram-web-test -y --cleanup-tag || true
+          gh release create ram-web-test out/* --prerelease --target "$GITHUB_SHA" \
+            --title "TEST ram-web ($SHORT) - not for customers" \
+            --notes "Test build of branch ram-web: the web server's allocations in PSRAM, fragmentation in \$Heap/Show. R3: r3-16m-firmware.bin.sig in the WebUI's System update (keeps config.yaml), or r3-16m-firmware.bin at 0x10000."
 
       - name: Publish as release "w5500-latest"
         if: github.ref == 'refs/heads/fluidnc-4.1.1-w5500'
