@@ -301,6 +301,43 @@ bool ram_tight() {
     return s_tight;
 }
 
+// Web task allocations in PSRAM (web_psram_new.cpp). The counters show it
+// working: allocations moved, and any that found PSRAM full (they then went
+// to internal RAM as before).
+namespace {
+    std::atomic<void*>    s_web_task { nullptr };
+    std::atomic<uint32_t> s_web_moved { 0 };
+    std::atomic<uint32_t> s_web_moved_kb { 0 };
+    std::atomic<uint32_t> s_web_moved_bytes { 0 };  // below 1 KB, carried into s_web_moved_kb
+    std::atomic<uint32_t> s_web_missed { 0 };
+}
+
+void web_task_to_psram_here() {
+    if (s_web_task.load(std::memory_order_relaxed)) {
+        return;
+    }
+    void* expected = nullptr;
+    s_web_task.compare_exchange_strong(expected, static_cast<void*>(xTaskGetCurrentTaskHandle()));
+}
+
+void* web_psram_task() {
+    return s_web_task.load(std::memory_order_relaxed);
+}
+
+void web_psram_count(bool in_psram, size_t n) {
+    if (!in_psram) {
+        s_web_missed.fetch_add(1, std::memory_order_relaxed);
+        return;
+    }
+    s_web_moved.fetch_add(1, std::memory_order_relaxed);
+    uint32_t b = s_web_moved_bytes.fetch_add(uint32_t(n), std::memory_order_relaxed) + uint32_t(n);
+    if (b >= 1024) {
+        uint32_t kb = b / 1024;
+        s_web_moved_bytes.fetch_sub(kb * 1024, std::memory_order_relaxed);
+        s_web_moved_kb.fetch_add(kb, std::memory_order_relaxed);
+    }
+}
+
 // walk = false: no largest-block reads (they walk the heap with its spinlock
 // held; see ram_guard_poll()); the largest blocks then read 0.
 RamInfo ram_info(bool walk) {
@@ -327,16 +364,21 @@ static uint32_t pool_hits() {
 
 std::string ram_report(bool walk) {
     RamInfo i = ram_info(walk);
-    char    largest[16];
+    char    largest[48];
     if (walk) {
-        snprintf(largest, sizeof(largest), "%u KB", (unsigned)(i.int_largest / 1024));
+        // Free pieces: how cut up the internal RAM is (fragmentation). The
+        // count comes from the same kind of heap walk as the largest block.
+        multi_heap_info_t h;
+        heap_caps_get_info(&h, CAP_INT);
+        snprintf(largest, sizeof(largest), "%u KB (%u free pieces)", (unsigned)(i.int_largest / 1024), (unsigned)h.free_blocks);
     } else {
         snprintf(largest, sizeof(largest), "not read (moving)");
     }
-    char b[400];
+    char b[520];
     int  n = snprintf(b,
              sizeof(b),
-             "internal %u KB free (lowest %u KB), largest block %s, DMA %u KB, PSRAM %u KB, DMA alloc fails %u (saved %u, static %u), reserve %s",
+             "internal %u KB free (lowest %u KB), largest block %s, DMA %u KB, PSRAM %u KB, DMA alloc fails %u (saved %u, static %u), "
+             "reserve %s (used %u times)",
              (unsigned)(i.int_free / 1024),
              (unsigned)(i.int_min_free / 1024),
              largest,
@@ -345,7 +387,12 @@ std::string ram_report(bool walk) {
              (unsigned)i.alloc_fails,
              (unsigned)i.rescued,
              (unsigned)pool_hits(),
-             i.reserve_held ? "held" : "in use");
+             i.reserve_held ? "held" : "in use",
+             (unsigned)s_reserve_spent.load());
+    if (web_psram_task() && n > 0 && n < int(sizeof(b))) {
+        n += snprintf(b + n, sizeof(b) - n, ", web in PSRAM %u allocations / %u KB (%u missed)", (unsigned)s_web_moved.load(),
+                      (unsigned)s_web_moved_kb.load(), (unsigned)s_web_missed.load());
+    }
     if (s_low.up_ms && n > 0 && n < int(sizeof(b))) {
         snprintf(b + n, sizeof(b) - n, "; lowest seen %u KB at up %us: %s", unsigned(s_low.free / 1024), unsigned(s_low.up_ms / 1000),
                  s_low.ctx);

@@ -371,6 +371,10 @@ namespace WebUI {
         // Commands (feed hold, reset, the console) always pass. Reads only the
         // free counter: no heap walk.
         _webserver->addMiddleware([](AsyncWebServerRequest* request, ArMiddlewareNext next) {
+            // This runs on the web task: from now on its C++ allocations
+            // (connections, requests, responses, send buffers, /command
+            // channels) go to PSRAM, not internal RAM (Driver/ram_guard.h).
+            web_task_to_psram_here();
             static constexpr uint32_t WEB_RAM_FLOOR = 10 * 1024;
             static bool               paused        = false;
             uint32_t                  free_now      = ram_info(false).int_free;

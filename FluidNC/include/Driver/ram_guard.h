@@ -53,6 +53,15 @@ uint32_t    psram_total_kb();  // 0: no PSRAM (wrong module, or it did not start
 const char* psram_problem();
 std::string ram_report(bool walk = true);  // one line for $Heap/Show and logs; walk as ram_info()
 
+// C++ allocations made on the web server's task (async_tcp) go to PSRAM
+// (esp32/esp32s3/web_psram_new.cpp): every request's objects and buffers
+// used to take internal RAM, and a page load opens several connections at
+// once. Called on that task (the first web middleware): the first call
+// records it; later calls cost one compare.
+void  web_task_to_psram_here();
+void* web_psram_task();                          // nullptr until set
+void  web_psram_count(bool in_psram, size_t n);  // operator new: where one went
+
 // The previous run's numbers, kept in RTC RAM across a crash restart.
 // Empty string when there is nothing (power-on, or first boot after flashing).
 std::string ram_crash_report();
