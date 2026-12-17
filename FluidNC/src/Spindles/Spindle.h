@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 
 #include "SpindleDatatypes.h"
@@ -52,6 +53,10 @@ namespace Spindles {
         void     shelfSpeeds(SpindleSpeed min, SpindleSpeed max);
         void     linearSpeeds(SpindleSpeed maxSpeed, float maxPercent);
 
+        // Make s the spindle the step ISR drives (sets s->_isr_fn, then spindle_isr).
+
+        static void publishToIsr(Spindle* s);
+
         static void switchSpindle(uint32_t new_tool, SpindleList spindles, Spindle*& spindle, bool& stop_spindle, bool& new_spindle);
 
         void         spindleDelay(SpindleState state, SpindleSpeed speed);
@@ -84,6 +89,19 @@ namespace Spindles {
         // cached pointer, refreshed whenever the active spindle changes.
         using IsrSpeedFn = void (*)(Spindle*, uint32_t);
         virtual IsrSpeedFn isr_speed_fn() = 0;
+
+        // This object's own thunk, stored in the object itself (set by
+        // switchSpindle before the object is handed to the step ISR). The ISR
+        // reads one pointer (spindle_isr) and calls its _isr_fn, so the
+        // function and the object it is given always belong together. Before,
+        // the ISR read the spindle and the thunk from two separate globals;
+        // a mismatch (VFD object, PWM thunk) made the PWM thunk dispatch
+        // through the VFD's vtable and jump to address 0 (bench R3, 17 Dec
+        // 2026: PC 0x0, ExcCause 20, in pwm_speed_thunk).
+        // Spindle objects must stay in internal RAM: the ISR reads them while
+        // the flash/PSRAM cache can be off. They are made at config load on
+        // the main task, where new still means internal RAM.
+        IsrSpeedFn _isr_fn = nullptr;
 
         void spinDown() { setState(SpindleState::Disable, 0); }
 
@@ -235,6 +253,16 @@ namespace Spindles {
 }
 extern Spindles::Spindle* spindle;
 
-// Resolved from the active spindle whenever it changes, so that the step ISR
-// never has to read a vtable out of flash.  May be null before setup finishes.
-extern Spindles::Spindle::IsrSpeedFn spindle_isr_speed_fn;
+// The spindle the step ISR drives: published only by switchSpindle(), after
+// the object's own _isr_fn is set. The ISR calls spindle_isr->_isr_fn(), so it
+// never reads a vtable out of flash and never pairs an object with another
+// spindle's function. Null before setup finishes.
+extern std::atomic<Spindles::Spindle*> spindle_isr;
+
+// For the step ISR: set the active spindle's speed (one pointer read).
+inline void IRAM_ATTR spindle_isr_set_speed(uint32_t dev_speed) {
+    Spindles::Spindle* s = spindle_isr.load(std::memory_order_acquire);
+    if (s && s->_isr_fn) {
+        s->_isr_fn(s, dev_speed);
+    }
+}

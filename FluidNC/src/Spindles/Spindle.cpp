@@ -13,7 +13,7 @@
 
 Spindles::Spindle* spindle = nullptr;
 
-Spindles::Spindle::IsrSpeedFn spindle_isr_speed_fn = nullptr;
+std::atomic<Spindles::Spindle*> spindle_isr { nullptr };
 
 namespace Spindles {
     // ========================= Spindle ==================================
@@ -33,6 +33,11 @@ namespace Spindles {
         } else if (!_m6_macro._gcode.empty()) {
             _atc_info = " with m6_macro";
         }
+    }
+
+    void Spindle::publishToIsr(Spindle* s) {
+        s->_isr_fn = s->isr_speed_fn();
+        spindle_isr.store(s, std::memory_order_release);
     }
 
     void Spindle::switchSpindle(uint32_t new_tool, SpindleList spindles, Spindle*& spindle, bool& stop_spindle, bool& new_spindle) {
@@ -68,18 +73,19 @@ namespace Spindles {
                 new_spindle            = true;
                 log_info("Changed to spindle:" << spindle->name());
             }
-            // Keep the ISR-safe speed thunk in sync with spindle even when it was
-            // already pointed at candidate by some other path (e.g. MachineConfig's
-            // precautionary assignment), so it is never left null after this call.
-            spindle_isr_speed_fn = candidate->isr_speed_fn();
+            // Hand candidate to the step ISR: its own thunk first, then the one
+            // pointer the ISR reads. Also when spindle already pointed at
+            // candidate by another path (MachineConfig's precautionary
+            // assignment), so the ISR always drives the selected spindle.
+            publishToIsr(candidate);
         } else {
             if (spindle == nullptr) {
                 if (spindles.size() == 0) {
                     log_error("No spindles are defined");
                     return;
                 }
-                spindle              = spindles[0];
-                spindle_isr_speed_fn = spindle->isr_speed_fn();
+                spindle = spindles[0];
+                publishToIsr(spindle);
             }
         }
     }

@@ -627,9 +627,7 @@ bool IRAM_ATTR Stepper::pulse_func() {
                 st.steps[axis] = st.exec_block->steps[axis] >> st.exec_segment->amass_level;
             }
             // Set real-time spindle output as segment is loaded, just prior to the first step.
-            if (spindle_isr_speed_fn) {
-                spindle_isr_speed_fn(spindle, st.exec_segment->spindle_dev_speed);
-            }
+            spindle_isr_set_speed(st.exec_segment->spindle_dev_speed);
         } else {
             // Segment buffer empty. Shutdown.
             // An underrun when the cycle still has motion that is not in the
@@ -645,9 +643,7 @@ bool IRAM_ATTR Stepper::pulse_func() {
             if (!state_is(State::Jog)) {  // added to prevent ... jog after probing crash
                 // Ensure pwm is set properly upon completion of rate-controlled motion.
                 if (st.exec_block != NULL && st.exec_block->is_pwm_rate_adjusted) {
-                    if (spindle_isr_speed_fn) {
-                        spindle_isr_speed_fn(spindle, 0);
-                    }
+                    spindle_isr_set_speed(0);
                 }
             }
 
