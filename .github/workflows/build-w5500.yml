@@ -212,8 +212,14 @@ jobs:
           [ -z "$A2L" ] && A2L=$(find ~/.platformio/packages -name '*addr2line' -type f | head -1)
           echo "Using $A2L"
           ADDRS=$(echo "$BT" | grep -oE '0x[0-9a-fA-F]{8}:0x[0-9a-fA-F]{8}' | cut -d: -f1 | tr '\n' ' ')
-          echo "=== DECODED BACKTRACE ==="
-          "$A2L" -pfiaC -e .pio/build/wifi_s3/firmware.elf $ADDRS | tee decoded.txt
+          # Each build's own ELF: the R3 16 MB build first (wifi_s3_16m), then
+          # the 8 MB one. A backtrace only decodes right against its own build.
+          : > decoded.txt
+          for E in wifi_s3_16m wifi_s3; do
+            [ -f .pio/build/$E/firmware.elf ] || continue
+            echo "=== DECODED BACKTRACE ($E) ===" | tee -a decoded.txt
+            "$A2L" -pfiaC -e .pio/build/$E/firmware.elf $ADDRS | tee -a decoded.txt
+          done
           # also as annotations (readable without the job log)
           # (GitHub keeps 10 annotations per step: 12 lines per annotation)
           sed -e 's#/home/runner/[^ ]*/components/##' -e 's#/home/runner/work/[^ ]*/FluidNC/#FluidNC/#' decoded.txt | split -l 12 - part_
