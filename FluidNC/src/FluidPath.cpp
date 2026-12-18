@@ -11,6 +11,8 @@
 #include "string_util.h"
 #include "Logging.h"
 #include "State.h"  // state_is(): no automatic card check while moving
+#include "Driver/ram_guard.h"  // ram_info(), ram_tight(): a mount that failed for lack of RAM
+#include <esp_err.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
 #include <freertos/task.h>
@@ -41,13 +43,33 @@ namespace {
     // lowest priority, looks again a few times (2, 5, 15 s later, not while
     // the machine moves) - a card that is there but failed once comes back by
     // itself - and then only on $SD/Mount: R3 boards have no card-detect pin,
-    // so nothing else can tell that a card went in. The first access after boot (Unknown) still mounts inline: the
+    // so nothing else can tell that a card went in. A mount that failed while
+    // internal RAM was short is not taken as a missing card (below).
+    // The first access after boot (Unknown) still mounts inline: the
     // protocol task's first pass reads the hour counters before any motion.
     enum class SdState : uint8_t { Unknown, Present, Absent, Checking };
     std::atomic<SdState> sd_state { SdState::Unknown };
 
-    enum : uint8_t { SD_ASK = 1, SD_REARM = 2 };
+    enum : uint8_t { SD_ASK = 1, SD_REARM = 2, SD_RAMWAIT = 3 };
     bool sd_check_send(uint8_t req);  // the card checker (below)
+
+    // A mount can also fail because internal RAM ran short (the card init
+    // needs DMA buffers): after a restart, several WebUIs loading at once
+    // took it to 6 KB (R3, 18 Dec 2026). That said nothing about the card,
+    // but it was marked absent, the three automatic looks fell in the same
+    // dip, and the card stayed "missing" until it was taken out and put back.
+    // Now a failure while RAM is short is not a missing card: the checker
+    // waits until RAM is back and looks again, for as long as it takes (each
+    // wait is a counter read, no SPI traffic).
+    constexpr uint32_t SD_MOUNT_RAM_MIN = 16 * 1024;  // internal RAM a mount can count on
+    bool ram_short_for_mount(uint32_t free_before, const std::error_code& ec) {
+        return free_before < SD_MOUNT_RAM_MIN || ram_tight() || ram_info(false).int_free < SD_MOUNT_RAM_MIN ||
+               ec.value() == ESP_ERR_NO_MEM;
+    }
+    void log_mount_failure(const char* who, const std::error_code& ec, uint32_t free_before, bool ram_short) {
+        log_info("SD card: mount failed (" << who << "): " << ec.message() << ", " << free_before / 1024 << " KB internal RAM free"
+                                           << (ram_short ? " - RAM was short; looking again when it is back" : ""));
+    }
 
     std::error_code sd_absent_error() {
         return std::make_error_code(std::errc::no_such_device);
@@ -116,11 +138,13 @@ SDMountState::SDMountState() {
         // old limit of 2, a pendant preview read during a job left no handle
         // for the .viz builder ("VizErr:cannot open").  A FIL is < 256 bytes
         // here (FF_FS_TINY), so this costs well under 1 KB.
-        auto ec = sd_mount(5);
+        uint32_t free_before = ram_info(false).int_free;
+        auto     ec          = sd_mount(5);
         if (ec) {
-            sd_state = SdState::Absent;
-            log_info("SD card: not answering; looking again in the background");
-            sd_check_send(SD_REARM);
+            bool ram_short = ram_short_for_mount(free_before, ec);
+            sd_state       = SdState::Absent;
+            log_mount_failure("first use", ec, free_before, ram_short);
+            sd_check_send(ram_short ? SD_RAMWAIT : SD_REARM);
             throw stdfs::filesystem_error { "Failed to mount SD card", ec };
         }
         sd_state = SdState::Present;
@@ -155,47 +179,67 @@ namespace {
     const uint32_t               sd_retry_ms[] = { 2000, 5000, 15000 };
     constexpr int                SD_RETRIES   = sizeof(sd_retry_ms) / sizeof(sd_retry_ms[0]);
 
-    // One look. Returns true if the card answered.
-    bool sd_look() {
+    // One look. Returns true if the card answered; ram_short: it did not,
+    // and internal RAM was short at the time (no verdict on the card).
+    bool sd_look(bool& ram_short) {
+        ram_short = false;
         SDLock lock(sd_lifecycle_lock, portMAX_DELAY);
         if (sd_mount_users) {
             return true;  // mounted and in use
         }
-        auto ec = sd_mount(5);
+        uint32_t free_before = ram_info(false).int_free;
+        auto     ec          = sd_mount(5);
         if (!ec) {
             sd_unmount();  // mounted again by the next user, as always
+            return true;
         }
-        return !ec;
+        ram_short = ram_short_for_mount(free_before, ec);
+        log_mount_failure("look", ec, free_before, ram_short);
+        return false;
     }
+    bool ram_back() { return !ram_tight() && ram_info(false).int_free >= SD_MOUNT_RAM_MIN; }
 
     bool moving() { return state_is(State::Cycle) || state_is(State::Jog) || state_is(State::Homing); }
 
     void sd_check_task(void*) {
-        int retry = SD_RETRIES;  // automatic looks left; SD_RETRIES = none pending
+        int  retry   = SD_RETRIES;  // automatic looks left; SD_RETRIES = none pending
+        bool ramwait = false;       // a look failed for lack of RAM: look again when it is back
         while (true) {
-            TickType_t wait = retry < SD_RETRIES ? pdMS_TO_TICKS(sd_retry_ms[retry]) : portMAX_DELAY;
+            TickType_t wait = ramwait ? pdMS_TO_TICKS(1000) : retry < SD_RETRIES ? pdMS_TO_TICKS(sd_retry_ms[retry]) : portMAX_DELAY;
             uint8_t    req  = 0;
             bool       got  = xQueueReceive(sd_check_q, &req, wait) == pdTRUE;
             if (got && req == SD_REARM) {
                 retry = 0;
                 continue;
             }
-            bool asked = got && req == SD_ASK;
-            if (!asked && retry >= SD_RETRIES) {
+            if (got && req == SD_RAMWAIT) {
+                ramwait = true;
                 continue;
             }
-            if (!asked && moving()) {
-                continue;  // not while the machine moves: the next wait, same retry
+            bool asked = got && req == SD_ASK;
+            if (!asked && !ramwait && retry >= SD_RETRIES) {
+                continue;
             }
-            sd_state = SdState::Checking;
-            bool found = sd_look();
-            sd_state   = found ? SdState::Present : SdState::Absent;
+            if (!asked && (moving() || (ramwait && !ram_back()))) {
+                continue;  // not while the machine moves, nor before RAM is back: next wait
+            }
+            sd_state       = SdState::Checking;
+            bool ram_short = false;
+            bool found     = sd_look(ram_short);
+            sd_state       = found ? SdState::Present : SdState::Absent;
             if (found) {
-                retry = SD_RETRIES;
+                retry   = SD_RETRIES;
+                ramwait = false;
                 log_info("SD card: found");
+            } else if (ram_short) {
+                ramwait = true;  // no verdict: the card was not the problem
             } else if (asked) {
-                retry = SD_RETRIES;
+                retry   = SD_RETRIES;
+                ramwait = false;
                 log_info("SD card: none (or unreadable)");
+            } else if (ramwait) {
+                ramwait = false;  // RAM was fine and it still failed: the usual looks
+                retry   = 0;
             } else if (++retry >= SD_RETRIES) {
                 log_info("SD card: none (or unreadable); $SD/Mount to look again");
             }
