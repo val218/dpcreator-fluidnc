@@ -28,7 +28,7 @@
 #    include <esp_memory_utils.h>
 #    include <freertos/FreeRTOS.h>
 #    include <freertos/task.h>
-#    include <spi_flash_mmap.h>  // spi_flash_cache_enabled()
+#    include <esp_private/cache_utils.h>  // spi_flash_cache_enabled()
 #    include "Channel.h"
 #    include "Logging.h"
 #    include <cstdio>
