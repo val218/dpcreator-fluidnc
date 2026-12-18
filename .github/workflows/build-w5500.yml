@@ -213,7 +213,14 @@ jobs:
           echo "Using $A2L"
           ADDRS=$(echo "$BT" | grep -oE '0x[0-9a-fA-F]{8}:0x[0-9a-fA-F]{8}' | cut -d: -f1 | tr '\n' ' ')
           echo "=== DECODED BACKTRACE ==="
-          "$A2L" -pfiaC -e .pio/build/wifi_s3/firmware.elf $ADDRS | tee decoded.txt
+          # Decode with every ELF built here (diag first: the trace may come
+          # from r3-16m-diag), each section labelled.
+          : > decoded.txt
+          for E in .pio/build/wifi_s3_16m_diag/firmware.elf .pio/build/wifi_s3_16m/firmware.elf .pio/build/wifi_s3/firmware.elf; do
+            [ -f "$E" ] || continue
+            echo "--- $E" | tee -a decoded.txt
+            "$A2L" -pfiaC -e "$E" $ADDRS | tee -a decoded.txt
+          done
           # also as annotations (readable without the job log)
           # (GitHub keeps 10 annotations per step: 12 lines per annotation)
           sed -e 's#/home/runner/[^ ]*/components/##' -e 's#/home/runner/work/[^ ]*/FluidNC/#FluidNC/#' decoded.txt | split -l 12 - part_
