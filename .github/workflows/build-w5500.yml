@@ -4,7 +4,7 @@ on:
   push:
     # bt-decode: a copy of a released commit plus .github/backtrace.txt, to
     # decode a crash backtrace against that build (see the Decode step)
-    branches: [ fluidnc-4.1.1-w5500, bt-decode, flash16m, sd-absent, ram-web, spindle-isr, jobwait-progress, sd-lowram ]
+    branches: [ fluidnc-4.1.1-w5500, bt-decode, flash16m, sd-absent, ram-web, spindle-isr, jobwait-progress, sd-lowram, rc1-ram ]
   workflow_dispatch:
     inputs:
       backtrace:
@@ -295,6 +295,18 @@ jobs:
           gh release create sd-lowram-test out/* --prerelease --target "$GITHUB_SHA" \
             --title "TEST sd-lowram ($SHORT) - not for customers" \
             --notes "Test build of branch sd-lowram: jobwait-progress plus an SD mount that failed for lack of internal RAM no longer marks the card missing. R3: r3-16m-firmware.bin at 0x10000 over USB (keeps config.yaml and settings)."
+
+      - name: TEMP publish test build "rc1-ram-test"
+        if: github.ref == 'refs/heads/rc1-ram'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          SHORT=$(git rev-parse --short HEAD)
+          echo "$SHORT $(git log -1 --format=%s)" > out/version.txt
+          gh release delete rc1-ram-test -y --cleanup-tag || true
+          gh release create rc1-ram-test out/* --prerelease --target "$GITHUB_SHA" \
+            --title "TEST rc1-ram ($SHORT) - not for customers" \
+            --notes "Test build: sd-lowram plus ~36 KB of internal RAM freed (old retrace buffer, update buffers to PSRAM, UART send buffers by baud) and task stack use in \$Heap/Show. R3: r3-16m-firmware.bin at 0x10000 over USB."
 
       - name: Publish as release "w5500-latest"
         if: github.ref == 'refs/heads/fluidnc-4.1.1-w5500'
