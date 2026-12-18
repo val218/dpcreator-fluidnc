@@ -4,7 +4,7 @@ on:
   push:
     # bt-decode: a copy of a released commit plus .github/backtrace.txt, to
     # decode a crash backtrace against that build (see the Decode step)
-    branches: [ fluidnc-4.1.1-w5500, bt-decode, flash16m, sd-absent, ram-web, spindle-isr, jobwait-progress, sd-lowram ]
+    branches: [ fluidnc-4.1.1-w5500, bt-decode, flash16m, sd-absent, ram-web, spindle-isr, jobwait-progress, sd-lowram, ram-audit ]
   workflow_dispatch:
     inputs:
       backtrace:
@@ -218,6 +218,20 @@ jobs:
           # (GitHub keeps 10 annotations per step: 12 lines per annotation)
           sed -e 's#/home/runner/[^ ]*/components/##' -e 's#/home/runner/work/[^ ]*/FluidNC/#FluidNC/#' decoded.txt | split -l 12 - part_
           for f in part_*; do echo "::notice title=backtrace::$(sed ':a;N;$!ba;s/\n/%0A/g' $f)"; done
+
+      - name: RAM audit (internal RAM users in the ELF)
+        if: github.ref == 'refs/heads/ram-audit'
+        run: |
+          NM=$(find ~/.platformio/packages -name 'xtensa-esp32s3-elf-nm' -type f | head -1)
+          SZ=$(find ~/.platformio/packages -name 'xtensa-esp32s3-elf-size' -type f | head -1)
+          E=.pio/build/wifi_s3_16m/firmware.elf
+          "$SZ" -A "$E" | grep -E 'dram0|iram0|flash.rodata|\.bss|\.data|noinit' | tee ram_sections.txt
+          # internal data RAM is 0x3FC88000-0x3FD00000 on the ESP32-S3
+          "$NM" -S -C --size-sort "$E" | awk '{ a=strtonum("0x"$1); if (a>=0x3FC88000 && a<0x3FD00000 && NF>=4) print }' | tail -60 | tac | tee ram_top.txt
+          echo "::notice title=ram sections::$(sed ':a;N;$!ba;s/\n/%0A/g' ram_sections.txt)"
+          head -40 ram_top.txt | sed -e 's/^\([0-9a-f]*\) \([0-9a-f]*\) . /\2 /' | awk '{ printf "%6d %s\n", strtonum("0x"$1), substr($0, index($0,$2)) }' > ram_top_dec.txt
+          split -l 12 ram_top_dec.txt rt_
+          for f in rt_*; do echo "::notice title=ram top::$(sed ':a;N;$!ba;s/\n/%0A/g' $f)"; done
 
       - name: Upload firmware
         uses: actions/upload-artifact@v4
