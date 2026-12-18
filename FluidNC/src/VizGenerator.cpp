@@ -156,6 +156,9 @@ struct VizBuild {
     float                      mdx = 0, mdy = 0;
 };
 static VizBuild         _b;
+// Preview work actually done (lines read, points counted or sent). A job
+// waiting for its preview renews its wait only while this moves.
+static uint32_t         _viz_moved = 0;
 static std::atomic<bool> _cancel { false };
 static std::string      _current;  // path being built (guarded by _q_mutex)
 
@@ -327,6 +330,7 @@ static void process_line(char* linebuf) {
         linebuf[w] = '\0';
     }
     const int line_num = ++_b.line_num;
+    ++_viz_moved;
 
     char* p = linebuf;
     if (*p == 'N') { while (*p && !isspace(*p)) p++; }
@@ -961,6 +965,7 @@ static void push_step() {
         int  lines = job ? 150 : 600;
         auto cnt   = [&](const char* l) {
             ++_p.count;
+            ++_viz_moved;
             float z;
             int   t = 1;
             if (sscanf(l, "%*f,%*f,%f,%d", &z, &t) >= 1) {
@@ -1041,6 +1046,7 @@ static void push_step() {
             _p.credit -= (int32_t)out.size() + 2;
             ++_p.seq;
             _p.sent += take;
+            _viz_moved += take;
         }
         if (eof && _p.outq.empty()) {
             to_pendant("[MSG:VZE:" + std::to_string(_p.sent) + ":" + _p.path + "]");
@@ -1272,8 +1278,9 @@ static void start_next() {
 // does not start the file right away: the pendant is told which file is
 // coming ([MSG:VZJ:<file>]), asks for the path ($Viz/Push), and once it is on
 // its screen says so ($Viz/Shown=<file>). Then the job starts. It also starts
-// if the pendant goes quiet for 15 s (no build / push progress), disconnects,
-// or does not know VZJ (older firmware). Reset cancels the waiting job.
+// if the preview makes no progress for 15 s, after 60 s in all, if the pendant
+// disconnects, or does not know VZJ (older firmware). Every start says why
+// ([MSG:JobWait:...]). Reset or an alarm cancels the waiting job.
 // ---------------------------------------------------------------------------
 struct PendingJob {
     bool        active = false;
@@ -1284,9 +1291,11 @@ struct PendingJob {
     std::string nc;
     uint32_t    deadline = 0;
     uint32_t    since    = 0;
+    uint32_t    moved    = 0;  // _viz_moved at the last check
 };
 static PendingJob        _pj;
-static const uint32_t    job_wait_ms = 15000;
+static const uint32_t    job_wait_ms  = 15000;  // no preview progress for this long: start
+static const uint32_t    job_wait_max = 60000;  // never wait longer than this in all
 
 static bool pendant_connected() { return strcmp(pendant_state_name(), "connected") == 0; }
 
@@ -1302,6 +1311,7 @@ bool viz_hold_job(Channel* in, const std::string& path, Channel* out, Channel* a
     _pj.nc       = path;
     _pj.deadline = millis() + job_wait_ms;
     _pj.since    = millis();
+    _pj.moved    = _viz_moved;
     to_pendant("[MSG:VZJ:" + path + "]");
     allChannels.print_except("[MSG:JobWait:starting once the pendant shows the preview]\r\n", static_cast<Channel*>(pendant_channel()));
     return true;
@@ -1326,20 +1336,33 @@ static void pending_poll() {
         viz_cancel_pending_job();
         return;
     }
-    // Building or sending this file's preview counts as progress.
-    // (Not while previews wait for internal RAM: then the job starts after
-    // the usual 15 s instead of waiting for a preview that is not moving.)
-    bool busy = !ram_tight() && ((_b.active && _b.nc == _pj.nc) || (_p.active && _p.path == viz_path(_pj.nc)));
-    if (busy) _pj.deadline = now + job_wait_ms;
-    bool timeout = (int32_t)(now - _pj.deadline) >= 0;
-    if (!_pj.ready && !timeout && pendant_connected()) return;
+    // Only preview work that really moves renews the wait: lines read for this
+    // file's build, points counted or sent for its push. A build or push that
+    // is merely "active" but stuck no longer holds the job. (Not while
+    // previews wait for internal RAM: then the usual 15 s applies.)
+    bool mine = (_b.active && _b.nc == _pj.nc) || (_p.active && _p.path == viz_path(_pj.nc));
+    if (mine && !ram_tight() && _viz_moved != _pj.moved) _pj.deadline = now + job_wait_ms;
+    _pj.moved = _viz_moved;
+    bool quiet = (int32_t)(now - _pj.deadline) >= 0;
+    // However the preview goes (a pendant asking for it again and again keeps
+    // it moving), the job never waits longer than job_wait_max.
+    bool too_long = now - _pj.since >= job_wait_max;
+    if (!_pj.ready && !quiet && !too_long && pendant_connected()) return;
     if (!state_is(State::Idle)) {  // e.g. a jog still finishing; never wait for good
-        if (now - _pj.since > 120000) viz_cancel_pending_job();
+        if (now - _pj.since > 120000) {
+            allChannels.print("[MSG:JobWait:machine not idle for 2 min - job not started]\r\n");
+            viz_cancel_pending_job();
+        }
         return;
     }
-    if (!_pj.ready) {
-        allChannels.print(timeout ? "[MSG:JobWait:pendant did not confirm - starting]\r\n"
-                                  : "[MSG:JobWait:pendant disconnected - starting]\r\n");
+    // Every start says why. The usual one (preview shown) is a plain log line;
+    // the others are [MSG:JobWait:...], which the WebUI shows as a notice.
+    if (_pj.ready) {
+        log_info("JobWait: preview shown after " << (now - _pj.since) / 1000 << " s - starting");
+    } else {
+        allChannels.print(!pendant_connected() ? "[MSG:JobWait:pendant disconnected - starting]\r\n"
+                          : too_long           ? "[MSG:JobWait:preview took over 60 s - starting without it]\r\n"
+                                               : "[MSG:JobWait:pendant did not confirm - starting]\r\n");
     }
     Channel*    in = _pj.in; Channel* out = _pj.out; Channel* ack = _pj.ack;
     std::string nc = _pj.nc;
