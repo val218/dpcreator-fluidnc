@@ -1174,6 +1174,15 @@ static Error showHeap(const char* value, AuthenticationLevel auth_level, Channel
     return Error::Ok;
 }
 
+#ifdef DPC_RAM_TRACE
+#    include "Driver/ram_trace.h"
+// $Heap/Trace (diagnostic builds): who held internal RAM at its lowest point, and now.
+static Error showHeapTrace(const char* value, AuthenticationLevel auth_level, Channel& out) {
+    ram_trace_report(out);
+    return Error::Ok;
+}
+#endif
+
 static Error list_parameters(const char* value, AuthenticationLevel auth_level, Channel& out) {
     list_global_params(out);
     list_local_params(out);
@@ -1251,6 +1260,9 @@ void make_user_commands() {
 
     new ReportCommand("SA", "Alarm/Send", sendAlarm, anyState);
     new ReportCommand("Heap", "Heap/Show", showHeap, anyState);
+#ifdef DPC_RAM_TRACE
+    new ReportCommand("HT", "Heap/Trace", showHeapTrace, anyState);
+#endif
     new ReportCommand("MBV", "Modbus/Values", showModbusValues, anyState);
     extern void make_modbus_commands();  // Modbus/ModbusCommands.cpp: $VFD/State, $Modbus/Read, Write, Raw, Scan
     make_modbus_commands();

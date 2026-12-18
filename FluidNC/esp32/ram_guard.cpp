@@ -3,10 +3,12 @@
 
 // See Driver/ram_guard.h.
 
+#include "Driver/ram_trace.h"  // diagnostic builds: who holds internal RAM at its low
 #include "Driver/ram_guard.h"
 #include "CrashTrail.h"
 #include "Logging.h"
 #include "Report.h"            // state_name(): the low point's context
+#include "State.h"             // state_is(): trace snapshots only while idle
 #include "Job.h"               // Job::active()
 #include "FluidPath.h"         // sd_users()
 #include "WebUI/WSChannel.h"   // WebUI clients connected
@@ -86,6 +88,11 @@ namespace {
         }
         s_low.free  = f;
         s_low.up_ms = millis();
+#ifdef DPC_RAM_TRACE
+        if (state_is(State::Idle) || state_is(State::Alarm)) {
+            ram_trace_snapshot();  // diagnostic builds: who holds it (not while moving)
+        }
+#endif
         snprintf(s_low.ctx, sizeof(s_low.ctx), "%s%s, %u WebUI client(s), SD %s, last command \"%s\"", state_name(),
                  Job::active() ? " (job)" : "", unsigned(WebUI::WSChannels::count()), sd_users() > 0 ? "in use" : "idle",
                  crash_trail_last());
@@ -158,6 +165,9 @@ namespace {
 }
 
 extern "C" void IRAM_ATTR __wrap_free(void* p) {
+#ifdef DPC_RAM_TRACE
+    ram_trace_free(p);
+#endif
     uint8_t* b = static_cast<uint8_t*>(p);
     if (b >= &s_pool[0][0] && b < &s_pool[0][0] + sizeof(s_pool)) {
         s_pool_used[(b - &s_pool[0][0]) / POOL_SLOT].store(false);
@@ -195,6 +205,11 @@ static void* __attribute__((noinline)) dma_alloc_retry(size_t alignment, size_t 
 
 extern "C" void* IRAM_ATTR __wrap_heap_caps_aligned_alloc(size_t alignment, size_t size, uint32_t caps) {
     void* p = __real_heap_caps_aligned_alloc(alignment, size, caps);
+#ifdef DPC_RAM_TRACE
+    if (p && !xPortInIsrContext()) {
+        ram_trace_add(p, size, uint32_t(__builtin_return_address(0)));
+    }
+#endif
     if (p || !(caps & MALLOC_CAP_DMA) || xPortInIsrContext()) {
         return p;
     }
@@ -233,6 +248,9 @@ const char* psram_problem() {
 }
 
 void ram_guard_init() {
+#ifdef DPC_RAM_TRACE
+    ram_trace_init();
+#endif
     s_have_prev = s_rtc.magic == RTC_MAGIC;
     if (s_have_prev) {
         s_prev = s_rtc;
