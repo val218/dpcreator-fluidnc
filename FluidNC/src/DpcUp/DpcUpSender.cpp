@@ -3,6 +3,8 @@
 
 #include "DpcUpSender.h"
 
+#include <esp_heap_caps.h>  // the transfer buffers live in PSRAM
+
 #include <cstdlib>
 #include <cstring>
 
@@ -41,20 +43,47 @@ namespace DpcUp {
         return "?";
     }
 
+    // The transfer buffers (about 17 KB) sat in internal RAM all the time,
+    // for a pendant or IO16 update that runs a few minutes a year. They are
+    // now taken from PSRAM the first time an update needs them (R3.1,
+    // 18 Dec 2026). nullptr only if PSRAM and internal RAM are both out:
+    // the caller then fails the transfer cleanly.
+    template <typename T>
+    static T* psram_buf(size_t count) {
+        void* p = heap_caps_malloc(count * sizeof(T), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (!p) {
+            p = heap_caps_malloc(count * sizeof(T), MALLOC_CAP_8BIT);
+        }
+        return static_cast<T*>(p);
+    }
+
     uint32_t crc32(const uint8_t* p, size_t n) {
-        static uint32_t t[256];
-        if (!t[1]) {
-            for (uint32_t i = 0; i < 256; i++) {
-                uint32_t c = i;
-                for (int k = 0; k < 8; k++) {
-                    c = c & 1 ? 0xEDB88320u ^ (c >> 1) : c >> 1;
+        static uint32_t* t = nullptr;
+        if (!t) {
+            uint32_t* nt = psram_buf<uint32_t>(256);
+            if (nt) {
+                for (uint32_t i = 0; i < 256; i++) {
+                    uint32_t c = i;
+                    for (int k = 0; k < 8; k++) {
+                        c = c & 1 ? 0xEDB88320u ^ (c >> 1) : c >> 1;
+                    }
+                    nt[i] = c;
                 }
-                t[i] = c;
+                t = nt;
             }
         }
         uint32_t c = 0xFFFFFFFFu;
-        while (n--) {
-            c = t[(c ^ *p++) & 0xFF] ^ (c >> 8);
+        if (t) {
+            while (n--) {
+                c = t[(c ^ *p++) & 0xFF] ^ (c >> 8);
+            }
+        } else {  // no memory for the table: bitwise, same result
+            while (n--) {
+                c ^= *p++;
+                for (int k = 0; k < 8; k++) {
+                    c = c & 1 ? 0xEDB88320u ^ (c >> 1) : c >> 1;
+                }
+            }
         }
         return c ^ 0xFFFFFFFFu;
     }
@@ -271,9 +300,16 @@ namespace DpcUp {
 
     // ---- Link
     void Link::send(uint8_t type, const uint8_t* p, size_t n) {
-        static uint8_t f[4200], out[4240];
-        if (n > 4096 + 4) {
-            return;
+        static uint8_t* f   = nullptr;
+        static uint8_t* out = nullptr;
+        if (!f) {
+            f = psram_buf<uint8_t>(4200);
+        }
+        if (!out) {
+            out = psram_buf<uint8_t>(4240);
+        }
+        if (!f || !out || n > 4096 + 4) {
+            return;  // the request then times out and the transfer fails cleanly
         }
         ++_seq;
         f[0] = type, f[1] = _seq & 0xFF, f[2] = _seq >> 8, f[3] = n & 0xFF, f[4] = n >> 8;
@@ -287,8 +323,14 @@ namespace DpcUp {
     }
 
     bool Link::readFrame(uint8_t& type, uint16_t& seq, std::string& payload, uint32_t timeoutMs) {
-        static uint8_t frame[4200];
-        uint8_t        b[256];
+        static uint8_t* frame = nullptr;
+        if (!frame) {
+            frame = psram_buf<uint8_t>(4200);
+            if (!frame) {
+                return false;
+            }
+        }
+        uint8_t b[256];
         uint32_t       waited = 0;
         // the reader may return less than asked: read byte batches until a 0x00
         while (waited <= timeoutMs) {
@@ -305,7 +347,7 @@ namespace DpcUp {
                 }
                 continue;
             }
-            size_t k = (_overflow || !_encLen) ? 0 : cobsDecode(_enc, _encLen, frame, sizeof(frame));
+            size_t k = (_overflow || !_encLen) ? 0 : cobsDecode(_enc, _encLen, frame, 4200);
             _encLen = 0, _overflow = false;
             if (k < 9) {
                 continue;  // noise / text: skipped
@@ -404,8 +446,16 @@ namespace DpcUp {
         if (off > img.size) {
             off = 0;
         }
-        static uint8_t d[4 + 4096];
-        int            badOffsets = 0;
+        static uint8_t* d = nullptr;
+        if (!d) {
+            d = psram_buf<uint8_t>(4 + 4096);
+        }
+        if (!d) {
+            err = "no memory for the transfer";
+            set(State::Failed, err);
+            return false;
+        }
+        int badOffsets = 0;
         set(State::Sending);
         while (off < img.size) {
             if (abort && abort()) {

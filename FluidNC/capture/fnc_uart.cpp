@@ -69,7 +69,7 @@ void uart_discard_input(uint32_t uart_num) {
 
 // Also a full-duplex uartN (e.g. an IO expander's uart_channel) talks to the
 // device named in native_uart<N> when that file exists (tools/io16_sim.py).
-void uart_init(uint32_t uart_num) {
+void uart_init(uint32_t uart_num, uint32_t baud) {
     if (uart_num < MAX_N_UARTS && uart_fd[uart_num] < 0) {
         uart_fd[uart_num] = uart_open_device(uart_num);
     }

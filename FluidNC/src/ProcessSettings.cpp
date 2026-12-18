@@ -1170,6 +1170,7 @@ static Error showHeap(const char* value, AuthenticationLevel auth_level, Channel
     // The largest-block and free-piece reads walk the heap with interrupts
     // masked on this core: only while the machine stands still.
     log_info("RAM: " << ram_report((state_is(State::Idle) || state_is(State::Alarm)) && !Job::active()));
+    log_info("RAM: " << ram_stack_report());
 #endif
     return Error::Ok;
 }

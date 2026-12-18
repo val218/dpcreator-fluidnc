@@ -51,7 +51,17 @@ void uart_register_input_pin(uint32_t uart_num, pinnum_t pinnum, InputPin* objec
 // at 115200. A preview push to the pendant kept the polling task blocked most
 // of the time and the WebUI stalled / went offline. With a buffer a write
 // returns at once and the UART interrupt sends it.
-static const int UART_TX_BUFFER = 4096;
+//
+// The buffer is internal RAM (the driver's ring buffer), so it is sized by the
+// baud rate (R3.1, 18 Dec 2026): 4 KB for the pendant at 1 Mbaud (previews),
+// 1 KB up to 115200 (~90 ms of output), 256 bytes up to 19200 (the RS485 VFD
+// at 9600 sends 8-byte Modbus frames). Was 4 KB on every UART: ~7 KB saved.
+static int uart_tx_buffer(uint32_t baud) {
+    if (baud == 0 || baud > 115200) {
+        return 4096;
+    }
+    return baud > 19200 ? 1024 : 256;  // the driver needs more than its 128-byte FIFO
+}
 
 // esp_restart() resets without draining the drivers' TX ring buffers, so output
 // written just before a restart - the reply to $Bye - could be lost. A shutdown
@@ -68,11 +78,12 @@ static void uart_flush_tx_buffers() {
 }
 
 static SemaphoreHandle_t s_done;
+static int               s_tx_size;  // for uart_init_on_core_task
 
 static void uart_init_on_core_task(void* arg) {
     uart_port_t port = ((uart_port_t)(uintptr_t)arg);
 
-    fnc_uart_driver_install(port, 256, UART_TX_BUFFER, 0, NULL, ESP_INTR_FLAG_IRAM);
+    fnc_uart_driver_install(port, 256, s_tx_size, 0, NULL, ESP_INTR_FLAG_IRAM);
     fnc_uart_set_data_callback(port, uart_data_callback);
 
     xSemaphoreGive(s_done);
@@ -86,8 +97,9 @@ void init_uart_on_core(BaseType_t core_id, uart_port_t uart_num) {
     vSemaphoreDelete(s_done);
 }
 
-void uart_init(uint32_t uart_num) {
-    uart_port_t port = (uart_port_t)uart_num;
+void uart_init(uint32_t uart_num, uint32_t baud) {
+    uart_port_t port    = (uart_port_t)uart_num;
+    int         tx_size = uart_tx_buffer(baud);
 
     static bool flush_registered = false;
     if (!flush_registered) {
@@ -101,10 +113,11 @@ void uart_init(uint32_t uart_num) {
     // For other UARTs, use core 0 to avoid StepTimer conflicts
     if (uart_num == 0) {
         // Install UART0 on the current core so ISR can signal this task properly
-        uart_driver_install(port, 256, UART_TX_BUFFER, 0, NULL, ESP_INTR_FLAG_IRAM);
+        uart_driver_install(port, 256, tx_size, 0, NULL, ESP_INTR_FLAG_IRAM);
     } else {
         // We init other UARTs on core 0 so the interrupt handler runs there,
         // thus avoiding conflicts.
+        s_tx_size = tx_size;  // init_uart_on_core waits for the task: no race
         init_uart_on_core(0, port);
     }
 }

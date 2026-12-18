@@ -5,7 +5,8 @@
 
 class InputPin;
 
-void uart_init(uint32_t uart_num);
+// baud sizes the send buffer (0: the largest); see esp32/fnc_uart.cpp
+void uart_init(uint32_t uart_num, uint32_t baud = 0);
 void uart_mode(uint32_t uart_num, uint32_t baud, UartData dataBits, UartParity parity, UartStop stopBits);
 bool uart_half_duplex(uint32_t uart_num);
 int  uart_read(uint32_t uart_num, uint8_t* buf, uint32_t len, uint32_t timeout_ms);

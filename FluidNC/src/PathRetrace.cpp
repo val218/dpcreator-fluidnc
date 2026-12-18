@@ -27,32 +27,10 @@
 #include <algorithm>
 #include <string>
 
-// ── Configuration ────────────────────────────────────────────────────────────
-#define RT_AXES      3
-#define RT_BUF_SIZE  512
-#define RT_SAFE_Z    0.0f    // machine coordinate for safe Z (G53 Z0 = top)
-#define RT_RETURN_F  3000.0f // mm/min for return rapids
-
-// ── Ring buffer entry ────────────────────────────────────────────────────────
-struct RetraceBlock {
-    float    pos[RT_AXES];
-    float    feed;
-    float    spindle_rpm;
-    uint8_t  spindle_dir;   // SpindleState as uint8_t (3=CW, 4=CCW, 5=off)
-    uint8_t  coolant;       // bit0=Flood, bit1=Mist
-};
-
-// ── State ────────────────────────────────────────────────────────────────────
-static RetraceBlock  rt_buf[RT_BUF_SIZE];
-static volatile int  rt_write  = 0;
-static volatile int  rt_count  = 0;
-static volatile bool rt_active = false;
-static int           rt_head   = 0;
-
-static float  rt_saved_pos[RT_AXES] = {};
-static float  rt_z_offset   = 0.0f;
-static bool   rt_z_lifted   = false;
-static bool   rt_spindle_restored = false;
+// The old path retrace (a 512-block ring of planner targets, 12 KB of
+// internal RAM) was replaced by $Rewind (Rewind.h): nothing filled the ring
+// any more, so it is gone (R3.1, 18 Dec 2026). What remains: $Retrace/RunFrom
+// and the "replaced" answer to the old commands.
 
 // ── Serial output (FluidNC 4.0.3) ───────────────────────────────────────────
 static void rt_send(const char* msg) {
@@ -79,204 +57,6 @@ static void rt_dollar(const char* cmd) {
     // (see execute_line() in ProcessSettings.cpp), so run the $ command here.
     execute_line(cmd, allChannels, AuthenticationLevel::LEVEL_GUEST, true);
 }
-
-// ── Ring buffer helpers ──────────────────────────────────────────────────────
-static int rt_valid_count() {
-    return rt_count < RT_BUF_SIZE ? rt_count : RT_BUF_SIZE;
-}
-
-static int rt_idx(int offset) {
-    int n = rt_valid_count();
-    if (offset >= n) return -1;
-    return (rt_write - 1 - offset + RT_BUF_SIZE * 2) % RT_BUF_SIZE;
-}
-
-static const RetraceBlock* rt_get(int offset) {
-    int idx = rt_idx(offset);
-    return idx >= 0 ? &rt_buf[idx] : nullptr;
-}
-
-// ══════════════════════════════════════════════════════════════════════════════
-// RECORD PLANNER BLOCKS
-// ══════════════════════════════════════════════════════════════════════════════
-
-extern "C" void retrace_record_block(float* target_mm, float feed_rate,
-                                      float spindle_spd, uint8_t spindle_dir,
-                                      bool coolant_flood, bool coolant_mist) {
-    if (rt_active) return;
-    RetraceBlock& b = rt_buf[rt_write];
-    for (int i = 0; i < RT_AXES; i++) b.pos[i] = target_mm[i];
-    b.feed        = feed_rate > 0 ? feed_rate : 100.0f;
-    b.spindle_rpm = spindle_spd;
-    b.spindle_dir = spindle_dir;
-    b.coolant     = (uint8_t)((coolant_flood ? 1 : 0) | (coolant_mist ? 2 : 0));
-    rt_write = (rt_write + 1) % RT_BUF_SIZE;
-    if (rt_count < RT_BUF_SIZE) rt_count++;
-}
-
-// ══════════════════════════════════════════════════════════════════════════════
-// PATH RETRACE
-// ══════════════════════════════════════════════════════════════════════════════
-
-static void rt_jog_to(const RetraceBlock* blk) {
-    if (!blk) return;
-    float f = std::max(100.0f, std::min(blk->feed, 10000.0f));
-    char cmd[80];
-    snprintf(cmd, sizeof(cmd), "$J=G90 G21 X%.4f Y%.4f Z%.4f F%.0f",
-             blk->pos[0], blk->pos[1], blk->pos[2] + rt_z_offset, f);
-    rt_dollar(cmd);
-}
-
-static void retrace_enter() {
-    int n = rt_valid_count();
-    if (n == 0) { rt_msg("Empty"); return; }
-
-    const RetraceBlock* latest = rt_get(0);
-    if (latest) {
-        for (int i = 0; i < RT_AXES; i++) rt_saved_pos[i] = latest->pos[i];
-    }
-
-    rt_active = true;
-    rt_head   = 0;
-    rt_z_offset = 0.0f;
-    rt_z_lifted = false;
-    rt_spindle_restored = false;
-
-    char msg[48];
-    snprintf(msg, sizeof(msg), "Active|%d/%d", rt_head, n);
-    rt_msg(msg);
-}
-
-static void retrace_rev() {
-    if (!rt_active) { rt_msg("NotActive"); return; }
-    int n = rt_valid_count();
-    if (rt_head >= n - 1) { rt_msg("AtStart"); return; }
-    rt_head++;
-    rt_jog_to(rt_get(rt_head));
-    char msg[32]; snprintf(msg, sizeof(msg), "%d/%d", rt_head, n);
-    rt_msg(msg);
-}
-
-static void retrace_fwd() {
-    if (!rt_active) { rt_msg("NotActive"); return; }
-    if (rt_head <= 0) { rt_msg("AtCurrent"); return; }
-    rt_head--;
-    rt_jog_to(rt_get(rt_head));
-    int n = rt_valid_count();
-    char msg[32]; snprintf(msg, sizeof(msg), "%d/%d", rt_head, n);
-    rt_msg(msg);
-}
-
-// ══════════════════════════════════════════════════════════════════════════════
-// SAFE JOG — lift Z, jog freely, return to pause point
-// ══════════════════════════════════════════════════════════════════════════════
-
-static void retrace_safe_z() {
-    if (!rt_active) { rt_msg("NotActive"); return; }
-    const RetraceBlock* blk = rt_get(rt_head);
-    if (blk && !rt_z_lifted) {
-        for (int i = 0; i < RT_AXES; i++) rt_saved_pos[i] = blk->pos[i];
-    }
-    // Z not homed: G53 Z0 is only the power-up height and may be below the
-    // tool - 10 mm above the work Z zero instead, never down (Homing.h).
-    float safeZ = Machine::Homing::lift_mpos_z(get_wco()[Z_AXIS], RT_SAFE_Z);  // the work Z zero, as WPos shows it
-    char cmd[48];
-    snprintf(cmd, sizeof(cmd), "$J=G53 G90 G21 Z%.3f F5000", safeZ);
-    rt_dollar(cmd);
-    rt_z_lifted = true;
-    rt_msg("ZLifted");
-}
-
-static void retrace_return() {
-    if (!rt_active)   { rt_msg("NotActive"); return; }
-    if (!rt_z_lifted) { rt_msg("NotLifted"); return; }
-    // Rapid to saved XY
-    char cmd1[80];
-    snprintf(cmd1, sizeof(cmd1), "$J=G90 G21 X%.4f Y%.4f F%.0f",
-             rt_saved_pos[0], rt_saved_pos[1], RT_RETURN_F);
-    rt_dollar(cmd1);
-    // Plunge to saved Z + offset
-    char cmd2[80];
-    snprintf(cmd2, sizeof(cmd2), "$J=G90 G21 Z%.4f F500",
-             rt_saved_pos[2] + rt_z_offset);
-    rt_dollar(cmd2);
-    rt_z_lifted = false;
-    rt_msg("Returned");
-}
-
-// ══════════════════════════════════════════════════════════════════════════════
-// Z HEIGHT ADJUSTMENT
-// ══════════════════════════════════════════════════════════════════════════════
-
-static void retrace_z_offset(float offset_mm) {
-    rt_z_offset += offset_mm;
-    char msg[32]; snprintf(msg, sizeof(msg), "ZOffset:%.3f", rt_z_offset);
-    rt_msg(msg);
-}
-
-static void retrace_z_set(float abs_mm) {
-    rt_z_offset = abs_mm;
-    char msg[32]; snprintf(msg, sizeof(msg), "ZOffset:%.3f", rt_z_offset);
-    rt_msg(msg);
-}
-
-// ══════════════════════════════════════════════════════════════════════════════
-// RESUME WITH SPINDLE/COOLANT RESTORE
-// ══════════════════════════════════════════════════════════════════════════════
-
-static void retrace_resume() {
-    if (!rt_active) { rt_msg("NotActive"); return; }
-    if (rt_z_lifted) retrace_return();
-
-    const RetraceBlock* blk = rt_get(rt_head);
-    if (blk && !rt_spindle_restored) {
-        // Coolant
-        if (blk->coolant & 1) rt_gcode("M8");
-        if (blk->coolant & 2) rt_gcode("M7");
-        if (!blk->coolant)    rt_gcode("M9");
-        // Spindle
-        if (blk->spindle_rpm > 0 && blk->spindle_dir != (uint8_t)SpindleState::Disable) {
-            char spd[32];
-            snprintf(spd, sizeof(spd), "%s S%.0f",
-                     blk->spindle_dir == (uint8_t)SpindleState::Ccw ? "M4" : "M3",
-                     blk->spindle_rpm);
-            rt_gcode(spd);
-            rt_gcode("G4 P2");  // 2s warmup
-        }
-        rt_spindle_restored = true;
-    }
-
-    // Apply Z offset to WCS
-    if (fabsf(rt_z_offset) > 0.001f) {
-        char zoff[48];
-        snprintf(zoff, sizeof(zoff), "G10 L20 P1 Z%.4f",
-                 rt_saved_pos[2] + rt_z_offset);
-        rt_gcode(zoff);
-    }
-
-    // Resume from hold
-    protocol_send_event(&cycleStartEvent);
-
-    rt_active = false;
-    rt_head   = 0;
-    rt_z_offset = 0.0f;
-    rt_z_lifted = false;
-    rt_msg("Resumed");
-}
-
-static void retrace_cancel() {
-    if (!rt_active) { rt_msg("NotActive"); return; }
-    execute_realtime_command(Cmd::JogCancel, allChannels);
-    rt_active = false;
-    rt_head   = 0;
-    rt_z_offset = 0.0f;
-    rt_z_lifted = false;
-    rt_msg("Cancelled");
-}
-
-// ══════════════════════════════════════════════════════════════════════════════
-// RUN FROM LINE (scan modal state, start from line N)
-// ══════════════════════════════════════════════════════════════════════════════
 
 struct ModalState {
     bool   abs_mode   = true;
@@ -413,26 +193,14 @@ bool retrace_handle_command(const char* line) {
         return true;
     }
     if (strcmp(cmd, "Status") == 0) {
-        int n = rt_valid_count();
-        char msg[96];
-        snprintf(msg, sizeof(msg), "buf=%d/%d|head=%d|active=%d|zoff=%.3f|lifted=%d",
-                 n, RT_BUF_SIZE, rt_head, rt_active ? 1 : 0, rt_z_offset, rt_z_lifted ? 1 : 0);
-        rt_msg(msg);
+        rt_msg("Replaced:use $Rewind - update the pendant firmware");
         return true;
     }
     return false;
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
-// INIT + QUERY
+// INIT
 // ══════════════════════════════════════════════════════════════════════════════
 
-void retrace_init() {
-    memset(rt_buf, 0, sizeof(rt_buf));
-    rt_write = 0; rt_count = 0; rt_active = false; rt_head = 0;
-    rt_z_offset = 0.0f; rt_z_lifted = false; rt_spindle_restored = false;
-}
-
-extern "C" bool retrace_active()       { return rt_active; }
-extern "C" int  retrace_buffer_count() { return rt_valid_count(); }
-extern "C" int  retrace_head()         { return rt_head; }
+void retrace_init() {}

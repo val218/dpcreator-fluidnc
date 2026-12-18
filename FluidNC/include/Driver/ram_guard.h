@@ -52,6 +52,9 @@ uint32_t    psram_total_kb();  // 0: no PSRAM (wrong module, or it did not start
 // One line for the boot log / WebUI; empty when the board has it.
 const char* psram_problem();
 std::string ram_report(bool walk = true);  // one line for $Heap/Show and logs; walk as ram_info()
+// $Heap/Show: unused stack per task (the high-water mark), so stack sizes can
+// be set from measured use. Reads each task's own counter; no heap walk.
+std::string ram_stack_report();
 
 // C++ allocations made on the web server's task (async_tcp) go to PSRAM
 // (esp32/esp32s3/web_psram_new.cpp): every request's objects and buffers

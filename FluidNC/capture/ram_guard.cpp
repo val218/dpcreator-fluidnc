@@ -7,6 +7,7 @@ RamInfo     ram_info(bool) { return RamInfo { 64u << 20, 16u << 20, 64u << 20, 6
 uint32_t    psram_total_kb() { return 8192; }
 const char* psram_problem() { return ""; }
 std::string ram_report(bool) { return "host build"; }
+std::string ram_stack_report() { return "host build"; }
 std::string ram_crash_report() { return ""; }
 void        web_task_to_psram_here() {}
 void*       web_psram_task() { return nullptr; }

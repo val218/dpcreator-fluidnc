@@ -417,3 +417,24 @@ std::string ram_crash_report() {
              (unsigned)s_prev.reserve_spent);
     return b;
 }
+
+// Unused stack per task, in bytes (the least that was ever free). The tasks
+// whose stacks are internal RAM and sized by this firmware or its libraries;
+// a name that does not exist (feature not configured) is skipped.
+std::string ram_stack_report() {
+    static const char* const names[] = { "loopTask", "poller",   "async_tcp",  "vfd_cmdTaskHandle", "sd_check", "limitCheckTask",
+                                         "modbus_bus", "dpcup",   "tiT",        "w5500_tsk",         "mdns",     "esp_timer",
+                                         "sys_evt",  "ipc0",     "ipc1",       "uart_init" };
+    std::string out = "stack unused (bytes):";
+    for (const char* n : names) {
+        TaskHandle_t h = xTaskGetHandle(n);
+        if (!h) {
+            continue;
+        }
+        out += " ";
+        out += n;
+        out += "=";
+        out += std::to_string(uxTaskGetStackHighWaterMark(h));
+    }
+    return out;
+}
