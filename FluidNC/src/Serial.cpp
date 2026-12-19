@@ -140,6 +140,19 @@ void AllChannels::listChannels(Channel& out) {
     }
 }
 
+std::string AllChannels::waiting_channels() {
+    std::string r;
+    auto        channels = snapshot_channels();
+    for (auto channel : channels) {
+        if (channel->pending_ack()) {
+            if (!r.empty()) r += ", ";
+            r += channel->name();
+        }
+        channel->release_processing_ref();
+    }
+    return r;
+}
+
 void AllChannels::flushRx() {
     auto channels = snapshot_channels();
     for (auto channel : channels) {

@@ -308,6 +308,45 @@ static void heap_monitor_poll() {
     }
 }
 
+// dpCREATOR R3.1 stall report (bench, 19 Dec: after a job abort the WebUI and
+// the pendant got no answer to any command until a second reset). Once a
+// second, on the polling task: if a screen's next line has waited for its ack
+// over 10 s while no job runs (Idle / Alarm), say so once - which channels, and
+// where the protocol task is (WdTrace.h). Nothing changes; it only reports.
+// An XModem upload keeps its line for as long as the transfer: not a stall.
+static bool has_xmodem(const char* s) {  // case-insensitive "xmodem" in s
+    for (; *s; ++s) {
+        const char* a = s;
+        const char* b = "xmodem";
+        while (*a && *b && tolower((unsigned char)*a) == *b) ++a, ++b;
+        if (!*b) return true;
+    }
+    return false;
+}
+static void stall_watch() {
+    static uint32_t last = 0, since = 0;
+    static bool     warned = false;
+    uint32_t        now    = millis();
+    if (now - last < 1000) return;
+    last              = now;
+    const char* where = wd_where(WD_PROTO);
+    bool        quiet = !Job::active() && (state_is(State::Idle) || state_is(State::Alarm)) &&
+                 !(where && has_xmodem(where));
+    std::string waiting = quiet ? allChannels.waiting_channels() : std::string();
+    if (waiting.empty()) {
+        since  = 0;
+        warned = false;
+        return;
+    }
+    if (!since) since = now;
+    if (!warned && now - since >= 10000) {
+        warned = true;
+        log_warn("Stall: no answer for " << (now - since) / 1000 << " s to " << waiting << " - protocol task at '"
+                                         << (where ? where : "?") << "', state " << state_name() << ", job "
+                                         << (Job::active() ? "open" : "none"));
+    }
+}
+
 // One pass of the polling loop.  Factored out of polling_loop() so that the
 // whole pass can be wrapped in a try block; "continue" becomes "return".
 static void poll_once() {
@@ -347,6 +386,8 @@ static void poll_once() {
         Health::poll();      // $Health: the level for |HC:, once a second
         wd_mark(WD_POLL, "stats_poll");
         stats_poll();  // run / spindle hour counters
+        wd_mark(WD_POLL, "stall_watch");
+        stall_watch();  // a screen without answers while nothing runs: say where (R3.1)
         wd_mark(WD_POLL, "motion_stats_poll");
         MotionStats::poll();  // max rate vs the step engine's limit: warn
         wd_mark(WD_POLL, "fw_selftest_poll");

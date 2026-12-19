@@ -197,6 +197,7 @@ public:
     // sys.abort(), where a channel could be mid-teardown) but must still
     // unblock the channel's next line, or it would stay gated forever.
     void        clear_pending_ack() { _pending_ack.store(false, std::memory_order_release); }
+    bool        pending_ack() const { return _pending_ack.load(std::memory_order_acquire); }  // next line waits for an ack
     const char* name() { return _name.c_str(); }
 
     virtual void sendLine(MsgLevel level, const char* line);

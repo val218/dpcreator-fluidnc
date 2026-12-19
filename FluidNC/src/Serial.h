@@ -41,6 +41,13 @@ class AllChannels : public Channel {
     void                  reap_channels();
     std::vector<Channel*> snapshot_channels();
 
+public:
+    // dpCREATOR: names of the channels whose next line waits for an ack
+    // (Channel::_pending_ack), "" if none - the stall report (Protocol.cpp).
+    std::string waiting_channels();
+
+private:
+
     std::atomic<Channel*> _held { nullptr };  // hold()
 
 public:
