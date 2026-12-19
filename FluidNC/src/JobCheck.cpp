@@ -10,6 +10,7 @@
 #include "FluidPath.h"       // keeps the SD card mounted while we read
 #include "Driver/ram_guard.h"
 #include "Spindles/VFD/VFDProtocol.h"
+#include "Spindles/Spindle.h"  // spindle, SpindleFactory: which spindle a tool selects
 
 #include <Arduino.h>  // micros
 #include <cctype>
@@ -75,6 +76,14 @@ namespace JobCheck {
         int   plane  = 0;  // 0 G17 (XY), 1 G18 (ZX), 2 G19 (YZ)
         int   slot   = SLOT_ACTIVE;
         bool  g49    = false;
+        // Tools: which spindles the job uses (the tool check asks only those).
+        uint16_t tools[16];
+        uint8_t  ntools          = 0;
+        bool     tools_overflow  = false;
+        int32_t  pend_t          = -1;     // last T word
+        bool     m6_seen         = false;
+        bool     m6_no_t         = false;  // M6 with no T before it: the tool selected now
+        bool     spin_before_m6  = false;  // M3/M4 before any M6: the spindle active now
         std::string cant;  // why the travel cannot be checked (first reason)
         uint32_t    line = 0;
     };
@@ -212,6 +221,7 @@ namespace JobCheck {
         float val[N_AX] = { 0, 0, 0 };
         float ijk[3] = { 0, 0, 0 }, r = 0;
         bool  has_r = false;
+        bool  m6 = false, spin = false;
 
         const char* p = ln;
         while (*p) {
@@ -255,9 +265,31 @@ namespace JobCheck {
                 case 'J': ijk[1] = mm(v); break;
                 case 'K': ijk[2] = mm(v); break;
                 case 'R': r = mm(v), has_r = true; break;
+                case 'T': _s.pend_t = (int32_t)lroundf(v); break;
+                case 'M': {
+                    int m = (int)lroundf(v);
+                    if (m == 6) m6 = true;
+                    if (m == 3 || m == 4) spin = true;
+                    break;
+                }
                 default: break;
             }
         }
+        // The tool change comes before the spindle start on the same line.
+        if (m6) {
+            _s.m6_seen = true;
+            if (_s.pend_t < 0) {
+                _s.m6_no_t = true;
+            } else {
+                bool have = false;
+                for (int i = 0; i < _s.ntools; ++i) have |= _s.tools[i] == (uint16_t)_s.pend_t;
+                if (!have) {
+                    if (_s.ntools < 16) _s.tools[_s.ntools++] = (uint16_t)_s.pend_t;
+                    else _s.tools_overflow = true;
+                }
+            }
+        }
+        if (spin && !_s.m6_seen) _s.spin_before_m6 = true;
         if (frame) {
             cant("the file sets its own work offset (G10, G92, G28.1, G30.1 or G43.1)");
             return;
@@ -429,6 +461,40 @@ namespace JobCheck {
         return true;
     }
 
+    // The spindle M6 T<tool> selects: the same rule as Spindle::switchSpindle
+    // (a tools: list wins, else the closest tool_num at or below), read-only.
+    static Spindles::Spindle* spindle_for_tool(uint32_t tool) {
+        Spindles::Spindle* cand = nullptr;
+        for (auto s : Spindles::SpindleFactory::objects()) {
+            if (s->ownsTool(tool)) return s;
+        }
+        for (auto s : Spindles::SpindleFactory::objects()) {
+            if (s->hasToolList()) continue;
+            if (s->_tool <= (int32_t)tool && (!cand || cand->_tool < s->_tool)) cand = s;
+        }
+        return cand;
+    }
+    // Does the job run the spindle called `name`? Only the spindles it selects
+    // (M6 T..), and the active one if it starts a spindle before any M6.
+    static bool job_uses_spindle(const std::string& name) {
+        auto is = [&](Spindles::Spindle* s) { return s && name == s->name(); };
+        if (_s.tools_overflow) return true;  // more than 16 tools: ask every drive
+        if (_s.spin_before_m6 && is(spindle)) return true;
+        if (_s.m6_no_t && is(spindle_for_tool(gc_state.selected_tool))) return true;
+        for (int i = 0; i < _s.ntools; ++i)
+            if (is(spindle_for_tool(_s.tools[i]))) return true;
+        return false;
+    }
+
+    std::string tools_report() {
+        std::string r;
+        if (_s.spin_before_m6) r += "active";
+        if (_s.m6_no_t) r += std::string(r.empty() ? "" : " ") + "selected";
+        for (int i = 0; i < _s.ntools; ++i) r += std::string(r.empty() ? "" : " ") + "T" + std::to_string(_s.tools[i]);
+        if (_s.tools_overflow) r += " ...";
+        return r.empty() ? "none" : r;
+    }
+
     bool machine_ok(std::string& check, std::string& text, bool for_run) {
         if (state_is(State::Alarm) || state_is(State::ConfigAlarm) || state_is(State::Critical)) {
             check = "alarm", text = "an alarm is active - release the E-stop / clear the alarm";
@@ -443,7 +509,7 @@ namespace JobCheck {
             return false;
         }
         Spindles::VFD::VFDProtocol::Health h;
-        if (Spindles::VFD::VFDProtocol::health(h) && !h.answering) {
+        if (Spindles::VFD::VFDProtocol::health(h) && !h.answering && job_uses_spindle(h.name)) {
             check = "tool", text = "the spindle drive (" + h.name + ") does not answer";
             return false;
         }

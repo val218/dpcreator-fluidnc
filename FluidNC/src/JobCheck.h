@@ -12,7 +12,9 @@
 //   moves     the file was read to the end and has at least one move
 //   position  the position is trusted (DpcPosition.h)
 //   alarm     no alarm (an E-stop or fault input raises one)
-//   tool      a configured VFD answers ($VFD/State answering=1); PWM: always
+//   tool      a VFD the job uses answers ($VFD/State answering=1): the spindles
+//             its M6 T.. select, and the active one if it starts a spindle
+//             before any M6. PWM / relay spindles: always fine
 //   travel    the whole toolpath stays inside the machine's travel (the
 //             spoilboard) with the current work offsets; files that set their
 //             own offsets (G10, G92, G43.1) or move from an unknown position
@@ -48,6 +50,9 @@ namespace JobCheck {
     // `for_run` adds the checks that only matter at the start: Idle, and the
     // file's size unchanged since the scan.
     bool machine_ok(std::string& check, std::string& text, bool for_run);
+
+    // Spindles the scanned job uses, for the log: "T1 T3", "active", "none".
+    std::string tools_report();
 
     // CRC-32 (IEEE, as zlib / Python's zlib.crc32), for $Job/Prepare reports.
     uint32_t crc32_update(uint32_t crc, const void* data, size_t len);

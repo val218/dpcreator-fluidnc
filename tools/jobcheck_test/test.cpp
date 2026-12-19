@@ -29,6 +29,10 @@ Coordinates* coords[CoordIndex::End];
 // FluidPath: open real files from cwd, path "/sd/x" -> "x"
 FluidPath::FluidPath(const std::string_view name, const Volume& fs, std::error_code* ec) : stdfs::path(std::string(name)) { if (ec) ec->clear(); }
 Volume SD { "sd" };
+// Spindles: none configured in this test (the tool list is checked by tools_report)
+Spindles::Spindle* spindle = nullptr;
+bool Spindles::Spindle::ownsTool(uint32_t) { return false; }
+bool Spindles::Spindle::hasToolList() { return false; }
 void Coordinates::set(float* v){ memcpy(_currentValue, v, sizeof(_currentValue)); }
 
 
@@ -90,6 +94,15 @@ int main(){
     EXPECT("G90\nG55\nG0 X10\n","ok");                         // G55 offset 0 -> machine 10
     EXPECT("G90\nG55\nG0 X-10\n","travel");
     EXPECT("G90\nG18\nG0 X100 Z0\nG2 X200 Z0 I50 K0\n","ok");  // XZ arc: centre (150,0) -> Z up to +50? -> machine 0 limit
+    // Tools the job uses (the tool check asks only their drives)
+    run("M6 T1\nM3 S12000\nG90\nG0 X1 Y1\n"); printf("tools: %s\n", JobCheck::tools_report().c_str());
+    if (JobCheck::tools_report()!="T1") fails++;
+    run("G90\nM3 S1000\nG0 X1\nT2\nM6\nT0 M6\nT2 M6\n"); printf("tools: %s\n", JobCheck::tools_report().c_str());
+    if (JobCheck::tools_report()!="active T2 T0") fails++;
+    run("G90\nM6\nG0 X1\n"); printf("tools: %s\n", JobCheck::tools_report().c_str());
+    if (JobCheck::tools_report()!="selected") fails++;
+    run("G90\nG0 X1\n"); printf("tools: %s\n", JobCheck::tools_report().c_str());
+    if (JobCheck::tools_report()!="none") fails++;
     // CRC check
     put("/tmp/jc.nc","123456789"); std::string w; JobCheck::scan_begin("/tmp/jc.nc",w); while(!JobCheck::scan_step(1000000)){}
     printf("crc %08x (want cbf43926), bytes %u\n", JobCheck::scan().crc, JobCheck::scan().bytes);

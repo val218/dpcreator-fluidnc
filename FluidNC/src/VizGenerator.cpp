@@ -1380,7 +1380,8 @@ static void prep_poll() {
         prep_fail(check, text);
         return;
     }
-    log_info("Prepare " << _prep_nc << ": all checks passed (" << sc.moves << " moves, " << sc.bytes << " bytes)");
+    log_info("Prepare " << _prep_nc << ": all checks passed (" << sc.moves << " moves, " << sc.bytes << " bytes, tools "
+                        << JobCheck::tools_report() << ")");
     prep_set(_prep_pendant && _prep_shown ? "ready" : "nopendant", _prep_nc);
 }
 
