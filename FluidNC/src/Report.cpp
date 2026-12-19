@@ -125,7 +125,7 @@ std::map<Message, const char*> MessageText = {
     { Message::ConfigAlarmLock, "Configuration is invalid. Check boot messages for ERR's." },
     // Handled separately due to numeric argument
     // { Message::FileQuit, "Reset during file job at line: %d" },
-    { Message::MustReboot, "Reboot FluidNC" },
+    { Message::MustReboot, "Restart the controller (dpCORE)" },
 };
 
 // Prints feedback messages. This serves as a centralized method to provide additional

@@ -91,7 +91,13 @@ namespace WebUI {
     public:
         NetSettingsModule(const char* name) : Module(name) {}
         void init() override {
-            _hostname     = new HostnameSetting("Hostname", "ESP112", "Hostname", "fluidnc");
+            // dpCREATOR R3.1: the controller is dpc.local. Units still on the old
+            // default ("fluidnc") move to it once; a name the owner chose stays.
+            _hostname     = new HostnameSetting("Hostname", "ESP112", "Hostname", "dpc");
+            if (strcmp(_hostname->get(), "fluidnc") == 0) {
+                _hostname->setStringValue("dpc");
+                log_info("Hostname: fluidnc -> dpc (the controller is now http://dpc.local)");
+            }
 #if MAX_N_ETH
             // dpCREATOR boards ship with a W5500: Ethernet (DHCP by default) out of
             // the box. Without an ethernet: section networkType() falls back to WiFi.

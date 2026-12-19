@@ -35,6 +35,7 @@ namespace WebUI {
                 log_error("Cannot set mDNS hostname to " << h);
                 return;
             }
+            mdns_instance_name_set("dpCORE");  // the name network browsers show
             log_info("Start mDNS with hostname:http://" << h << ".local/");
         }
     }

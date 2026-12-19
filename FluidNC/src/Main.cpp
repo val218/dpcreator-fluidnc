@@ -28,6 +28,7 @@
 #    include "ToolChangers/atc.h"
 #    include "PathRetrace.h"   // PathRetrace plugin (TabUI pendant)
 #    include "VizGenerator.h"  // VizGenerator plugin (TabUI pendant)
+#    include "DpcoreVersion.h"  // DPCORE_VERSION: the name/version the operator sees
 #    include "Recovery.h"      // job recovery
 #    include "ZAdjust.h"       // live Z adjust
 #    include "Rewind.h"        // handwheel rewind
@@ -68,7 +69,9 @@ void setup() {
 
         make_coordinates();
 
-        log_info("FluidNC " << git_info << " " << git_url);
+        // The name the operator sees is dpCORE; it is FluidNC underneath (GPLv3),
+        // and the protocol lines ([VER:], the Grbl banner, ESP800) keep saying so.
+        log_info("dpCORE " << DPCORE_VERSION << " (" << git_info << ") - based on FluidNC, " << git_url);
 
         if (localfs_mount()) {
             log_info("Local filesystem is " << LocalFS.prefix);

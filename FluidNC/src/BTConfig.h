@@ -15,7 +15,7 @@
 
 #    include <BluetoothSerial.h>
 
-const char* const DEFAULT_BT_NAME = "FluidNC";
+const char* const DEFAULT_BT_NAME = "dpCORE";
 
 namespace WebUI {
     extern BluetoothSerial SerialBT;

@@ -55,7 +55,7 @@ namespace {
     void copyHostname(char out[ESPNOW_HOSTNAME_SIZE]) {
         const char* hostname = WiFi.getHostname();
         if (!hostname || !*hostname) {
-            hostname = "fluidnc";
+            hostname = "dpc";
         }
         strlcpy(out, hostname, ESPNOW_HOSTNAME_SIZE);
     }

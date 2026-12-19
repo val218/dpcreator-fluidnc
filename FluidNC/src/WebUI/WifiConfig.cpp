@@ -702,7 +702,7 @@ namespace WebUI {
             // No default AP password (a password every board shares): the access
             // point only starts once the user has set one (StartAP).
             _ap_password = new PasswordSetting("AP Password", "ESP106", "AP/Password", "");
-            _ap_ssid     = new StringSetting("AP SSID", WEBSET, WA, "ESP105", "AP/SSID", "FluidNC", MIN_SSID_LENGTH, MAX_SSID_LENGTH);
+            _ap_ssid     = new StringSetting("AP SSID", WEBSET, WA, "ESP105", "AP/SSID", "dpCORE", MIN_SSID_LENGTH, MAX_SSID_LENGTH);
             _ap_country =
                 new EnumSetting("AP regulatory domain", WEBSET, WA, NULL, "AP/Country", getWifiCountryDefault(), getWifiCountryOptions());
             _sta_netmask      = new IPaddrSetting("Station Static Mask", WEBSET, WA, NULL, "Sta/Netmask", NULL_IP);
