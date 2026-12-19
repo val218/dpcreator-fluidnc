@@ -215,7 +215,10 @@ jobs:
           echo "Using $A2L"
           ADDRS=$(echo "$BT" | grep -oE '0x[0-9a-fA-F]{8}:0x[0-9a-fA-F]{8}' | cut -d: -f1 | tr '\n' ' ')
           echo "=== DECODED BACKTRACE ==="
-          "$A2L" -pfiaC -e .pio/build/wifi_s3/firmware.elf $ADDRS | tee decoded.txt
+          # The R3 runs the 16 MB build: decode with its ELF (wifi_s3 only if it is missing).
+          E=.pio/build/wifi_s3_16m/firmware.elf; [ -f "$E" ] || E=.pio/build/wifi_s3/firmware.elf
+          echo "ELF: $E"
+          "$A2L" -pfiaC -e "$E" $ADDRS | tee decoded.txt
           # also as annotations (readable without the job log)
           # (GitHub keeps 10 annotations per step: 12 lines per annotation)
           sed -e 's#/home/runner/[^ ]*/components/##' -e 's#/home/runner/work/[^ ]*/FluidNC/#FluidNC/#' decoded.txt | split -l 12 - part_
@@ -299,7 +302,8 @@ jobs:
             --notes "Test build of branch sd-lowram: jobwait-progress plus an SD mount that failed for lack of internal RAM no longer marks the card missing. R3: r3-16m-firmware.bin at 0x10000 over USB (keeps config.yaml and settings)."
 
       - name: TEMP publish test build "rc1-ram-test"
-        if: github.ref == 'refs/heads/rc1-ram'
+        # not a build that only decodes a backtrace
+        if: github.ref == 'refs/heads/rc1-ram' && hashFiles('.github/backtrace.txt') == ''
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
