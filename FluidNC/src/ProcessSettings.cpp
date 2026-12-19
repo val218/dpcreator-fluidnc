@@ -41,6 +41,7 @@
 #include "Driver/heap.h"          // platform_max_free_block()
 #ifdef ARDUINO_ARCH_ESP32
 #    include "Driver/ram_guard.h"  // ram_report(), ram_crash_report()
+#    include "Driver/web_conn_limit.h"  // $Heap/Show: web connections open
 #endif
 #include "UartChannel.h"          // UartChannel
 #include "FileStream.h"           // FileStream()
@@ -1171,6 +1172,8 @@ static Error showHeap(const char* value, AuthenticationLevel auth_level, Channel
     // masked on this core: only while the machine stands still.
     log_info("RAM: " << ram_report((state_is(State::Idle) || state_is(State::Alarm)) && !Job::active()));
     log_info("RAM: " << ram_stack_report());
+    std::string wc = web_conn_report();
+    if (!wc.empty()) log_info("RAM: " << wc);
 #endif
     return Error::Ok;
 }

@@ -12,3 +12,9 @@ std::string ram_crash_report() { return ""; }
 void        web_task_to_psram_here() {}
 void*       web_psram_task() { return nullptr; }
 void        web_psram_count(bool, size_t) {}
+
+// Driver/web_conn_limit.h (host build: no lwIP)
+#include "Driver/web_conn_limit.h"
+bool        web_conn_limit(uint16_t, uint8_t) { return false; }
+void        web_conn_limit_off() {}
+std::string web_conn_report() { return ""; }

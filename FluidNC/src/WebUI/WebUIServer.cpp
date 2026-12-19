@@ -60,6 +60,7 @@
 #include "VizGenerator.h"  // pendant .viz rebuild after SD uploads
 #include "FilesLock.h"     // no uploads while a job runs
 #include "Driver/ram_guard.h"  // ram_info(): the web server's RAM floor
+#include "Driver/web_conn_limit.h"  // at most WEBUI_MAX_CONNECTIONS at once
 
 // Upper bound on concurrent WebSocket clients. Each client carries a WSChannel
 // (line-assembly std::string) plus an AsyncWebSocket send queue of up to
@@ -69,6 +70,13 @@
 // when the count exceeds this.
 #ifndef WEBUI_MAX_WS_CLIENTS
 #    define WEBUI_MAX_WS_CLIENTS 4
+#endif
+// Upper bound on web connections open at the same time (Driver/web_conn_limit.h):
+// up to 4 WebSockets plus the 6 parallel connections a browser opens to load a
+// page. Every reply closes its connection ("Connection: close"), so only the
+// WebSockets stay open.
+#ifndef WEBUI_MAX_CONNECTIONS
+#    define WEBUI_MAX_CONNECTIONS 10
 #endif
 
 #ifdef HAVE_DNS
@@ -525,6 +533,11 @@ namespace WebUI {
         log_info("HTTP started on port " << WebUI::http_port->get());
         //start webserver
         _webserver->begin();
+        if (web_conn_limit(_port, WEBUI_MAX_CONNECTIONS)) {
+            log_info("HTTP: at most " << WEBUI_MAX_CONNECTIONS << " connections at once");
+        } else {
+            log_warn("HTTP: the connection limit could not be set");
+        }
 
         HashFS::hash_all();
 
@@ -544,6 +557,7 @@ namespace WebUI {
         }
 
         if (_webserver) {
+            web_conn_limit_off();
             delete _webserver;
             _webserver = NULL;
         }
