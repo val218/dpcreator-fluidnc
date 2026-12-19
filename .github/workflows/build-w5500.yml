@@ -307,8 +307,8 @@ jobs:
           echo "$SHORT $(git log -1 --format=%s)" > out/version.txt
           gh release delete rc1-ram-test -y --cleanup-tag || true
           gh release create rc1-ram-test out/* --prerelease --target "$GITHUB_SHA" \
-            --title "TEST rc1-ram ($SHORT) - not for customers" \
-            --notes "Test build: sd-lowram plus ~36 KB of internal RAM freed (old retrace buffer, update buffers to PSRAM, UART send buffers by baud) and task stack use in \$Heap/Show. R3: r3-16m-firmware.bin at 0x10000 over USB."
+            --title "TEST R3.1 RC1 ($SHORT) - not for customers" \
+            --notes "R3.1 release candidate 1 (dpCORE R3.1-rc1): ~36 KB internal RAM freed, at most 10 web connections, Prepare with all checks and the operator's Run (no automatic start), pinned libraries, dpc.local / dpCORE names. R3: r3-16m-firmware.bin at 0x10000 over USB."
 
       - name: Publish as release "w5500-latest"
         if: github.ref == 'refs/heads/fluidnc-4.1.1-w5500'
