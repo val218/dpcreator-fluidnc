@@ -19,6 +19,10 @@
 #include <cstdlib>
 #include <cstring>
 #include <memory>
+#include <new>
+#ifdef ARDUINO_ARCH_ESP32
+#    include <esp_heap_caps.h>
+#endif
 
 namespace JobCheck {
     // ---- CRC-32 (reflected 0xEDB88320), a 16-entry table in flash
@@ -74,7 +78,19 @@ namespace JobCheck {
         std::string cant;  // why the travel cannot be checked (first reason)
         uint32_t    line = 0;
     };
-    static ScanState _s;
+    // ~700 bytes: in PSRAM, made on the first Prepare (internal RAM stays free).
+    static ScanState& scan_state() {
+        static ScanState* st = nullptr;
+        if (!st) {
+            void* m = nullptr;
+#ifdef ARDUINO_ARCH_ESP32
+            m = heap_caps_malloc(sizeof(ScanState), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+#endif
+            st = m ? new (m) ScanState() : new ScanState();
+        }
+        return *st;
+    }
+#define _s scan_state()
 
     const Scan&        scan() { return _s.res; }
     const std::string& scanned_path() { return _s.path; }
