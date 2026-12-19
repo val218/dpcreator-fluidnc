@@ -56,6 +56,7 @@
 #include "WdTrace.h"              // task watchdog report
 #include "FileCommands.h"         // make_file_commands()
 #include "Job.h"                  // Job::active()
+#include "SoftStop.h"             // $Job/Stop
 
 #include "FluidPath.h"
 #include "HashFS.h"
@@ -614,7 +615,7 @@ static Error go_to_sleep(const char* value, AuthenticationLevel auth_level, Chan
 // The chip ID identifies the board (WebUI licence installs from dpcreator.eu);
 // api is the level of the dpCREATOR commands this firmware has, so a WebUI can
 // tell when it is older than the firmware.
-static constexpr int DPC_API_LEVEL = 10;  // 2: $Spindle, spindle tools:/offset_mm; 3: compact pendant previews (VZ2); 4: $Measure/Save; 5: $VFD/State, $Modbus/Read|Write|Raw|Scan; 6: $Update/List, /dpc/update; 7: |H: homed since boot, $Homed fixed; 8: $Health, $Health/Job, $Health/Clear, |HC:; 9: $SD/Mount (no SD card: SD access fails at once until then); 10: Prepare checks - the pendant gets VZR (ready) / VZF (failed), a job starts only prepared, no VZJ
+static constexpr int DPC_API_LEVEL = 11;  // 2: $Spindle, spindle tools:/offset_mm; 3: compact pendant previews (VZ2); 4: $Measure/Save; 5: $VFD/State, $Modbus/Read|Write|Raw|Scan; 6: $Update/List, /dpc/update; 7: |H: homed since boot, $Homed fixed; 8: $Health, $Health/Job, $Health/Clear, |HC:; 9: $SD/Mount (no SD card: SD access fails at once until then); 10: Prepare checks - the pendant gets VZR (ready) / VZF (failed), a job starts only prepared, no VZJ; 11: soft stop - realtime 0x8B / $Job/Stop (hold, then reset: no alarm, position kept)
 // $Homed -> [MSG:HomedAxes:<axes homed since boot, as |H:>:of=<axes that home>]
 // The WebUI asks after connecting: machine positions only mean "where on the
 // bed" once the axes have homed. (The live [MSG:Homed:..] only comes at the end
@@ -1718,6 +1719,12 @@ Error execute_line(const char* line, Channel& channel, AuthenticationLevel auth_
             }
             return Error::Ok;
         }
+    }
+    // Stop a job without losing the position: answered here on any task (a
+    // job keeps the protocol task busy). The realtime byte 0x8B does the same.
+    if (strcasecmp(line, "$Job/Stop") == 0) {
+        soft_stop_request(channel.name());
+        return Error::Ok;
     }
     // VizGenerator / prepared job: always on the protocol task (queued from here).
     if (viz_command(line, channel, on_protocol_task)) {

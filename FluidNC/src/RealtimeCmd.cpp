@@ -7,6 +7,7 @@
 #include "Machine/Macros.h"  // macroNEvent
 #include "Jog.h"             // jog_cancel_received()
 #include "Logging.h"
+#include "SoftStop.h"          // Cmd::SoftStop
 
 // Act upon a realtime character
 void execute_realtime_command(Cmd command, Channel& channel) {
@@ -29,6 +30,9 @@ void execute_realtime_command(Cmd command, Channel& channel) {
                 log_info("Feed hold while Idle, from " << channel.name());
             }
             protocol_send_event(&feedHoldEvent);
+            break;
+        case Cmd::SoftStop:
+            soft_stop_request(channel.name());
             break;
         case Cmd::SafetyDoor:
             protocol_send_event(&safetyDoorEvent);

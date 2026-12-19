@@ -46,6 +46,7 @@
 #include <cstring>  // strncpy
 #include <memory>   // std::unique_ptr
 #include "WdTrace.h"  // where the watched tasks are (task watchdog report)
+#include "SoftStop.h"  // soft_stop_poll()
 
 volatile ExecAlarm lastAlarm;  // The most recent alarm code
 
@@ -386,6 +387,8 @@ static void poll_once() {
         Health::poll();      // $Health: the level for |HC:, once a second
         wd_mark(WD_POLL, "stats_poll");
         stats_poll();  // run / spindle hour counters
+        wd_mark(WD_POLL, "soft_stop_poll");
+        soft_stop_poll();  // a Stop waiting for the machine to stand still
         wd_mark(WD_POLL, "stall_watch");
         stall_watch();  // a screen without answers while nothing runs: say where (R3.1)
         wd_mark(WD_POLL, "motion_stats_poll");

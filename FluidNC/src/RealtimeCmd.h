@@ -27,6 +27,7 @@ enum class Cmd : uint8_t {
     Macro1                = 0x88,
     Macro2                = 0x89,
     Macro3                = 0x8a,
+    SoftStop              = 0x8b,  // dpCREATOR: stop a job without losing the position (SoftStop.h)
     FeedOvrReset          = 0x90,  // Restores feed override value to 100%.
     FeedOvrCoarsePlus     = 0x91,
     FeedOvrCoarseMinus    = 0x92,
