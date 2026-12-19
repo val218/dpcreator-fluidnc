@@ -1286,8 +1286,10 @@ static void start_next() {
 //   [MSG:PrepareCRC:<file>:<crc32 hex>:<bytes>]   right before ready/nopendant
 //   [MSG:PrepareFail:<file>:<check>:<text>]       right before failed (to the
 //                                                 pendant too)
-// The pendant gets [MSG:VZP:<file>] (show it, offer Run / Cancel), answers
-// $Viz/Shown=<file> when it is on screen, and gets [MSG:VZC] on cancel/fail.
+// The pendant gets [MSG:VZP:<file>] (show it, Run grey), answers
+// $Viz/Shown=<file> when it is on screen, then [MSG:VZR:<file>] when every
+// check passed (Run green), [MSG:VZF:<file>:<check>:<text>] when one failed
+// (Run red: Prepare again), [MSG:VZC] on cancel.
 // Macros and files run from inside a job are not jobs: they run at once.
 // ---------------------------------------------------------------------------
 static bool pendant_connected() { return strcmp(pendant_state_name(), "connected") == 0; }
@@ -1327,10 +1329,8 @@ static void prep_fail(const std::string& check, const std::string& text) {
     JobCheck::scan_cancel();
     _prep_check = check;
     _prep_text  = text;
-    if (_prep_pendant) {
-        to_pendant("[MSG:PrepareFail:" + _prep_nc + ":" + check + ":" + text + "]");
-        to_pendant("[MSG:VZC]");
-    }
+    // The pendant keeps the job on screen with the reason (Run -> Prepare again).
+    if (_prep_pendant) to_pendant("[MSG:VZF:" + _prep_nc + ":" + check + ":" + text + "]");
     log_info("Prepare " << _prep_nc << ": " << check << " check failed - " << text);
     prep_set("failed", _prep_nc);
 }
@@ -1382,6 +1382,7 @@ static void prep_poll() {
     }
     log_info("Prepare " << _prep_nc << ": all checks passed (" << sc.moves << " moves, " << sc.bytes << " bytes, tools "
                         << JobCheck::tools_report() << ")");
+    if (_prep_pendant && _prep_shown) to_pendant("[MSG:VZR:" + _prep_nc + "]");  // its Run turns green
     prep_set(_prep_pendant && _prep_shown ? "ready" : "nopendant", _prep_nc);
 }
 
