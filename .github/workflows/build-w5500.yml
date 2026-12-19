@@ -93,6 +93,8 @@ jobs:
           for f in firmware bootloader partitions merged-flash; do cp $B/$f.bin out/r3-16m-$f.bin; done
           cp $B/firmware.elf debug/r3-16m-firmware.elf
           ls -l out/r3-16m-*
+          # The library versions this build used (pinned in platformio.ini).
+          pio pkg list -e wifi_s3_16m --only-libraries 2>/dev/null | tee debug/r3-16m-libraries.txt || true
 
       # The R3 Monitor test build: the same 16 MB firmware with the step ISR's
       # measurements in (DPC_STEP_DIAG, Driver/step_diag.h); the customer

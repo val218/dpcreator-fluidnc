@@ -16,12 +16,15 @@ if gitFail:
 else:
     try:
         tag = (
-            subprocess.check_output(["git", "describe", "--tags", "--abbrev=0"], stderr=subprocess.DEVNULL)
+            # Only version tags: the CI's test-release tags (w5500-latest,
+            # jobwait-test...) made the version "jobwait-test" and the Grbl
+            # version in the banner empty.
+            subprocess.check_output(["git", "describe", "--tags", "--abbrev=0", "--match", "v[0-9]*"], stderr=subprocess.DEVNULL)
             .strip()
             .decode("utf-8")
         )
     except:
-        tag = "v4.x.x"
+        tag = "v4.1.1"  # dpCORE R3.1 is FluidNC 4.1.1 underneath
 
     modified = (
         subprocess.check_output(["git", "status", "-uno", "-s"])
@@ -33,7 +36,7 @@ else:
     # Check to see if the head commit exactly matches a tag.
     # If so, the revision is "release", otherwise it is BRANCH-COMMIT
     try:
-        subprocess.check_call(["git", "describe", "--tags", "--exact"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        subprocess.check_call(["git", "describe", "--tags", "--exact", "--match", "v[0-9]*"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         rev = dirty
     except:
         branchname = (
