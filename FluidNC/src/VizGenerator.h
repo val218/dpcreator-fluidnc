@@ -38,14 +38,12 @@ void viz_job_started(const std::string& path);   // $SD/Run: build the job's pre
 void viz_poll();                                 // protocol task; advances the build a slice at a time
 void viz_init();
 
-// $SD/Run with a pendant connected: hold the opened file until the pendant
-// shows its preview (see VizGenerator.cpp). true = held, the caller returns
-// Error::Deferred without Job::nest().
 class Channel;
-bool viz_hold_job(Channel* in, const std::string& path, Channel* out, Channel* ack);
-void viz_cancel_pending_job();  // reset
-bool viz_job_pending();         // a $SD/Run waits for the pendant to show its preview
 // $Viz/... and $Job/Prepare=<file>, $Job/Unprepare, $Job/Prepared: run now on
 // the protocol task, queued for viz_poll() from any other task. false = not ours.
 bool viz_command(const char* line, Channel& out, bool on_protocol_task);
-bool viz_prepared_ready(const std::string& path);  // $SD/Run: was it prepared and shown?
+// $SD/Run of a job (not a macro, not from inside a job), protocol task:
+// Error::Ok = prepared, every check passed again: start it now. Otherwise it is
+// not started (the reason is on `out`), and an unprepared file is prepared.
+#include "Error.h"
+Error viz_run_gate(const std::string& path, Channel& out);

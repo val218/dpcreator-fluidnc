@@ -22,6 +22,7 @@
 #include "Planner.h"          // plan_get_block_buffer_available
 #include "Machine/MachineConfig.h"  // config->_planner_blocks
 #include "Driver/ram_guard.h"  // ram_tight(): previews wait while internal RAM is short
+#include "JobCheck.h"          // Prepare: the checks before a job may start
 
 #include <Arduino.h>  // millis
 #include <freertos/FreeRTOS.h>
@@ -156,9 +157,6 @@ struct VizBuild {
     float                      mdx = 0, mdy = 0;
 };
 static VizBuild         _b;
-// Preview work actually done (lines read, points counted or sent). A job
-// waiting for its preview renews its wait only while this moves.
-static uint32_t         _viz_moved = 0;
 static std::atomic<bool> _cancel { false };
 static std::string      _current;  // path being built (guarded by _q_mutex)
 
@@ -330,7 +328,6 @@ static void process_line(char* linebuf) {
         linebuf[w] = '\0';
     }
     const int line_num = ++_b.line_num;
-    ++_viz_moved;
 
     char* p = linebuf;
     if (*p == 'N') { while (*p && !isspace(*p)) p++; }
@@ -965,8 +962,7 @@ static void push_step() {
         int  lines = job ? 150 : 600;
         auto cnt   = [&](const char* l) {
             ++_p.count;
-            ++_viz_moved;
-            float z;
+                    float z;
             int   t = 1;
             if (sscanf(l, "%*f,%*f,%f,%d", &z, &t) >= 1) {
                 _p.zmin = std::min(_p.zmin, z);
@@ -1046,7 +1042,6 @@ static void push_step() {
             _p.credit -= (int32_t)out.size() + 2;
             ++_p.seq;
             _p.sent += take;
-            _viz_moved += take;
         }
         if (eof && _p.outq.empty()) {
             to_pendant("[MSG:VZE:" + std::to_string(_p.sent) + ":" + _p.path + "]");
@@ -1184,18 +1179,17 @@ static void drop_preview_files(const std::string& nc) {
 }
 static void prep_clear(bool tell_pendant);
 static void prep_set(const std::string& state, const std::string& nc);
+static void prep_start(const std::string& p, bool from_pendant);
 static std::string _prep_nc;
 static std::string _prep_state = "none";
 static void file_changed(const std::string& nc) {
     // The old preview must never be served for the new file (Run right after
     // $Teach/Save showed the previous route); the rebuild is queued already.
     drop_preview_files(nc);
-    // Prepared and confirmed on the pendant, then rewritten (Studio's Send to
-    // the same name): the confirmation was for the old file. Prepare again, so
-    // Run waits for the pendant to show the new one.
-    if (nc == _prep_nc && (_prep_state == "ready" || _prep_state == "loading")) {
-        to_pendant("[MSG:VZP:" + nc + "]");
-        prep_set("loading", nc);
+    // Prepared (or failed), then rewritten (Studio's Send to the same name, a
+    // corrected re-upload): the checks were for the old file. Prepare again.
+    if (nc == _prep_nc && (_prep_state == "ready" || _prep_state == "nopendant" || _prep_state == "loading" || _prep_state == "failed")) {
+        prep_start(nc, false);
     }
 }
 static void file_gone(const std::string& nc) {
@@ -1274,122 +1268,49 @@ static void start_next() {
 }
 
 // ---------------------------------------------------------------------------
-// Job start waits for the pendant's preview. $SD/Run with a pendant connected
-// does not start the file right away: the pendant is told which file is
-// coming ([MSG:VZJ:<file>]), asks for the path ($Viz/Push), and once it is on
-// its screen says so ($Viz/Shown=<file>). Then the job starts. It also starts
-// if the preview makes no progress for 15 s, after 60 s in all, if the pendant
-// disconnects, or does not know VZJ (older firmware). Every start says why
-// ([MSG:JobWait:...]). Reset or an alarm cancels the waiting job.
+// Prepare (R3.1): a job starts only after it is prepared and every check has
+// passed (JobCheck.h), and only when the operator then presses Run. Nothing
+// starts by itself and nothing can be skipped: a failed check is fixed, then
+// the file is prepared again.
+//
+//   $Job/Prepare=<file>   read the whole file (CRC-32, moves, travel), show it
+//                         on the pendant if one is connected, check the machine
+//   $SD/Run=<file>        prepared and ready: the checks run again, then it starts
+//                         preparing: refused ("wait for ready")
+//                         not prepared / failed: it is prepared now, not started
+//   $Job/Unprepare        cancels, from either side; $Job/Prepared reports
+//
+// Broadcast to every channel but the pendant:
+//   [MSG:Prepared:<state>:<file>]   loading | ready | nopendant | failed |
+//                                   running | none
+//   [MSG:PrepareCRC:<file>:<crc32 hex>:<bytes>]   right before ready/nopendant
+//   [MSG:PrepareFail:<file>:<check>:<text>]       right before failed (to the
+//                                                 pendant too)
+// The pendant gets [MSG:VZP:<file>] (show it, offer Run / Cancel), answers
+// $Viz/Shown=<file> when it is on screen, and gets [MSG:VZC] on cancel/fail.
+// Macros and files run from inside a job are not jobs: they run at once.
 // ---------------------------------------------------------------------------
-struct PendingJob {
-    bool        active = false;
-    bool        ready  = false;
-    Channel*    in     = nullptr;  // the opened file
-    Channel*    out    = nullptr;
-    Channel*    ack    = nullptr;
-    std::string nc;
-    uint32_t    deadline = 0;
-    uint32_t    since    = 0;
-    uint32_t    moved    = 0;  // _viz_moved at the last check
-};
-static PendingJob        _pj;
-static const uint32_t    job_wait_ms  = 15000;  // no preview progress for this long: start
-static const uint32_t    job_wait_max = 60000;  // never wait longer than this in all
-
 static bool pendant_connected() { return strcmp(pendant_state_name(), "connected") == 0; }
 
-bool viz_hold_job(Channel* in, const std::string& path, Channel* out, Channel* ack) {
-    if (_pj.active || Job::active() || !pendant_connected() || !on_sd(path) || !is_gcode(path)) return false;
-    _pj          = PendingJob();
-    _pj.active   = true;
-    _pj.in       = in;
-    // Hold the reply channel: a WebUI request that started the job is answered
-    // at once and its channel deleted when unused - Job::nest got a freed one.
-    _pj.out      = out && out->try_acquire_processing_ref() ? out : nullptr;
-    _pj.ack      = ack;
-    _pj.nc       = path;
-    _pj.deadline = millis() + job_wait_ms;
-    _pj.since    = millis();
-    _pj.moved    = _viz_moved;
-    to_pendant("[MSG:VZJ:" + path + "]");
-    allChannels.print_except("[MSG:JobWait:starting once the pendant shows the preview]\r\n", static_cast<Channel*>(pendant_channel()));
-    return true;
-}
+static bool     _prep_pendant = false;  // a pendant was connected: it must show the preview
+static bool     _prep_shown   = false;  // ... and it did ($Viz/Shown)
+static uint32_t _prep_wait    = 0;      // when the scan finished (memory may need a moment)
+static std::string _prep_check, _prep_text;  // why it failed
 
-void viz_cancel_pending_job() {
-    if (!_pj.active) return;
-    if (_pj.ack) {
-        _pj.ack->ack(Error::Reset);
-        _pj.ack->release_processing_ref();
-    }
-    delete _pj.in;
-    if (_pj.out) _pj.out->release_processing_ref();
-    _pj = PendingJob();
-    allChannels.print("[MSG:JobWait:cancelled]\r\n");
-}
-
-static void pending_poll() {
-    if (!_pj.active) return;
-    uint32_t now = millis();
-    if (state_is(State::Alarm) || state_is(State::ConfigAlarm) || state_is(State::Critical)) {
-        viz_cancel_pending_job();
-        return;
-    }
-    // Only preview work that really moves renews the wait: lines read for this
-    // file's build, points counted or sent for its push. A build or push that
-    // is merely "active" but stuck no longer holds the job. (Not while
-    // previews wait for internal RAM: then the usual 15 s applies.)
-    bool mine = (_b.active && _b.nc == _pj.nc) || (_p.active && _p.path == viz_path(_pj.nc));
-    if (mine && !ram_tight() && _viz_moved != _pj.moved) _pj.deadline = now + job_wait_ms;
-    _pj.moved = _viz_moved;
-    bool quiet = (int32_t)(now - _pj.deadline) >= 0;
-    // However the preview goes (a pendant asking for it again and again keeps
-    // it moving), the job never waits longer than job_wait_max.
-    bool too_long = now - _pj.since >= job_wait_max;
-    if (!_pj.ready && !quiet && !too_long && pendant_connected()) return;
-    if (!state_is(State::Idle)) {  // e.g. a jog still finishing; never wait for good
-        if (now - _pj.since > 120000) {
-            allChannels.print("[MSG:JobWait:machine not idle for 2 min - job not started]\r\n");
-            viz_cancel_pending_job();
-        }
-        return;
-    }
-    // Every start says why. The usual one (preview shown) is a plain log line;
-    // the others are [MSG:JobWait:...], which the WebUI shows as a notice.
-    if (_pj.ready) {
-        log_info("JobWait: preview shown after " << (now - _pj.since) / 1000 << " s - starting");
-    } else {
-        allChannels.print(!pendant_connected() ? "[MSG:JobWait:pendant disconnected - starting]\r\n"
-                          : too_long           ? "[MSG:JobWait:preview took over 60 s - starting without it]\r\n"
-                                               : "[MSG:JobWait:pendant did not confirm - starting]\r\n");
-    }
-    Channel*    in = _pj.in; Channel* out = _pj.out; Channel* ack = _pj.ack;
-    std::string nc = _pj.nc;
-    _pj = PendingJob();
-    recov_job_start(in, nc);
-    Job::nest(in, out, ack);              // takes its own reference to out
-    if (out) out->release_processing_ref();
-}
-
-bool viz_job_pending() { return _pj.active; }
-
-// ---------------------------------------------------------------------------
-// Prepare: "$Job/Prepare=<file>" (WebUI's Prepare button) shows the file on the
-// pendant before anything runs. Shared state, broadcast to every channel but
-// the pendant as [MSG:Prepared:<state>:<file>]:
-//   loading   - the pendant is loading the path
-//   ready     - the pendant shows it ($Viz/Shown)
-//   nopendant - no pendant connected (Run as usual)
-//   running   - the prepared file was started (bar goes, preview stays)
-//   none      - nothing prepared (cancelled: previews are cleared)
-// The pendant gets [MSG:VZP:<file>] (show it, offer Run / Cancel) and
-// [MSG:VZC] (cancelled). Run from either side is the usual $SD/Run;
-// "$Job/Unprepare" cancels from either side; "$Job/Prepared" reports.
-// ---------------------------------------------------------------------------
 static void prep_broadcast() {
+    const JobCheck::Scan& sc = JobCheck::scan();
+    Channel* pend = static_cast<Channel*>(pendant_channel());
+    if ((_prep_state == "ready" || _prep_state == "nopendant") && sc.done) {
+        char b[200];
+        snprintf(b, sizeof(b), "[MSG:PrepareCRC:%s:%08x:%u]\r\n", _prep_nc.c_str(), (unsigned)sc.crc, (unsigned)sc.bytes);
+        allChannels.print_except(b, pend);
+    }
+    if (_prep_state == "failed") {
+        std::string f = "[MSG:PrepareFail:" + _prep_nc + ":" + _prep_check + ":" + _prep_text + "]\r\n";
+        allChannels.print_except(f.c_str(), pend);
+    }
     std::string m = "[MSG:Prepared:" + _prep_state + ":" + _prep_nc + "]\r\n";
-    allChannels.print_except(m.c_str(), static_cast<Channel*>(pendant_channel()));
+    allChannels.print_except(m.c_str(), pend);
 }
 static void prep_set(const std::string& state, const std::string& nc) {
     _prep_state = state;
@@ -1397,26 +1318,103 @@ static void prep_set(const std::string& state, const std::string& nc) {
     prep_broadcast();
 }
 static void prep_clear(bool tell_pendant) {
+    JobCheck::scan_cancel();
     if (_prep_state == "none") return;
     if (tell_pendant) to_pendant("[MSG:VZC]");
     prep_set("none", "");
 }
-// $SD/Run of the prepared file: it is running now.
-bool viz_prepared_ready(const std::string& path) {
-    bool ready = _prep_nc == path && _prep_state == "ready";
-    if (_prep_nc == path) {
-        prep_set("running", path);  // "running": the bar goes, the preview stays
-        _prep_state = "none";
-        _prep_nc.clear();
+static void prep_fail(const std::string& check, const std::string& text) {
+    JobCheck::scan_cancel();
+    _prep_check = check;
+    _prep_text  = text;
+    if (_prep_pendant) {
+        to_pendant("[MSG:PrepareFail:" + _prep_nc + ":" + check + ":" + text + "]");
+        to_pendant("[MSG:VZC]");
     }
-    return ready;
+    log_info("Prepare " << _prep_nc << ": " << check << " check failed - " << text);
+    prep_set("failed", _prep_nc);
+}
+
+static void prep_start(const std::string& p, bool from_pendant) {
+    if (Job::active()) {
+        allChannels.print("[MSG:ERR: Prepare: a job is running]\r\n");
+        return;
+    }
+    if (_p.active && !_prep_nc.empty() && _prep_nc != p && _p.path == viz_path(_prep_nc)) push_end();
+    _prep_nc      = p;
+    _prep_check.clear();
+    _prep_text.clear();
+    _prep_shown   = false;
+    _prep_wait    = 0;
+    // From the pendant itself it is connected, whatever the link monitor says.
+    _prep_pendant = pendant_connected() || from_pendant;
+    std::string why;
+    if (!JobCheck::scan_begin(p, why)) {
+        prep_fail("sd", why);
+        return;
+    }
+    if (_prep_pendant) to_pendant("[MSG:VZP:" + p + "]");
+    prep_set("loading", p);
+}
+
+// Protocol task, every viz_poll(): advance the scan, then decide.
+static void prep_poll() {
+    if (_prep_state != "loading") return;
+    if (JobCheck::scanning()) {
+        if (!JobCheck::scan_step(idle_no_job() ? 20000 : 2000)) return;
+    }
+    const JobCheck::Scan& sc = JobCheck::scan();
+    if (!sc.done) return;
+    if (!sc.ok) {
+        prep_fail(sc.check, sc.text);
+        return;
+    }
+    // A pendant unplugged meanwhile: carry on without it.
+    if (_prep_pendant && !_prep_shown && pendant_connected()) return;
+    std::string check, text;
+    if (!JobCheck::machine_ok(check, text, false)) {
+        if (check == "memory") {  // a short dip (a page loading): wait up to 15 s
+            if (!_prep_wait) _prep_wait = millis() | 1;
+            if (millis() - _prep_wait < 15000) return;
+        }
+        prep_fail(check, text);
+        return;
+    }
+    log_info("Prepare " << _prep_nc << ": all checks passed (" << sc.moves << " moves, " << sc.bytes << " bytes)");
+    prep_set(_prep_pendant && _prep_shown ? "ready" : "nopendant", _prep_nc);
+}
+
+Error viz_run_gate(const std::string& path, Channel& out) {
+    // Jobs are SD files; $LocalFS/Run (the WebUI's flash macros) runs as before.
+    if (!on_sd(path)) return Error::Ok;
+    if (_prep_nc == path && _prep_state == "loading") {
+        log_error_to(out, "Not started: " << path << " is still being prepared - Run when it is ready");
+        return Error::JobNotReady;
+    }
+    bool ready = _prep_nc == path && (_prep_state == "ready" || _prep_state == "nopendant") && JobCheck::scanned_path() == path;
+    // Prepared without a pendant, and one is connected now: it must show the preview first.
+    if (ready && _prep_state == "nopendant" && pendant_connected()) ready = false;
+    if (!ready) {
+        prep_start(path, false);
+        log_error_to(out, "Not started: " << path << " is being prepared first - Run again when it is ready");
+        return Error::JobNotReady;
+    }
+    std::string check, text;
+    if (!JobCheck::machine_ok(check, text, true)) {
+        prep_fail(check, text);
+        log_error_to(out, "Not started: " << check << " check - " << text << ". Fix it, then Prepare again");
+        return Error::JobNotReady;
+    }
+    prep_set("running", path);  // "running": the bar goes, the preview stays
+    _prep_state = "none";
+    _prep_nc.clear();
+    return Error::Ok;
 }
 
 static void viz_job_shown(const std::string& arg) {
     std::string p = sd_norm(arg);
     if (p.size() > 4 && p.compare(p.size() - 4, 4, ".viz") == 0) p.resize(p.size() - 4);
-    if (_pj.active && p == _pj.nc) _pj.ready = true;
-    if (p == _prep_nc && _prep_state == "loading") prep_set("ready", p);
+    if (p == _prep_nc && _prep_state == "loading") _prep_shown = true;
 }
 
 static bool job_command(const char* line, bool from_pendant) {
@@ -1425,13 +1423,7 @@ static bool job_command(const char* line, bool from_pendant) {
     if (strncasecmp(cmd, "Prepare=", 8) == 0) {
         std::string p = sd_norm(cmd + 8);
         if (!is_gcode(p)) { allChannels.print("[MSG:ERR: Prepare: not a G-code file on the SD card]\r\n"); return true; }
-        // From the pendant itself it is connected, whatever the link monitor says.
-        if (pendant_connected() || from_pendant) {
-            to_pendant("[MSG:VZP:" + p + "]");
-            prep_set("loading", p);
-        } else {
-            prep_set("nopendant", p);
-        }
+        prep_start(p, from_pendant);
         return true;
     }
     if (strcasecmp(cmd, "Unprepare") == 0) {
@@ -1541,7 +1533,7 @@ void viz_poll() {
     // No heap walks while the machine moves (this runs on the step interrupt's core)
     ram_guard_poll((state_is(State::Idle) || state_is(State::Alarm)) && !Job::active());
     drain_commands();
-    pending_poll();
+    prep_poll();
     ram_wait_notice();
     push_step();
     if (ram_tight()) return;  // no new build / build slice until RAM frees up

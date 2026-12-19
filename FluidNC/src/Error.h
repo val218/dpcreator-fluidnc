@@ -79,6 +79,7 @@ enum class Error : uint8_t {
     AnotherInterfaceBusy         = 120,
     JogCancelled                 = 130,
     PositionLost                 = 140,  // dpCREATOR: a job while the position is not trusted (DpcPosition.h)
+    JobNotReady                  = 141,  // dpCREATOR R3.1: Run before Prepare is ready, or a check failed
     BadPinSpecification          = 150,
     BadRuntimeConfigSetting      = 151,
     ConfigurationInvalid         = 152,

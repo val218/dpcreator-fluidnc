@@ -366,8 +366,6 @@ static Error runFile(const Volume& fs, const char* parameter, AuthenticationLeve
     // A user macro (MacroLib.h) runs like a file, but is not a job to preview
     // on the pendant or to recover.
     const bool isMacro = macrolib_is_macro_path(theFile->path());
-    // A file already waits for the pendant to show its preview: a second Run
-    // ran at once, and the first then started on its own after it.
     // dpCREATOR: a job while the position is not trusted (DpcPosition.h).
     // Macros, and a file run from inside a job, still run.
     if (!isMacro && !nested && !DpcPosition::job_allowed(out)) {
@@ -375,18 +373,18 @@ static Error runFile(const Volume& fs, const char* parameter, AuthenticationLeve
         Job::restore();
         return Error::PositionLost;
     }
-    if (!isMacro && viz_job_pending()) {
-        delete theFile;
-        log_error_to(out, "A job is starting - wait for it, or cancel it first");
-        return Error::AnotherInterfaceBusy;
+    // R3.1: a job starts only prepared, with every check passed again now
+    // (VizGenerator.cpp, JobCheck.h). Run on an unprepared file prepares it.
+    if (!isMacro && !nested) {
+        Error gate = viz_run_gate(theFile->path(), out);
+        if (gate != Error::Ok) {
+            delete theFile;
+            Job::restore();
+            return gate;
+        }
     }
     if (!isMacro) {
-        viz_job_started(theFile->path());  // preview for the pendant / WebUI if it has none yet
-        // A connected pendant first gets the preview on screen; the job starts after.
-        // Prepared and shown on the pendant already: start now.
-        if (!viz_prepared_ready(theFile->path()) && viz_hold_job(theFile, theFile->path(), &out, ack)) {
-            return nested ? Error::Deferred : Error::Ok;
-        }
+        viz_job_started(theFile->path());           // preview for the pendant / WebUI if it has none yet
         recov_job_start(theFile, theFile->path());  // job recovery: record its progress
     }
     Job::nest(theFile, &out, ack);
