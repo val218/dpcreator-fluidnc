@@ -15,6 +15,7 @@
 */
 
 #include "Report.h"
+#include "DpcoreVersion.h"  // DPCORE_VERSION
 
 #include "Machine/MachineConfig.h"
 #include "Machine/UserInputs.h"
@@ -410,6 +411,9 @@ void report_build_info(const char* line, Channel& channel) {
     log_stream(channel, "[CLUSTER:" << max_reported_cluster_size);
 
     log_msg_to(channel, "Machine: " << config->_name);
+    // The release the operator sees (the WebUI footer reads it here: the boot
+    // log line is only in $SS). [VER:] above stays FluidNC's for senders.
+    log_msg_to(channel, "Firmware: dpCORE " << DPCORE_VERSION << " (" << git_info << ")");
 
     for (auto const& module : Modules()) {
         module->build_info(channel);
