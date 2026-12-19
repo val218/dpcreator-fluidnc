@@ -4,6 +4,7 @@
 // See Driver/ram_guard.h.
 
 #include "Driver/ram_guard.h"
+#include <cstring>
 #include "CrashTrail.h"
 #include "Logging.h"
 #include "Report.h"            // state_name(): the low point's context
@@ -427,12 +428,18 @@ std::string ram_stack_report() {
                                          "sys_evt",  "ipc0",     "ipc1",       "uart_init" };
     std::string out = "stack unused (bytes):";
     for (const char* n : names) {
-        TaskHandle_t h = xTaskGetHandle(n);
+        // FreeRTOS keeps names to configMAX_TASK_NAME_LEN - 1 characters and
+        // ASSERTS (stops the controller) on a longer query: "vfd_cmdTaskHandle"
+        // (17) crashed $Heap/Show in rc1 afe1b34. Ask for the stored, cut name.
+        char q[configMAX_TASK_NAME_LEN];
+        strncpy(q, n, sizeof(q) - 1);
+        q[sizeof(q) - 1] = 0;
+        TaskHandle_t h = xTaskGetHandle(q);
         if (!h) {
             continue;
         }
         out += " ";
-        out += n;
+        out += q;
         out += "=";
         out += std::to_string(uxTaskGetStackHighWaterMark(h));
     }
