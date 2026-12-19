@@ -4,7 +4,8 @@
 #include <lwip/opt.h>
 #include <lwip/tcp.h>
 #include <lwip/priv/tcp_priv.h>  // tcp_listen_pcbs
-#include <lwip/tcpip.h>          // tcpip_api_call: run inside lwIP's context
+#include <lwip/tcpip.h>
+#include <lwip/priv/tcpip_priv.h>  // tcpip_api_call: run inside lwIP's context
 
 namespace {
 #if TCP_LISTEN_BACKLOG
@@ -21,12 +22,12 @@ namespace {
     }
 
     struct Call {
-        struct tcpip_api_call_data base;  // must be first
+        ::tcpip_api_call_data base;  // must be first
         uint16_t                   port;
         uint8_t                    max;
         bool                       ok;
     };
-    err_t install(struct tcpip_api_call_data* d) {
+    err_t install(::tcpip_api_call_data* d) {
         Call* c = reinterpret_cast<Call*>(d);
         c->ok   = false;
         for (struct tcp_pcb_listen* l = tcp_listen_pcbs.listen_pcbs; l; l = l->next) {
