@@ -670,6 +670,13 @@ void protocol_main_loop() {
         sys.process_changes();
 
         if (sys.abort()) {
+            // dpCREATOR R3.1: the restart (planner, parser) can run nested
+            // inside the line that was executing when the reset came, and that
+            // line then finished after it - its modal changes (M3, S, G1, F)
+            // landed on the freshly reset parser. Put the parser back as the
+            // restart left it before the next line runs.
+            gc_init();
+            gc_sync_position();
             sys.set_abort(false);
         }
 
@@ -710,6 +717,19 @@ void protocol_buffer_synchronize() {
         protocol_execute_realtime();  // Check and execute run-time commands
         if (sys.abort()) {
             return;  // Check for system abort
+        }
+        // dpCREATOR R3.1: in an alarm nothing runs what is still planned, so
+        // waiting for it never ends (every $ command that drains the planner
+        // hung - bench, 19 Dec), and after $X it would start by itself. Those
+        // moves belong to what the alarm stopped: drop them, take the real
+        // position over, say so.
+        if ((state_is(State::Alarm) || state_is(State::ConfigAlarm) || state_is(State::Critical)) && plan_get_current_block()) {
+            plan_reset();
+            Stepper::reset();
+            plan_sync_position();
+            gc_sync_position();
+            log_warn("Alarm: moves left in the planner were discarded");
+            return;
         }
     } while (plan_get_current_block() || state_is(State::Cycle));
 }

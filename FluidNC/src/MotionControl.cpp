@@ -92,6 +92,19 @@ bool mc_move_motors(float* target, plan_line_data_t* pl_data) {
         }
     }
 
+    // dpCREATOR R3.1: never plan while a reset is pending. A reset taken while
+    // this line waited somewhere else (a spindle delay, a dwell) has already
+    // run the restart - planner and parser cleared - inside that wait; the
+    // abort check above only covers the wait for planner room. Planned now, the
+    // aborted job's move would sit in the planner in Alarm where nothing can
+    // run it: every command that waits for the planner hung until a second
+    // reset, and after $X the move would have started by itself (bench, 19 Dec:
+    // laser job aborted from the pendant).
+    if (sys.abort()) {
+        mc_pl_data_inflight = NULL;
+        return submitted_result;
+    }
+
     // Plan and queue motion into planner buffer
     if (mc_pl_data_inflight == pl_data) {
         plan_buffer_line(target, pl_data);
