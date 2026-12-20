@@ -401,10 +401,11 @@ static void refuse_protected(AsyncWebServerRequest* request) {
     request->send(423, "text/plain", FILE_PROTECTED_MSG);
 }
 // The Destination of a MOVE / COPY, as a path on this volume ("" = none)
-static std::string dav_destination(AsyncWebServerRequest* request, const String& url) {
-    if (!request->hasHeader("Destination")) return "";
-    std::string d = request->header("Destination").c_str();
-    size_t      at = d.find(url.c_str());
+static std::string dav_destination(AsyncWebServerRequest* request, const std::string& url) {
+    const AsyncWebHeader* h = request->getHeader("Destination");
+    if (!h) return "";
+    std::string d = h->value().c_str();
+    size_t      at = d.find(url);
     if (at == std::string::npos) return "";
     return d.substr(at + url.length());
 }
