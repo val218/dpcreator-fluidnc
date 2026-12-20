@@ -157,14 +157,20 @@ struct RawSpi {
         }
         return false;
     }
-    // A command and its first answer byte (R1: bit 7 clear), 0xFF if none.
-    uint8_t cmd(uint8_t index, uint8_t crc) {
-        uint8_t c[6] = { uint8_t(0x40 | index), 0, 0, 0, 0, crc };
+    // A command and its first answer byte (R1: bit 7 clear), 0xFF if none;
+    // `more` bytes after R1 (R3 / R7) go to extra.
+    uint8_t cmd(uint8_t index, uint8_t crc, uint32_t arg = 0, int more = 0, uint8_t* extra = nullptr) {
+        uint8_t c[6] = { uint8_t(0x40 | index), uint8_t(arg >> 24), uint8_t(arg >> 16), uint8_t(arg >> 8), uint8_t(arg), crc };
         if (!xfer(c, 6)) return 0xFF;
-        for (int i = 0; i < 4; i++) {  // a stuff byte after CMD12, then up to 8 bytes
-            if (!xfer(nullptr, 2)) return 0xFF;
-            for (int k = 0; k < 2; k++)
-                if (!(rx[k] & 0x80)) return rx[k];
+        for (int i = 0; i < 9; i++) {  // a stuff byte after CMD12, then up to 8 bytes
+            if (!xfer(nullptr, 1)) return 0xFF;
+            if (!(rx[0] & 0x80)) {
+                uint8_t r1 = rx[0];
+                if (more > 0 && extra && xfer(nullptr, more)) {
+                    for (int k = 0; k < more; k++) extra[k] = rx[k];
+                }
+                return r1;
+            }
         }
         return 0xFF;
     }
@@ -200,9 +206,47 @@ static bool sd_free_card() {
         s.xfer(nullptr, 2);
         if (!idle) vTaskDelay(pdMS_TO_TICKS(10));
     }
-    s.close();
     log_info("SD card: freed it (" << (was_busy ? "was busy, " : "") << "CMD12 " << to_hex(r12) << ", CMD0 " << to_hex(r0)
                                      << (idle ? ": idle" : ": no answer") << ")");
+    if (idle) {
+        // Diagnostic (R3.1 bench, Dec 2026): the card answers CMD0 here, yet
+        // sdmmc_card_init() still timed out. Walk the identification by hand
+        // at 400 kHz and log each answer, to see which step the card refuses.
+        uint8_t  r7[4] = { 0 }, ocr[4] = { 0 };
+        gpio_set_level(_cs, 0);
+        s.xfer(nullptr, 1);
+        uint8_t r8 = s.cmd(8, 0x87, 0x1AA, 4, r7);
+        gpio_set_level(_cs, 1);
+        s.xfer(nullptr, 1);
+        int64_t t0 = esp_timer_get_time();
+        int     tries = 0;
+        uint8_t r41 = 0xFF, r55 = 0xFF;
+        while (esp_timer_get_time() - t0 < 2000 * 1000) {
+            ++tries;
+            gpio_set_level(_cs, 0);
+            s.xfer(nullptr, 1);
+            r55 = s.cmd(55, 0x65);
+            r41 = s.cmd(41, 0x77, 0x40000000);
+            gpio_set_level(_cs, 1);
+            s.xfer(nullptr, 1);
+            if (r41 == 0x00) break;
+            vTaskDelay(pdMS_TO_TICKS(10));
+        }
+        int     ms41 = int((esp_timer_get_time() - t0) / 1000);
+        gpio_set_level(_cs, 0);
+        s.xfer(nullptr, 1);
+        uint8_t r58 = s.cmd(58, 0xFD, 0, 4, ocr);
+        gpio_set_level(_cs, 1);
+        s.xfer(nullptr, 2);
+        char b[160];
+        snprintf(b, sizeof(b),
+                 "SD card trace: CMD8 r1=%02x r7=%02x%02x%02x%02x, ACMD41 %s after %d tries / %d ms (CMD55 r1=%02x, last r1=%02x), "
+                 "CMD58 r1=%02x OCR=%02x%02x%02x%02x",
+                 r8, r7[0], r7[1], r7[2], r7[3], r41 == 0 ? "ready" : "NOT ready", tries, ms41, r55, r41, r58, ocr[0], ocr[1],
+                 ocr[2], ocr[3]);
+        log_info(b);
+    }
+    s.close();
     return idle;
 }
 
