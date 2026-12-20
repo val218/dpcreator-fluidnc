@@ -77,13 +77,13 @@ namespace {
         return !ec;
     }
 
-    // text for a JSON string: no quotes, backslashes, control characters, ':' or ']'
+    // text for a JSON string: no quotes, backslashes, control characters, '|', ':' or ']'
     // (they would break the [MSG:...] lines that carry the same text)
     std::string clean(const char* s, size_t max = 40) {
         std::string o;
         for (; *s && o.size() < max; ++s) {
             unsigned char c = (unsigned char)*s;
-            if (c < 0x20 || c == '"' || c == '\\' || c == ']' || c == '|') continue;
+            if (c < 0x20 || c == '"' || c == '\\' || c == ']' || c == '|' || c == ':') continue;
             o += (char)c;
         }
         while (!o.empty() && o.back() == ' ') o.pop_back();
