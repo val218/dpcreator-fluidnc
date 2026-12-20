@@ -874,14 +874,14 @@ namespace WebUI {
     static const size_t PREFS_MAX = 2048;
     static std::string  prefs_buf;
     static bool         prefs_big = false;
-    // GET /dpc/viz: the R3 takes a preview built on the PC. Upload it as
-    // <job>.vizpc right after the job itself (same folder, same name plus
-    // "pc"); it becomes <job>.viz when its header is a v6 preview and carries
-    // src=<the job's size in bytes>. Otherwise the R3 builds its own.
+    // GET /dpc/viz: the R3 takes a preview built on the PC. Upload it right
+    // after the job itself, as <job>.viz (or <job>.vizpc, which the R3 renames);
+    // it is used when its header is a v6 preview and carries src=<the job's
+    // size in bytes>. Otherwise it is removed and the R3 builds its own.
     static void viz_info(AsyncWebServerRequest* request) {
         request->send(200, "application/json",
                       "{\"accept\":1,\"api\":14,\"format\":\"v6\",\"header_width\":96,\"max_points\":8000,\"max_points_laser\":16000,"
-                      "\"upload_suffix\":\".vizpc\",\"bind\":\"src=<job bytes>\"}");
+                      "\"upload\":[\".viz\",\".vizpc\"],\"bind\":\"src=<job bytes>\"}");
     }
 
     static void prefs_get(AsyncWebServerRequest* request) {

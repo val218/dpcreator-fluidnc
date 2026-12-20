@@ -1138,7 +1138,13 @@ static void queue_internal(const std::string& line);  // below, with the command
 void viz_file_written(const std::string& path) {
     // A preview built on the PC (Uploader), uploaded as <job>.vizpc after the job:
     // checked and put in place on the protocol task, after the job's own Changed.
-    if (on_sd(path) && path.size() > 6 && strcasecmp(path.c_str() + path.size() - 6, ".vizpc") == 0) {
+    // Also a <job>.viz uploaded as it is (the Uploader does this): the job's own
+    // Changed was queued when the job finished uploading, so it runs first.
+    auto ends = [&](const char* sfx) {
+        size_t n = strlen(sfx);
+        return path.size() > n && strcasecmp(path.c_str() + path.size() - n, sfx) == 0;
+    };
+    if (on_sd(path) && (ends(".vizpc") || (ends(".viz") && is_gcode(path.substr(0, path.size() - 4))))) {
         queue_internal("$Viz/PcPreview=" + path);
         return;
     }
@@ -1199,13 +1205,15 @@ static void file_changed(const std::string& nc) {
         prep_start(nc, false);
     }
 }
-// Protocol task: a PC-built preview arrived as <job>.vizpc. Taken when it is a
-// v6 preview of the job as it is now on the card (src=<job bytes> in the
-// header): it becomes <job>.viz and the R3's own build for that job is
-// dropped. Anything else is removed, and the R3 builds the preview itself.
+// Protocol task: a PC-built preview arrived, as <job>.viz or <job>.vizpc.
+// Taken when it is a v6 preview of the job as it is now on the card
+// (src=<job bytes> in the header): it is (or becomes) <job>.viz and the R3's
+// own build for that job is dropped. Anything else is removed, and the R3
+// builds the preview itself as before.
 static void pc_preview(const std::string& up) {
-    std::string nc = up.substr(0, up.size() - 6);
-    std::string vp = viz_path(nc);
+    bool        direct = up.size() > 4 && strcasecmp(up.c_str() + up.size() - 4, ".viz") == 0;
+    std::string nc     = up.substr(0, up.size() - (direct ? 4 : 6));
+    std::string vp     = viz_path(nc);
     std::error_code ec;
     FluidPath       mount { nc, SD, ec };
     if (ec) return;
@@ -1246,9 +1254,13 @@ static void pc_preview(const std::string& up) {
         if (_current == nc) _cancel = true;
     }
     if (_p.active && _p.path == vp) push_end();
-    remove(vp.c_str());
-    if (rename(up.c_str(), vp.c_str()) != 0) { refuse("cannot rename"); return; }
-    cache_drop(vp);
+    if (!direct) {
+        remove(vp.c_str());
+        if (rename(up.c_str(), vp.c_str()) != 0) { refuse("cannot rename"); return; }
+    }
+    // The pendant copy (/.dpc/pv/<hash>.vzp) is not dropped here: the Uploader
+    // may send its own right after, and a copy made for another .viz is never
+    // used (it carries the .viz size it was made from).
     char m[220];
     snprintf(m, sizeof(m), "VizReady:%s:%d:%.3f:%.3f:%.3f:%.3f", vp.c_str(), n, b[0], b[1], b[2], b[3]);
     viz_say(m, true);
