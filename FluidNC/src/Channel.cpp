@@ -13,6 +13,8 @@
 #include "Protocol.h"  // poll_task_drain_one_message()
 #include "State.h"     // state_is: no waiting for log room while moving
 #include <atomic>
+#include <cstring>
+#include <string>
 #include <string_view>
 #include <algorithm>
 
@@ -518,8 +520,22 @@ void Channel::ack(Error status) {
 
 void Channel::print_msg(MsgLevel level, const char* msg) {
     if (_message_level >= level) {
-        write(msg);
-        write("\n");
+        // One write for the line and its newline. Two writes let a line that
+        // another task printed at that moment (a broadcast [MSG:...], a $Health
+        // answer) land between them: "ok[MSG:Prepared:none:]". The pendant then
+        // never saw its "ok", its command queue waited for good, and Prepare,
+        // Run, Stop and Discard on it did nothing (bench, 20 Dec 2026).
+        size_t n = strlen(msg);
+        char   b[192];
+        if (n + 1 <= sizeof(b)) {
+            memcpy(b, msg, n);
+            b[n] = '\n';
+            write(reinterpret_cast<const uint8_t*>(b), n + 1);
+        } else {
+            std::string s(msg, n);
+            s += '\n';
+            write(reinterpret_cast<const uint8_t*>(s.data()), s.size());
+        }
     }
 }
 

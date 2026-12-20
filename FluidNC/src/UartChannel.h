@@ -6,6 +6,7 @@
 #include "Uart.h"
 #include "Channel.h"
 #include "lineedit.h"
+#include <mutex>
 
 class ExpanderMonitor;
 
@@ -13,6 +14,9 @@ class UartChannel : public Channel, public Configuration::Configurable {
 private:
     Lineedit* _lineedit;
     Uart*     _uart = nullptr;
+    // One write() goes out whole: with \n -> \r\n it is sent in 80-byte
+    // pieces, and another task's line could land between them.
+    std::recursive_mutex _write_mx;
 
     uint32_t _uart_num           = 0;
     int32_t  _report_interval_ms = 0;

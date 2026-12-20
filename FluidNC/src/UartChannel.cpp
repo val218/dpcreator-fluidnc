@@ -200,6 +200,7 @@ size_t UartChannel::write(const uint8_t* buffer, size_t length) {
         return length;
     }
     _last_tx_ms = millis();
+    std::lock_guard<std::recursive_mutex> lock(_write_mx);  // the whole line, not 80-byte pieces of it
     // Replace \n with \r\n
     if (_addCR) {
         size_t rem      = length;
