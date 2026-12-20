@@ -32,6 +32,7 @@
 #include <vector>
 
 #include <cstring>
+#include <strings.h>
 #include <cstdlib>
 #include <cstdio>
 #include <cmath>
@@ -1135,6 +1136,12 @@ static void enqueue(const std::string& path, uint32_t delay, VizMode mode, bool 
 static void queue_internal(const std::string& line);  // below, with the command queue
 
 void viz_file_written(const std::string& path) {
+    // A preview built on the PC (Uploader), uploaded as <job>.vizpc after the job:
+    // checked and put in place on the protocol task, after the job's own Changed.
+    if (on_sd(path) && path.size() > 6 && strcasecmp(path.c_str() + path.size() - 6, ".vizpc") == 0) {
+        queue_internal("$Viz/PcPreview=" + path);
+        return;
+    }
     if (!on_sd(path) || !is_gcode(path)) return;
     enqueue(path, settle_ms, VizMode::Auto);
     // A file the pendant may be showing was rewritten under the same name
@@ -1192,6 +1199,61 @@ static void file_changed(const std::string& nc) {
         prep_start(nc, false);
     }
 }
+// Protocol task: a PC-built preview arrived as <job>.vizpc. Taken when it is a
+// v6 preview of the job as it is now on the card (src=<job bytes> in the
+// header): it becomes <job>.viz and the R3's own build for that job is
+// dropped. Anything else is removed, and the R3 builds the preview itself.
+static void pc_preview(const std::string& up) {
+    std::string nc = up.substr(0, up.size() - 6);
+    std::string vp = viz_path(nc);
+    std::error_code ec;
+    FluidPath       mount { nc, SD, ec };
+    if (ec) return;
+    auto refuse = [&](const char* why) {
+        remove(up.c_str());
+        char m[220];
+        snprintf(m, sizeof(m), "VizErr:PC preview not used (%s):%s", why, nc.c_str());
+        viz_say(m, true);
+    };
+    long ncBytes = -1;
+    if (FILE* f = fopen(nc.c_str(), "r")) {
+        fseek(f, 0, SEEK_END);
+        ncBytes = ftell(f);
+        fclose(f);
+    }
+    if (ncBytes < 0) { refuse("its job file is not on the card"); return; }
+    char head[HEADER_W + 8] = {};
+    long upBytes = -1;
+    if (FILE* f = fopen(up.c_str(), "r")) {
+        if (!fgets(head, sizeof(head), f)) head[0] = 0;
+        fseek(f, 0, SEEK_END);
+        upBytes = ftell(f);
+        fclose(f);
+    }
+    int   n = 0;
+    float b[4];
+    const char* src = strstr(head, " src=");
+    if (sscanf(head, "VIZ %d %f %f %f %f", &n, &b[0], &b[1], &b[2], &b[3]) != 5 || !strstr(head, " v6")) { refuse("not a v6 preview"); return; }
+    if (n <= 0 || n > (strstr(head, " pw") ? VIZ_MAX_POINTS_LASER : VIZ_MAX_POINTS) || upBytes < (long)HEADER_W + (long)n * 10) { refuse("point count"); return; }
+    if (!src || strtol(src + 5, nullptr, 10) != ncBytes) { refuse("made for another version of the job"); return; }
+    {   // the R3's own build for this job is not needed now
+        std::lock_guard<std::mutex> lock(_q_mutex);
+        for (auto it = _queue.begin(); it != _queue.end();) {
+            if (it->path == nc && it->mode == VizMode::Auto) it = _queue.erase(it);
+            else ++it;
+        }
+        _q_len = _queue.size();
+        if (_current == nc) _cancel = true;
+    }
+    if (_p.active && _p.path == vp) push_end();
+    remove(vp.c_str());
+    if (rename(up.c_str(), vp.c_str()) != 0) { refuse("cannot rename"); return; }
+    cache_drop(vp);
+    char m[220];
+    snprintf(m, sizeof(m), "VizReady:%s:%d:%.3f:%.3f:%.3f:%.3f", vp.c_str(), n, b[0], b[1], b[2], b[3]);
+    viz_say(m, true);
+}
+
 static void file_gone(const std::string& nc) {
     drop_preview_files(nc);
     if (nc == _prep_nc) prep_clear(true);
@@ -1629,6 +1691,7 @@ bool viz_handle_command(const char* line) {
     if (strncmp(cmd, "Shown=", 6) == 0) { viz_job_shown(cmd + 6); return true; }
     if (strncmp(cmd, "Changed=", 8) == 0) { file_changed(sd_norm(cmd + 8)); return true; }
     if (strncmp(cmd, "Gone=", 5) == 0) { file_gone(sd_norm(cmd + 5)); return true; }
+    if (strncmp(cmd, "PcPreview=", 10) == 0) { pc_preview(sd_norm(cmd + 10)); return true; }
     if (strncmp(cmd, "Delete=", 7) == 0) {
         std::string     p = sd_norm(cmd + 7);
         std::error_code ec;

@@ -293,6 +293,7 @@ namespace WebUI {
     // System update routes (defined further down)
     static void upd_info(AsyncWebServerRequest* request);
     static void prefs_get(AsyncWebServerRequest* request);
+    static void viz_info(AsyncWebServerRequest* request);
     static void prefs_post(AsyncWebServerRequest* request);
     static void prefs_body(AsyncWebServerRequest* request, uint8_t* data, size_t len, size_t index, size_t total);
     static void upd_answer(AsyncWebServerRequest* request);
@@ -487,6 +488,8 @@ namespace WebUI {
         _webserver->on("/dpc/auth/key", HTTP_GET, handle_dpc_auth_key);
         // The WebUI update card's settings (before /dpc/update, which would
         // also match /dpc/update/... and come first)
+        // PC-built previews: what the R3 accepts (api 14, contracts r3-http.md)
+        _webserver->on("/dpc/viz", HTTP_GET, viz_info);
         _webserver->on("/dpc/update/prefs", HTTP_GET, prefs_get);
         _webserver->on("/dpc/update/prefs", HTTP_POST, prefs_post, nullptr, prefs_body);
         // System update (FwUpdate.h)
@@ -871,6 +874,16 @@ namespace WebUI {
     static const size_t PREFS_MAX = 2048;
     static std::string  prefs_buf;
     static bool         prefs_big = false;
+    // GET /dpc/viz: the R3 takes a preview built on the PC. Upload it as
+    // <job>.vizpc right after the job itself (same folder, same name plus
+    // "pc"); it becomes <job>.viz when its header is a v6 preview and carries
+    // src=<the job's size in bytes>. Otherwise the R3 builds its own.
+    static void viz_info(AsyncWebServerRequest* request) {
+        request->send(200, "application/json",
+                      "{\"accept\":1,\"api\":14,\"format\":\"v6\",\"header_width\":96,\"max_points\":8000,\"max_points_laser\":16000,"
+                      "\"upload_suffix\":\".vizpc\",\"bind\":\"src=<job bytes>\"}");
+    }
+
     static void prefs_get(AsyncWebServerRequest* request) {
         std::string j;
         try {
