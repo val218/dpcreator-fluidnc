@@ -57,6 +57,7 @@
 #include "FileCommands.h"         // make_file_commands()
 #include "Job.h"                  // Job::active()
 #include "SoftStop.h"             // $Job/Stop
+#include "LinkLog.h"              // $Pendant/Log
 
 #include "FluidPath.h"
 #include "HashFS.h"
@@ -1659,6 +1660,10 @@ Error execute_line(const char* line, Channel& channel, AuthenticationLevel auth_
                 channel.print(m.c_str());
             }
         }
+        return Error::Ok;
+    }
+    if (strcasecmp(line, "$Pendant/Log") == 0) {  // the link's black box (LinkLog.h)
+        linklog_dump(channel);
         return Error::Ok;
     }
     if (strcasecmp(line, "$Pendant/Debug") == 0) {

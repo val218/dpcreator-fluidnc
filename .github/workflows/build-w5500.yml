@@ -4,7 +4,7 @@ on:
   push:
     # bt-decode: a copy of a released commit plus .github/backtrace.txt, to
     # decode a crash backtrace against that build (see the Decode step)
-    branches: [ fluidnc-4.1.1-w5500, bt-decode, flash16m, sd-absent, ram-web, spindle-isr, jobwait-progress, sd-lowram, rc1-ram ]
+    branches: [ fluidnc-4.1.1-w5500, bt-decode, flash16m, sd-absent, ram-web, spindle-isr, jobwait-progress, sd-lowram, rc1-ram, rc1-next ]
   workflow_dispatch:
     inputs:
       backtrace:
@@ -313,6 +313,18 @@ jobs:
           gh release create rc1-ram-test out/* --prerelease --target "$GITHUB_SHA" \
             --title "TEST R3.1 RC1 ($SHORT) - not for customers" \
             --notes "R3.1 release candidate 1 (dpCORE R3.1-rc1): ~36 KB internal RAM freed, at most 10 web connections, Prepare with all checks and the operator's Run (no automatic start), pinned libraries, dpc.local / dpCORE names. R3: r3-16m-firmware.bin at 0x10000 over USB."
+
+      - name: TEMP publish test build "rc1-next-test"
+        if: github.ref == 'refs/heads/rc1-next' && hashFiles('.github/backtrace.txt') == ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          SHORT=$(git rev-parse --short HEAD)
+          echo "$SHORT $(git log -1 --format=%s)" > out/version.txt
+          gh release delete rc1-next-test -y --cleanup-tag || true
+          gh release create rc1-next-test out/* --prerelease --target "$GITHUB_SHA" \
+            --title "TEST R3.1 RC1 next after the soak ($SHORT) - not for customers" \
+            --notes "After the 20 Dec soak build (769b106): SD card probed before the driver (a hung card fails in about 1 s, never freezes the R3), pendant link black box (\$Pendant/Log). R3: r3-16m-firmware.bin at 0x10000 over USB."
 
       - name: Publish as release "w5500-latest"
         if: github.ref == 'refs/heads/fluidnc-4.1.1-w5500'

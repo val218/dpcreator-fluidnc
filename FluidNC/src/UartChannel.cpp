@@ -2,6 +2,7 @@
 // Use of this source code is governed by a GPLv3 license that can be found in the LICENSE file.
 
 #include "UartChannel.h"
+#include "LinkLog.h"  // the pendant link black box
 #include "Driver/Console.h"
 #include "Machine/MachineConfig.h"  // config
 #include "Serial.h"                 // allChannels
@@ -201,6 +202,9 @@ size_t UartChannel::write(const uint8_t* buffer, size_t length) {
     }
     _last_tx_ms = millis();
     std::lock_guard<std::recursive_mutex> lock(_write_mx);  // the whole line, not 80-byte pieces of it
+    if (_rt_guard && length && buffer[0] != '<') {
+        linklog_add("OUT", reinterpret_cast<const char*>(buffer), length);  // the pendant's black box (not status reports)
+    }
     // Replace \n with \r\n
     if (_addCR) {
         size_t rem      = length;
@@ -285,6 +289,9 @@ bool UartChannel::lineComplete(char* line, char c) {
         _linelen        = _lineedit->finish();
         _line[_linelen] = '\0';
         strcpy(line, _line);
+        if (_rt_guard) {
+            linklog_add("IN", _line, _linelen);
+        }
         if (_trace) {
             std::string t = "[MSG:PND> ";
             t += _line;
@@ -315,11 +322,21 @@ int UartChannel::read() {
         if (noise) {
             // Drop the rest of the burst too: some of its bytes look like
             // realtime commands ('!', 0x18...).
+            if ((int32_t)(_quarantine_until - now) <= 0) {
+                char m[24];
+                int  n = snprintf(m, sizeof(m), "noise 0x%02x, 300 ms dropped", c & 0xff);
+                linklog_add("IN", m, n);
+            }
             _quarantine_until = now + 300;
         }
         if (noise || (int32_t)(_quarantine_until - now) > 0) {
             ++_rx_dropped;
             continue;
+        }
+        if (c == 0x18 || c == '!' || c == '~' || c >= 0x80) {  // realtime commands (not '?' / XON polls)
+            char m[12];
+            int  n = snprintf(m, sizeof(m), "RT 0x%02x", c & 0xff);
+            linklog_add("IN", m, n);
         }
         break;
     }

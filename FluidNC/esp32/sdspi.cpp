@@ -80,36 +80,40 @@ sdmmc_host_t  host_config = SDSPI_HOST_DEFAULT();
 sdmmc_card_t* card        = NULL;
 const char*   base_path   = "/sd";
 
-// The SPI bus and the card's chip select, kept for sd_free_card().
+// The SPI bus and the card's chip select, kept for sd_probe_card().
 static spi_host_device_t _spi_host = SPI2_HOST;
 static gpio_num_t        _cs       = GPIO_NUM_NC;
 
 // ---------------------------------------------------------------------------
-// A card that stays powered across a controller restart (a reset during a job,
-// a firmware update, an abort) can be left in the middle of a transfer: a
-// multi-block read still sending, or a write still busy. It then ignores the
-// reset command (CMD0) that starts identification, sdmmc_card_init() times out
-// (ESP_ERR_TIMEOUT, 0x107) and the card looked absent until the power was cut.
+// Probe the card before the IDF driver may start on it.
 //
-// sd_free_card() ends what the card is doing, as the SD specification allows
-// (SPI mode, 400 kHz, on its own device on the shared bus, holding the bus):
-//   1. CS low, clock 0xFF until MISO is no longer held low (a write finishing),
-//      at most 500 ms;
-//   2. a Stop Tran token (0xFD) for an unfinished multi-block write, and wait
-//      for busy again;
-//   3. CMD12 STOP_TRANSMISSION for a multi-block read still sending, and wait
-//      for its busy;
-//   4. CS high, at least 80 clocks;
-//   5. CMD0 GO_IDLE_STATE up to 5 times, until the card answers "idle" (0x01).
-// Run only after an identification failed: a card that answers is not touched.
+// sdmmc_card_init() spends seconds on a card that does not start: it retries
+// ACMD41 for about 3 s, and the mount tried it twice - on whichever task
+// asked (the protocol task at the first SD use after boot, the web server for
+// a file list). A card hung by a power dip (bench, 20 Dec 2026: the R3 kept
+// powered over USB with the 24 V off - CMD0 answered, ACMD41 never ready, OCR
+// power-up bit 0) froze the R3 that way: "Stall: protocol task at
+// 'stats_save_if_due (SD)'", and every pendant command waited behind it.
+//
+// sd_probe_card() does the start of the identification by hand at 400 kHz,
+// on its own device on the shared bus, taking the bus only for each command
+// (the W5500 keeps running between them):
+//   - CMD0 up to 3 times. No answer: free a card left mid-transfer (wait out a
+//     busy write, Stop Tran token, CMD12), 80 clocks, CMD0 again. Still no
+//     answer: no card - in a few ms instead of two driver timeouts.
+//   - CMD8, then ACMD41 for up to 1 s (the SD specification's limit for a
+//     card to finish powering up). Not ready by then: the card is hung, and
+//     only switching its power off frees it - said once in the log, and the
+//     mount fails at once instead of after seconds.
+//   - Ready: the driver identifies it as usual (it starts again with CMD0).
 // ---------------------------------------------------------------------------
 namespace {
 struct RawSpi {
-    spi_device_handle_t dev = nullptr;
-    uint8_t*            tx  = nullptr;
-    uint8_t*            rx  = nullptr;
+    spi_device_handle_t dev  = nullptr;
+    uint8_t*            tx   = nullptr;
+    uint8_t*            rx   = nullptr;
     bool                held = false;
-    static constexpr int N  = 64;
+    static constexpr int N   = 64;
 
     bool open() {
         spi_device_interface_config_t c = {};
@@ -123,21 +127,35 @@ struct RawSpi {
         }
         tx = static_cast<uint8_t*>(heap_caps_malloc(N, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL));
         rx = static_cast<uint8_t*>(heap_caps_malloc(N, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL));
-        if (!tx || !rx || spi_device_acquire_bus(dev, portMAX_DELAY) != ESP_OK) {
+        if (!tx || !rx) {
             close();
             return false;
         }
-        held = true;
         return true;
     }
     void close() {
-        if (dev) {
-            if (held) spi_device_release_bus(dev);
-            spi_bus_remove_device(dev);
-        }
+        end();
+        if (dev) spi_bus_remove_device(dev);
         heap_caps_free(tx);
         heap_caps_free(rx);
-        dev = nullptr, tx = rx = nullptr, held = false;
+        dev = nullptr, tx = rx = nullptr;
+    }
+    // Take the bus and select the card / deselect it and give the bus back.
+    bool begin() {
+        if (!held) {
+            if (spi_device_acquire_bus(dev, portMAX_DELAY) != ESP_OK) return false;
+            held = true;
+        }
+        gpio_set_level(_cs, 0);
+        xfer(nullptr, 1);
+        return true;
+    }
+    void end() {
+        if (!held) return;
+        gpio_set_level(_cs, 1);
+        xfer(nullptr, 2);  // the card lets go of MISO only on a clock after CS goes high
+        spi_device_release_bus(dev);
+        held = false;
     }
     // Send n bytes (n <= N) from out, or 0xFF when out is null; read into rx.
     bool xfer(const uint8_t* out, int n) {
@@ -150,8 +168,8 @@ struct RawSpi {
     }
     // Clock 0xFF until the card stops holding MISO low (busy), or the time is up.
     bool wait_not_busy(int64_t us) {
-        int64_t end = esp_timer_get_time() + us;
-        while (esp_timer_get_time() < end) {
+        int64_t end_us = esp_timer_get_time() + us;
+        while (esp_timer_get_time() < end_us) {
             if (!xfer(nullptr, 8)) return false;
             if (rx[7] == 0xFF) return true;
         }
@@ -174,80 +192,75 @@ struct RawSpi {
         }
         return 0xFF;
     }
+    uint8_t go_idle() {  // CMD0 up to 3 times
+        uint8_t r = 0xFF;
+        for (int i = 0; i < 3 && r != 0x01; i++) {
+            if (!begin()) return 0xFF;
+            r = cmd(0, 0x95);
+            end();
+        }
+        return r;
+    }
 };
 }  // namespace
 
-// true: the card answered CMD0 with "idle" - identification can start over.
-static bool sd_free_card() {
-    if (_cs == GPIO_NUM_NC) return false;
+enum class SdProbe { Ready, NoCard, Hung, NoBus };
+
+static SdProbe sd_probe_card() {
+    if (_cs == GPIO_NUM_NC) return SdProbe::NoBus;
     RawSpi s;
-    if (!s.open()) {
-        log_debug("SD card: could not take the SPI bus to free the card");
-        return false;
-    }
-    bool idle = false;
-    gpio_set_level(_cs, 0);
-    bool    was_busy = !s.wait_not_busy(500 * 1000);  // 1. a write finishing
-    uint8_t stop     = 0xFD;
-    s.xfer(&stop, 1);                                 // 2. end a multi-block write
-    s.xfer(nullptr, 1);
-    s.wait_not_busy(500 * 1000);
-    uint8_t r12 = s.cmd(12, 0x61);                    // 3. end a multi-block read
-    s.wait_not_busy(500 * 1000);
-    gpio_set_level(_cs, 1);
-    for (int i = 0; i < 2; i++) s.xfer(nullptr, 10);  // 4. 160 clocks with CS high
-    uint8_t r0 = 0xFF;
-    for (int tries = 0; tries < 5 && !idle; tries++) {  // 5. reset into SPI idle
-        gpio_set_level(_cs, 0);
-        s.xfer(nullptr, 1);
-        r0   = s.cmd(0, 0x95);
-        idle = r0 == 0x01;
-        gpio_set_level(_cs, 1);
-        s.xfer(nullptr, 2);
-        if (!idle) vTaskDelay(pdMS_TO_TICKS(10));
-    }
-    log_info("SD card: freed it (" << (was_busy ? "was busy, " : "") << "CMD12 " << to_hex(r12) << ", CMD0 " << to_hex(r0)
-                                     << (idle ? ": idle" : ": no answer") << ")");
-    if (idle) {
-        // Diagnostic (R3.1 bench, Dec 2026): the card answers CMD0 here, yet
-        // sdmmc_card_init() still timed out. Walk the identification by hand
-        // at 400 kHz and log each answer, to see which step the card refuses.
-        uint8_t  r7[4] = { 0 }, ocr[4] = { 0 };
-        gpio_set_level(_cs, 0);
-        s.xfer(nullptr, 1);
-        uint8_t r8 = s.cmd(8, 0x87, 0x1AA, 4, r7);
-        gpio_set_level(_cs, 1);
-        s.xfer(nullptr, 1);
-        int64_t t0 = esp_timer_get_time();
-        int     tries = 0;
-        uint8_t r41 = 0xFF, r55 = 0xFF;
-        while (esp_timer_get_time() - t0 < 2000 * 1000) {
-            ++tries;
-            gpio_set_level(_cs, 0);
+    if (!s.open()) return SdProbe::NoBus;
+    for (int i = 0; i < 2; i++) s.xfer(nullptr, 10);  // 160 clocks, CS high: into SPI mode
+    uint8_t r0 = s.go_idle();
+    if (r0 != 0x01) {
+        // Free a card left mid-transfer by a restart (it stayed powered).
+        if (s.begin()) {
+            s.wait_not_busy(250 * 1000);  // a write finishing
+            uint8_t stop = 0xFD;          // end a multi-block write
+            s.xfer(&stop, 1);
             s.xfer(nullptr, 1);
-            r55 = s.cmd(55, 0x65);
-            r41 = s.cmd(41, 0x77, 0x40000000);
-            gpio_set_level(_cs, 1);
-            s.xfer(nullptr, 1);
-            if (r41 == 0x00) break;
-            vTaskDelay(pdMS_TO_TICKS(10));
+            s.wait_not_busy(250 * 1000);
+            s.cmd(12, 0x61);              // end a multi-block read
+            s.wait_not_busy(250 * 1000);
+            s.end();
         }
-        int     ms41 = int((esp_timer_get_time() - t0) / 1000);
-        gpio_set_level(_cs, 0);
-        s.xfer(nullptr, 1);
-        uint8_t r58 = s.cmd(58, 0xFD, 0, 4, ocr);
-        gpio_set_level(_cs, 1);
-        s.xfer(nullptr, 2);
-        char b[160];
-        snprintf(b, sizeof(b),
-                 "SD card trace: CMD8 r1=%02x r7=%02x%02x%02x%02x, ACMD41 %s after %d tries / %d ms (CMD55 r1=%02x, last r1=%02x), "
-                 "CMD58 r1=%02x OCR=%02x%02x%02x%02x",
-                 r8, r7[0], r7[1], r7[2], r7[3], r41 == 0 ? "ready" : "NOT ready", tries, ms41, r55, r41, r58, ocr[0], ocr[1],
-                 ocr[2], ocr[3]);
-        log_info(b);
+        for (int i = 0; i < 2; i++) s.xfer(nullptr, 10);
+        r0 = s.go_idle();
+        if (r0 != 0x01) {
+            s.close();
+            return SdProbe::NoCard;
+        }
+    }
+    uint8_t r7[4] = { 0 };
+    uint8_t r8    = 0xFF;
+    if (s.begin()) {
+        r8 = s.cmd(8, 0x87, 0x1AA, 4, r7);
+        s.end();
+    }
+    // SD v2 (CMD8 accepted): ask for high capacity; v1 cards: plain ACMD41.
+    uint32_t arg   = (r8 & 0x04) ? 0 : 0x40000000;
+    uint8_t  crc41 = arg ? 0x77 : 0xE5;
+    int64_t  t0    = esp_timer_get_time();
+    uint8_t  r41   = 0xFF;
+    while (esp_timer_get_time() - t0 < 1000 * 1000) {
+        if (!s.begin()) break;
+        s.cmd(55, 0x65);
+        r41 = s.cmd(41, crc41, arg);
+        s.end();
+        if (r41 == 0x00) break;
+        vTaskDelay(pdMS_TO_TICKS(10));
     }
     s.close();
-    return idle;
+    if (r41 == 0x00) return SdProbe::Ready;
+    // MMC / very old cards refuse ACMD41 (illegal command): leave them to the driver.
+    if (r41 != 0xFF && (r41 & 0x04)) return SdProbe::Ready;
+    static bool said = false;
+    if (!said) {
+        said = true;
+        log_warn("SD card: it answers but does not start (CMD8 " << to_hex(r8) << ", ACMD41 " << to_hex(r41)
+                                                                   << " after 1 s) - only switching its power off frees it");
+    }
+    return SdProbe::Hung;
 }
 
 static void call_host_deinit(const sdmmc_host_t* host_config) {
@@ -284,7 +297,7 @@ bool sd_init_slot(uint32_t freq_hz, pinnum_t cs_pin, pinnum_t cd_pin, pinnum_t w
     slot_config         = SDSPI_DEVICE_CONFIG_DEFAULT();
     slot_config.host_id = static_cast<spi_host_device_t>(host_config.slot);
     slot_config.gpio_cs = gpio_num_t(cs_pin);
-    _spi_host           = slot_config.host_id;  // for sd_free_card()
+    _spi_host           = slot_config.host_id;  // for sd_probe_card()
     _cs                 = gpio_num_t(cs_pin);
     slot_config.gpio_cd = gpio_num_t(cd_pin);
     slot_config.gpio_wp = gpio_num_t(wp_pin);
@@ -354,35 +367,26 @@ std::error_code sd_mount(uint32_t max_files) {
     // board rather than reporting itself unusable.  Step out of the watchdog
     // for the duration and step back in afterwards.
     suspend_watchdog_for_task();
-    err = sdmmc_card_init(&host_config, card);
-    if (err != ESP_OK) {
-        // Some cards fail the first time after they are inserted, but then succeed,
-        // so we retry this step once.  Each attempt can take a long time on a card
-        // that answers badly, and mounting happens on whichever task asked for the
-        // card - including the watchdog-watched network task - so do not let the
-        // two attempts add up against the timeout.
-        //
-        // sdmmc_card_init() does not reset the clock when it starts.  If the
-        // first attempt got far enough to raise it to max_freq_khz and failed
-        // after that, the retry would identify the card at full speed, which
-        // is what this function avoids, and the retry is the attempt that
-        // matters for a card that answers badly.
-        if ((err = host_config.set_card_clk(host_config.slot, probe_khz)) == ESP_OK) {
+    switch (sd_probe_card()) {
+        case SdProbe::NoCard:
+            err = ESP_ERR_NOT_FOUND;  // no answer at all: no card (in ms, not two driver timeouts)
+            break;
+        case SdProbe::Hung:
+            err = ESP_ERR_TIMEOUT;  // answers but never starts: the driver would only time out again
+            break;
+        default:  // Ready (or the probe could not run): the driver identifies it
             err = sdmmc_card_init(&host_config, card);
-        } else {
-            log_debug("spi_set_card_clk failed before retry");
-        }
-    }
-    if (err == ESP_ERR_TIMEOUT || err == ESP_ERR_INVALID_RESPONSE || err == ESP_ERR_INVALID_CRC) {
-        // A card that does not answer at all after two tries: most often one
-        // left mid-transfer by a restart while it stayed powered (it answered
-        // again only after a power cycle). Free it and identify it once more.
-        // An empty slot costs these few hundred ms only when a mount is tried.
-        log_info("SD card: not answering (" << to_hex(err) << ") - freeing it and trying again");
-        if (sd_free_card() && host_config.set_card_clk(host_config.slot, probe_khz) == ESP_OK) {
-            err = sdmmc_card_init(&host_config, card);
-            if (err == ESP_OK) log_info("SD card: found after freeing it - no power cycle needed");
-        }
+            if (err != ESP_OK) {
+                // Some cards fail the first time after they are inserted, but then
+                // succeed, so retry once, at the identification clock again
+                // (sdmmc_card_init() does not reset it).
+                if ((err = host_config.set_card_clk(host_config.slot, probe_khz)) == ESP_OK) {
+                    err = sdmmc_card_init(&host_config, card);
+                } else {
+                    log_debug("spi_set_card_clk failed before retry");
+                }
+            }
+            break;
     }
     resume_watchdog_for_task();
     CHECK_EXECUTE_RESULT(err, "sdmmc_card_init failed");
