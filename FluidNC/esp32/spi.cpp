@@ -10,10 +10,48 @@
 #include <sdkconfig.h>
 #include <esp_idf_version.h>
 #include <soc/soc_caps.h>  // SOC_CPU_CORES_NUM
+#include <freertos/FreeRTOS.h>
+#include <freertos/task.h>
+#include <freertos/semphr.h>
 
 #ifdef CONFIG_IDF_TARGET_ESP32S3
 #    define HSPI_HOST SPI2_HOST
 #endif
+
+// Start the bus with its interrupt on core 0, from a task on core 0.
+// Called from setup() on core 1 with isr_cpu_id = core 0, spi_bus_initialize()
+// had the interrupt allocated through the IPC task on core 0 (esp_ipc_call),
+// whose stack is ~1 KB: the 20 Dec soak showed ipc0 with 72 bytes left, and
+// two boot-time panics that night decoded to an interrupt entry inside a heap
+// call. The UARTs are started the same way (fnc_uart.cpp, init_uart_on_core).
+namespace {
+struct SpiStart {
+    spi_bus_config_t  cfg;
+    bool              dma;
+    bool              ok;
+    SemaphoreHandle_t done;
+};
+void spi_start_task(void* arg) {
+    auto* a = static_cast<SpiStart*>(arg);
+    a->ok   = !spi_bus_initialize(HSPI_HOST, &a->cfg, a->dma ? SPI_DMA_CH_AUTO : SPI_DMA_DISABLED);
+    xSemaphoreGive(a->done);
+    vTaskDelete(NULL);
+}
+bool spi_bus_start(const spi_bus_config_t& cfg, bool dma) {
+#if SOC_CPU_CORES_NUM > 1
+    if (xPortGetCoreID() != 0) {
+        SpiStart a { cfg, dma, false, xSemaphoreCreateBinary() };
+        if (a.done && xTaskCreatePinnedToCore(spi_start_task, "spi_init", 4096, &a, 5, NULL, 0) == pdPASS) {
+            xSemaphoreTake(a.done, portMAX_DELAY);
+            vSemaphoreDelete(a.done);
+            return a.ok;
+        }
+        if (a.done) vSemaphoreDelete(a.done);
+    }
+#endif
+    return !spi_bus_initialize(HSPI_HOST, &cfg, dma ? SPI_DMA_CH_AUTO : SPI_DMA_DISABLED);
+}
+}  // namespace
 
 // cppcheck-suppress unusedFunction
 bool spi_init_bus(pinnum_t sck_pin, pinnum_t miso_pin, pinnum_t mosi_pin, bool dma, int8_t sck_drive_strength, int8_t mosi_drive_strength) {
@@ -61,7 +99,7 @@ bool spi_init_bus(pinnum_t sck_pin, pinnum_t miso_pin, pinnum_t mosi_pin, bool d
 #endif
 
     // Depends on the chip variant
-    bool ok = !spi_bus_initialize(HSPI_HOST, &bus_cfg, dma ? SPI_DMA_CH_AUTO : SPI_DMA_DISABLED);
+    bool ok = spi_bus_start(bus_cfg, dma);
     if (ok) {
         if (sck_drive_strength != -1) {
             gpio_drive_strength(sck_pin, sck_drive_strength);
