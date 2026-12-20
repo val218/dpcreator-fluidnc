@@ -11,6 +11,7 @@
 #include "Health.h"                // Health::poll()
 #include "FwUpdate.h"
 #include "Protocol.h"
+#include "ToolLib.h"
 #include "MotionStats.h"
 #include "Automation.h"
 #include "Event.h"
@@ -690,6 +691,8 @@ void protocol_main_loop() {
         recov_poll();  // job recovery: progress record, restart scans
         wd_mark(WD_PROTO, "stats_save_if_due (SD)");
         stats_save_if_due();  // hour counters to the SD card now and then
+        wd_mark(WD_PROTO, "toollib_poll (SD)");
+        toollib_poll();  // the tool list, once after boot
         wd_mark(WD_PROTO, "main loop");
 
         // check to see if we should disable the stepper drivers

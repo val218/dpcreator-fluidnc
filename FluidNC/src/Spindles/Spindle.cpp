@@ -5,6 +5,8 @@
     A Base class for spindles and spindle like things such as lasers
 */
 #include "Spindle.h"
+#include "../ToolLib.h"
+#include <strings.h>
 
 #include "System.h"  //sys.spindle_speed_ovr
 
@@ -45,7 +47,19 @@ namespace Spindles {
         // spindle whose tool number is closest to and below the new tool number,
         // among the spindles without a tools: list.
         Spindle* candidate = nullptr;
+        // dpCREATOR: a tool in the SD tool list belongs to the spindle it names
+        if (const char* listed = toollib_spindle_for(new_tool)) {
+            for (auto s : spindles) {
+                if (strcasecmp(s->name(), listed) == 0) {
+                    candidate = s;
+                    break;
+                }
+            }
+        }
         for (auto s : spindles) {
+            if (candidate) {
+                break;
+            }
             if (s->ownsTool(new_tool)) {
                 candidate = s;
                 break;

@@ -12,6 +12,7 @@
 #include "Rewind.h"
 #include "Stats.h"
 #include "MacroLib.h"
+#include "ToolLib.h"
 #include "PendantLink.h"   // $Pendant/Status
 #include "Teach.h"         // $Teach/..., $Pendant/Point
 #include "Camera.h"        // $Camera, $Camera/Aim
@@ -616,7 +617,7 @@ static Error go_to_sleep(const char* value, AuthenticationLevel auth_level, Chan
 // The chip ID identifies the board (WebUI licence installs from dpcreator.eu);
 // api is the level of the dpCREATOR commands this firmware has, so a WebUI can
 // tell when it is older than the firmware.
-static constexpr int DPC_API_LEVEL = 11;  // 2: $Spindle, spindle tools:/offset_mm; 3: compact pendant previews (VZ2); 4: $Measure/Save; 5: $VFD/State, $Modbus/Read|Write|Raw|Scan; 6: $Update/List, /dpc/update; 7: |H: homed since boot, $Homed fixed; 8: $Health, $Health/Job, $Health/Clear, |HC:; 9: $SD/Mount (no SD card: SD access fails at once until then); 10: Prepare checks - the pendant gets VZR (ready) / VZF (failed), a job starts only prepared, no VZJ; 11: soft stop - realtime 0x8B / $Job/Stop (hold, then reset: no alarm, position kept)
+static constexpr int DPC_API_LEVEL = 12;  // 2: $Spindle, spindle tools:/offset_mm; 3: compact pendant previews (VZ2); 4: $Measure/Save; 5: $VFD/State, $Modbus/Read|Write|Raw|Scan; 6: $Update/List, /dpc/update; 7: |H: homed since boot, $Homed fixed; 8: $Health, $Health/Job, $Health/Clear, |HC:; 9: $SD/Mount (no SD card: SD access fails at once until then); 10: Prepare checks - the pendant gets VZR (ready) / VZF (failed), a job starts only prepared, no VZJ; 11: soft stop - realtime 0x8B / $Job/Stop (hold, then reset: no alarm, position kept); 12: SD tool list - $Tools/List, $Tools/Reload, a listed tool selects its own spindle
 // $Homed -> [MSG:HomedAxes:<axes homed since boot, as |H:>:of=<axes that home>]
 // The WebUI asks after connecting: machine positions only mean "where on the
 // bed" once the axes have homed. (The live [MSG:Homed:..] only comes at the end
@@ -1685,6 +1686,10 @@ Error execute_line(const char* line, Channel& channel, AuthenticationLevel auth_
             }
             return execute_line(runLine.c_str(), channel, auth_level, on_protocol_task);
         }
+    }
+    // Tool list (SD): $Tools/List, $Tools/Reload
+    if (toollib_command(line, channel)) {
+        return Error::Ok;
     }
     // Job history / hour counters
     if (stats_command(line, channel)) {
