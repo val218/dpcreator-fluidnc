@@ -15,6 +15,7 @@ namespace Pins {
         PinAttributes _attributes;
         bool          _value = false;      // an output's state
         InputPin*     _input = nullptr;    // an input's InputPin, kept up to date by the expander's pin events
+        int32_t       _hold  = -1;         // :hold (0) / :hold=S (1..65534 s): an IO16 1.3+ output keeps its state; -1 none
 
     public:
         ChannelPinDetail(UartChannel* channel, pinnum_t index, const PinOptionsParser& options);

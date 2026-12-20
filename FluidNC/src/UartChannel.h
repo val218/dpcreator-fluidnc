@@ -63,6 +63,7 @@ private:
 
     objnum_t         _num = 0;
     std::string      _expander_id;          // the ID reply of an expander on this channel, "" if none
+    uint32_t         _rptLastMs = 0, _rptMaxGap = 0, _rptGaps1s = 0;
     ExpanderMonitor* _monitor = nullptr;    // a dpCREATOR IO expander's live state
 
 public:
@@ -123,6 +124,14 @@ public:
     objnum_t           num() const { return _num; }
     const std::string& expander_id() const { return _expander_id; }
     ExpanderMonitor*   monitor() { return _monitor; }
+    // A dpCREATOR IO16 at this firmware version or newer ("dpCREATOR IO16 v1.3.0")
+    bool expanderAtLeast(int major, int minor, int patch) const;
+    // Status reports to a monitored expander: the longest gap between two (ms),
+    // since the last call with reset, and how many gaps of 1 s or more since boot.
+    // An IO16 1.3+ switches its outputs off after 1 s without one.
+    uint32_t reportGapMax(bool reset);
+    uint32_t reportGaps1s() const { return _rptGaps1s; }
+    void     autoReport() override;
     bool               expanderFrame(uint32_t cp) override;
     void               startMonitor();  // [EXP:MON=1] to a dpCREATOR IO expander
     void               requestState();  // [EXP:STATE]: one frame now

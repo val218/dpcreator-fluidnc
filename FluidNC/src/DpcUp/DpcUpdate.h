@@ -35,6 +35,8 @@ class Channel;
 namespace DpcUpdate {
     // execute_line(): a [DPC:...] line from a UART device; true = handled
     bool deviceLine(const char* line, Channel& from);
+    // A field of the last HELLO from the device on that port ("uart0", "uart0.slave"); "" if none
+    std::string helloField(const std::string& port, const char* key);
     // execute_line(): refused while an update runs (motion lock); true = refuse
     bool motionLocked(const char* line);
     bool busy();  // an update runs

@@ -17,6 +17,7 @@
 //
 //   $Expander/Bootloader ($EXPB)  firmware update through the R3, see below
 #include "ExpanderMonitor.h"
+#include "DpcUp/DpcUpdate.h"  // the slave's HELLO (id, fw)
 #include "UartChannel.h"
 #include "Settings.h"
 #include "Logging.h"
@@ -114,7 +115,14 @@ namespace {
             }
             any = true;
             if (auto m = ch->monitor()) {
-                auto line = m->stateLine(now);
+                // the slave's id and firmware from its DPC-UP HELLO (role=slave)
+                std::string port = "uart" + std::to_string(ch->uart_num()) + ".slave";
+                std::string sid  = DpcUpdate::helloField(port, "id");
+                std::string sfw  = DpcUpdate::helloField(port, "fw");
+                if (!sid.empty() && !sfw.empty()) sid += " v" + sfw;
+                // status reports to it: the longest gap since the last $EXP, and gaps of 1 s+
+                std::string extra = ",RPTGAP=" + std::to_string(ch->reportGapMax(true)) + ",RPTGAP1S=" + std::to_string(ch->reportGaps1s());
+                auto line = m->stateLine(now, sid, extra);
                 line.pop_back();  // LogStream adds the closing ']' to a line that starts with '['
                 log_stream(out, line);
                 ch->requestState();  // so the next status report is fresh

@@ -24,6 +24,19 @@ namespace Pins {
                 _name += ":low";
             } else if (opt.is("high")) {
                 // Default: Active HIGH.
+            } else if (opt.is("hold")) {
+                // dpCREATOR IO16 1.3+: this output keeps its state when the status
+                // reports stop (contracts r3-io16.md); hold=S for S seconds (1..65534)
+                if (opt.value().empty()) {
+                    _hold = 0;
+                    _name += ":hold";
+                } else {
+                    int32_t v = opt.iValue();
+                    if (v >= 1 && v <= 65534) {
+                        _hold = v;
+                        _name += ":hold=" + std::to_string(v);
+                    }
+                }
             }
         }
     }
@@ -79,6 +92,10 @@ namespace Pins {
         }
         if (_attributes.has(Pins::PinAttributes::ActiveLow)) {
             s += ",low";
+        }
+        // only an IO16 1.3.0+ knows it; stock expanders NAK unknown options
+        if (_hold >= 0 && !_attributes.has(Pins::PinAttributes::Input) && _channel->expanderAtLeast(1, 3, 0)) {
+            s += _hold ? ",hold=" + std::to_string(_hold) : std::string(",hold");
         }
 
         // The second parameter is used to maintain a list of pin values in the Channel

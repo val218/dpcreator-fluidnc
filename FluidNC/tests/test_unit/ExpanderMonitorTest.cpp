@@ -64,8 +64,8 @@ TEST(ExpanderMonitor, GoesOfflineAfterThreeSeconds) {
 TEST(ExpanderMonitor, NotAFrame) {
     ExpanderMonitor m(2, "x");
     EXPECT_FALSE(ExpanderMonitor::isFrame(0x9FFF));
-    EXPECT_FALSE(ExpanderMonitor::isFrame(0xA500));
-    EXPECT_TRUE(ExpanderMonitor::isFrame(0xA4FF));
+    EXPECT_FALSE(ExpanderMonitor::isFrame(0xAC00));  // indexes 0..11 (with a slave IO16)
+    EXPECT_TRUE(ExpanderMonitor::isFrame(0xABFF));
     EXPECT_FALSE(m.feed(0x140, 0));
 }
 
@@ -98,4 +98,51 @@ TEST(ExpanderMonitor, PinId) {
     EXPECT_FALSE(expander_pin_id("uart_channel.3", id));
     EXPECT_FALSE(expander_pin_id("uart_channel2.x", id));
     EXPECT_FALSE(expander_pin_id(nullptr, id));
+}
+
+// IO16 fw 1.2+: a faults byte (index 5) and a slave (6..11), sent 0 1 2 3 5 6 7 8 9 10 11 4
+namespace {
+    void frame12(ExpanderMonitor& m, const uint8_t b[12], uint32_t now) {
+        static const int order[12] = { 0, 1, 2, 3, 5, 6, 7, 8, 9, 10, 11, 4 };
+        for (int i : order) {
+            m.feed(0xA000 + (uint32_t(i) << 8) + b[i], now);
+        }
+    }
+}
+
+TEST(ExpanderMonitor, FaultsByteNoSlave) {
+    ExpanderMonitor m(2, "dpCREATOR IO16 v1.2.0");
+    m.feed(0xA0A1, 0); m.feed(0xA100, 0); m.feed(0xA203, 0); m.feed(0xA300, 0); m.feed(0xA504, 0);
+    EXPECT_TRUE(m.feed(0xA407, 0));
+    EXPECT_EQ(m.faults(), 4);
+    EXPECT_EQ(m.field(10), "2,00A1,0003,07,04");
+    EXPECT_EQ(m.stateLine(10), "[EXP:2,ID=dpCREATOR IO16 v1.2.0,IN=00A1,OUT=0003,FLAGS=07,FAULT=04]");
+}
+
+TEST(ExpanderMonitor, SlaveAnswering) {
+    ExpanderMonitor m(2, "dpCREATOR IO16 v1.2.0");
+    const uint8_t b[12] = { 0x01, 0x00, 0x02, 0x00, 0xC7, 0x00, 0x10, 0x20, 0x30, 0x40, 0x00, 0x07 };
+    frame12(m, b, 0);
+    EXPECT_EQ(m.slave(), 2);
+    EXPECT_EQ(m.field(10), "2,0001,0002,C7,00/2010,4030,07,00");
+    EXPECT_EQ(m.stateLine(10, "0039003A3433510A37363833 v1.2.0", ",RPTGAP=40,RPTGAP1S=0"),
+              "[EXP:2,ID=dpCREATOR IO16 v1.2.0,IN=0001,OUT=0002,FLAGS=C7,FAULT=00,SLAVE=0039003A3433510A37363833 v1.2.0,"
+              "SIN=2010,SOUT=4030,SFLAGS=07,SFAULT=00,RPTGAP=40,RPTGAP1S=0]");
+}
+
+TEST(ExpanderMonitor, SlaveDetectedNotAnswering) {
+    ExpanderMonitor m(2, "x");
+    m.feed(0xA000, 0); m.feed(0xA100, 0); m.feed(0xA200, 0); m.feed(0xA300, 0); m.feed(0xA500, 0);
+    EXPECT_TRUE(m.feed(0xA447, 0));  // bit6 set, bit7 clear
+    EXPECT_EQ(m.slave(), 1);
+    EXPECT_EQ(m.field(10), "2,0000,0000,47,00/-");
+    EXPECT_EQ(m.stateLine(10), "[EXP:2,ID=x,IN=0000,OUT=0000,FLAGS=47,FAULT=00,SLAVE=?,SOFFLINE]");
+}
+
+TEST(ExpanderMonitor, SlaveFrameWithLostByteIsSkipped) {
+    ExpanderMonitor m(2, "x");
+    m.feed(0xA000, 0); m.feed(0xA100, 0); m.feed(0xA200, 0); m.feed(0xA300, 0);
+    m.feed(0xA600, 0);  // slave bytes 7..11 missing
+    EXPECT_FALSE(m.feed(0xA4C7, 0));
+    EXPECT_FALSE(m.valid());
 }

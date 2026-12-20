@@ -172,6 +172,47 @@ bool UartChannel::expanderFrame(uint32_t cp) {
     return true;
 }
 
+bool UartChannel::expanderAtLeast(int major, int minor, int patch) const {
+    if (_expander_id.compare(0, sizeof(dpcreator_io_prefix) - 1, dpcreator_io_prefix) != 0) {
+        return false;
+    }
+    auto v = _expander_id.find(" v");
+    if (v == std::string::npos) {
+        return false;
+    }
+    int a = 0, b = 0, c = 0;
+    if (sscanf(_expander_id.c_str() + v + 2, "%d.%d.%d", &a, &b, &c) < 2) {
+        return false;
+    }
+    if (a != major) return a > major;
+    if (b != minor) return b > minor;
+    return c >= patch;
+}
+
+void UartChannel::autoReport() {
+    if (!_monitor) {
+        Channel::autoReport();
+        return;
+    }
+    TickType_t before = _lastReportTick;
+    Channel::autoReport();
+    if (_lastReportTick != before) {  // a status report went to the expander
+        uint32_t now = millis();
+        if (_rptLastMs) {
+            uint32_t gap = now - _rptLastMs;
+            if (gap > _rptMaxGap) _rptMaxGap = gap;
+            if (gap >= 1000) ++_rptGaps1s;
+        }
+        _rptLastMs = now;
+    }
+}
+
+uint32_t UartChannel::reportGapMax(bool reset) {
+    uint32_t g = _rptMaxGap;
+    if (reset) _rptMaxGap = 0;
+    return g;
+}
+
 void UartChannel::requestState() {
     if (_monitor) {
         out("STATE", "EXP:");

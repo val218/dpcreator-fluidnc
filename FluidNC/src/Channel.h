@@ -227,7 +227,7 @@ public:
     // be a realtime character.
     virtual bool realtimeOkay(char c) { return true; }
 
-    // A dpCREATOR IO expander's live-monitor codepoint (0xA000-0xA4FF, see
+    // A dpCREATOR IO expander's live-monitor codepoint (0xA000-0xABFF, see
     // ExpanderMonitor.h).  Returns false when this channel does not monitor one.
     virtual bool expanderFrame(uint32_t cp) { return false; }
 

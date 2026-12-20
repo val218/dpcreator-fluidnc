@@ -562,6 +562,11 @@ namespace DpcUpdate {
     // ==================================================================== public
     bool busy() { return _busy; }
 
+    std::string helloField(const std::string& port, const char* key) {
+        std::string f;
+        return devFields(port, f) ? field(f, key) : std::string();
+    }
+
     bool deviceLine(const char* line, Channel& from) {
         UartChannel* ch = asUart(from);
         if (!ch) {
