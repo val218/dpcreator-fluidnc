@@ -12,7 +12,7 @@ struct RestartRec {
     uint32_t seq;      // boot number (counts up, survives power off)
     uint32_t ran_s;    // how long the previous run lasted (0: unknown, e.g. after power off)
     uint32_t pc;       // crash: where
-    uint32_t bt[8];    // crash: backtrace (nbt entries)
+    uint32_t bt[16];   // crash: backtrace (nbt entries; 8 hid the caller of the 20 Dec boot panics)
     uint8_t  nbt;
     uint8_t  crash;    // 1: panic / watchdog
     uint8_t  unread;   // 1: a crash not yet acknowledged with $Crash/Clear

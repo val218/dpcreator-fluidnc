@@ -5,6 +5,7 @@
 #include "Driver/fluidnc_gpio.h"
 
 #include "driver/spi_common.h"
+#include "driver/spi_master.h"
 #include "Config.h"
 
 #include <sdkconfig.h>
@@ -33,7 +34,31 @@ struct SpiStart {
 };
 void spi_start_task(void* arg) {
     auto* a = static_cast<SpiStart*>(arg);
-    a->ok   = !spi_bus_initialize(HSPI_HOST, &a->cfg, a->dma ? SPI_DMA_CH_AUTO : SPI_DMA_DISABLED);
+#if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 2, 0)
+    // Already on core 0: "this core". A named core makes the IDF SPI driver
+    // allocate the interrupt through esp_ipc_call_blocking() - inside the 1 KB
+    // IPC task even when it is this same core. Decoded crash on 1ff9175
+    // (boot #119): esp_intr_alloc -> heap_caps_malloc -> an interrupt entry,
+    // with ipc0 at 72 bytes of stack left. AUTO allocates it here (4 KB stack),
+    // on this core: the interrupt still runs on core 0.
+    a->cfg.isr_cpu_id = ESP_INTR_CPU_AFFINITY_AUTO;
+#endif
+    a->ok = !spi_bus_initialize(HSPI_HOST, &a->cfg, a->dma ? SPI_DMA_CH_AUTO : SPI_DMA_DISABLED);
+    if (a->ok) {
+        // The IDF allocates the bus interrupt when the first device is added
+        // (spi_master_init_driver), on the core of the task that adds it. A
+        // placeholder device added here, on core 0, sets it up now, in this
+        // task; the SD card and the W5500, added later from core 1, use it as
+        // it is. The placeholder stays (one of the bus's 6 device slots, no
+        // chip select, never used): removing the last device could free the
+        // driver and its interrupt again.
+        static spi_device_handle_t keep = nullptr;
+        spi_device_interface_config_t d = {};
+        d.clock_speed_hz                = 1000 * 1000;
+        d.spics_io_num                  = -1;
+        d.queue_size                    = 1;
+        spi_bus_add_device(HSPI_HOST, &d, &keep);
+    }
     xSemaphoreGive(a->done);
     vTaskDelete(NULL);
 }

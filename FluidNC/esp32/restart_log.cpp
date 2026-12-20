@@ -61,7 +61,7 @@ void restart_log_boot() {
         backtrace_t bt;
         if (backtrace_get(&bt)) {
             r.pc  = bt.pc;
-            r.nbt = uint8_t(bt.num_addresses < 8 ? bt.num_addresses : 8);
+            r.nbt = uint8_t(bt.num_addresses < 16 ? bt.num_addresses : 16);
             for (int i = 0; i < r.nbt; i++) {
                 r.bt[i] = bt.addresses[i];
             }
