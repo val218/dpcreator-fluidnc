@@ -397,6 +397,17 @@ static bool changes_files(WebRequestMethodComposite m) {
 static void refuse_locked(AsyncWebServerRequest* request) {
     request->send(423, "text/plain", FILES_LOCKED_MSG);
 }
+static void refuse_protected(AsyncWebServerRequest* request) {
+    request->send(423, "text/plain", FILE_PROTECTED_MSG);
+}
+// The Destination of a MOVE / COPY, as a path on this volume ("" = none)
+static std::string dav_destination(AsyncWebServerRequest* request, const String& url) {
+    if (!request->hasHeader("Destination")) return "";
+    std::string d = request->header("Destination").c_str();
+    size_t      at = d.find(url.c_str());
+    if (at == std::string::npos) return "";
+    return d.substr(at + url.length());
+}
 
 void WebDAV::handleRequest(AsyncWebServerRequest* request) {
     // Check if handleBody already did the work
@@ -421,6 +432,15 @@ void WebDAV::handleRequest(AsyncWebServerRequest* request) {
 
     if (changes_files(request->method()) && files_locked()) {
         return refuse_locked(request);
+    }
+    // the file of an interrupted job: no delete, move or overwrite (source and target)
+    if (_url == "/sd" && changes_files(request->method())) {
+        std::string src = request->url().substring(_url.length()).c_str();
+        std::string dst = dav_destination(request, _url);
+        bool        src_changes = request->method() != HTTP_COPY && request->method() != HTTP_PROPPATCH;
+        if ((src_changes && file_protected(src)) || (!dst.empty() && file_protected(dst))) {
+            return refuse_protected(request);
+        }
     }
 
     // parse the url to a proper path
@@ -538,6 +558,9 @@ void WebDAV::handleBody(AsyncWebServerRequest* request, unsigned char* data, siz
 
             if (files_locked()) {
                 return refuse_locked(request);
+            }
+            if (_url == "/sd" && file_protected(path.string())) {
+                return refuse_protected(request);
             }
             if (rejectMacMetadata(request, path)) {
                 return request->send(403);

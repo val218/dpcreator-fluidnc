@@ -424,6 +424,10 @@ static Error deleteObject(const Volume& fs, const char* name, Channel& out) {
         log_error_to(out, "Will not delete everything");
         return Error::InvalidValue;
     }
+    if (&fs == &SD && file_protected(name)) {
+        log_error_to(out, FILE_PROTECTED_MSG);
+        return Error::IdleError;
+    }
     try {
         FluidPath fpath { name, fs };
         if (stdfs::is_directory(fpath)) {
@@ -615,6 +619,10 @@ static Error renameObject(const Volume& fs, const char* parameter, Authenticatio
     string_util::split_prefix(opath, ipath, '>');
     if (opath.empty()) {
         return Error::InvalidValue;
+    }
+    if (&fs == &SD && (file_protected(std::string(ipath)) || file_protected(std::string(opath)))) {
+        log_error_to(out, FILE_PROTECTED_MSG);
+        return Error::IdleError;
     }
     try {
         FluidPath inPath { ipath, fs };

@@ -405,6 +405,7 @@ namespace JobCheck {
                 return true;
             }
             size_t len = strlen(buf);
+            ++_s.res.lines;
             _s.res.crc = crc32_update(_s.res.crc, buf, len);
             _s.res.bytes += len;
             if (len && buf[len - 1] != '\n' && !feof(_s.f)) {  // over-long line: the rest is skipped (but counted)

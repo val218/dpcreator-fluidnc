@@ -43,6 +43,11 @@ bool recov_command(const char* line);                           // $Job/... (pro
 // spot ($Job/Zeroed). Until then RecoveryReady is "unhomed" (or "rezero").
 void recov_position_lost();                                     // any task (alarm handling)
 void recov_axes_homed(uint32_t axes);                           // a homing cycle set these axes
+// File protection (any task): the file of a kept or running job may not be
+// deleted, moved or overwritten - the resume reads it again. path: on the SD
+// card, with or without "/sd" ("/jobs/door.nc"); a folder that holds it counts.
+bool recov_protects(const std::string& path);
+std::string recov_protected_file();  // "/sd/..." or empty (for $Files/Protected)
 bool recov_pending();  // an interrupted job is kept (or a job runs): DPC-UP updates wait (DpcUp/DpcUpdate.cpp)
 
 // Where the record is kept ($SST line [STEP:REC_STORE=...]).

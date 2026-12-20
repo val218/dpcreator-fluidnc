@@ -15,6 +15,9 @@
 #include <cstdlib>
 #include <strings.h>
 #include "MotionStats.h"  // underrun ring: job start/end, SD writes
+#include "JobCheck.h"     // the Prepare scan: size, CRC-32, lines
+#include "Recovery.h"     // $Files/Protected
+#include <ctime>
 #include <algorithm>
 #include <atomic>
 #include <mutex>
@@ -23,6 +26,9 @@ namespace {
     const char* DIR   = "/.dpc";
     const char* LOG   = "/.dpc/jobs.log";
     const char* STATS = "/.dpc/stats.txt";
+    const char* JLOG  = "/.dpc/jobs_log.jsonl";
+    const char* JTMP  = "/.dpc/jobs_log.tmp";
+    constexpr size_t JLOG_MAX = 256 * 1024;
 
     // seconds, counted by the polling task (whole-second steps from millis)
     volatile uint32_t _run = 0, _spindle = 0, _service = 0, _jobs = 0;
@@ -39,7 +45,89 @@ namespace {
     uint32_t    _jobStartEpoch = 0;
     bool        _jobOn = false;
 
+    int32_t     _tzMin = 0;     // the PC's offset from UTC ($Stats/Time=<unix>,<minutes>)
+    uint32_t    _jobSize = 0, _jobCrc = 0, _jobLines = 0;
+    bool        _jobScanned = false;
+
     uint32_t now_epoch() { return _epochAtBoot ? (uint32_t)(_epochAtBoot + millis() / 1000) : 0; }
+
+    // "2026-12-18T14:10:00+02:00", or null when the time is not known
+    std::string iso(uint32_t epoch) {
+        if (!epoch) return "null";
+        time_t    t = (time_t)epoch + (time_t)_tzMin * 60;
+        struct tm tm;
+        gmtime_r(&t, &tm);
+        int  a = _tzMin < 0 ? -_tzMin : _tzMin;
+        char b[40];
+        snprintf(b, sizeof(b), "\"%04d-%02d-%02dT%02d:%02d:%02d%c%02d:%02d\"", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday,
+                 tm.tm_hour, tm.tm_min, tm.tm_sec, _tzMin < 0 ? '-' : '+', a / 60, a % 60);
+        return b;
+    }
+
+    // "jobs/door.nc": on the card, without /sd/ and the leading slash; JSON-escaped
+    std::string log_name(const std::string& path) {
+        std::string p = path;
+        if (strncasecmp(p.c_str(), "/sd/", 4) == 0) p = p.substr(4);
+        while (!p.empty() && p[0] == '/') p.erase(0, 1);
+        std::string o;
+        for (char c : p) {
+            if (c == '"' || c == '\\') o += '\\';
+            if ((unsigned char)c >= 0x20) o += c;
+        }
+        return o;
+    }
+
+    // Over JLOG_MAX: keep the newest half (whole lines), copied in small pieces
+    // to a new file that then replaces it (job end, machine Idle).
+    void trim_jlog() {
+        size_t sz = 0;
+        {
+            std::error_code ec;
+            FluidPath       p { JLOG, SD, ec };
+            if (ec) return;
+            sz = (size_t)stdfs::file_size(p, ec);
+            if (ec || sz <= JLOG_MAX) return;
+        }
+        bool ok = false;
+        try {
+            FileStream in(JLOG, "r", SD);
+            FileStream out(JTMP, "w", SD);
+            char       buf[512];
+            size_t     skipped = 0;
+            bool       copying = false;
+            int        n;
+            while ((n = in.read(buf, sizeof(buf))) > 0) {
+                int from = 0;
+                if (!copying) {
+                    if (skipped + n <= sz / 2) {
+                        skipped += n;
+                        continue;
+                    }
+                    from = (int)(sz / 2 > skipped ? sz / 2 - skipped : 0);
+                    while (from < n && buf[from] != '\n') ++from;
+                    skipped += n;
+                    if (from >= n) continue;  // the line goes on in the next piece
+                    ++from;                   // past the newline
+                    copying = true;
+                }
+                if (n > from) out.write((const uint8_t*)buf + from, n - from);
+            }
+            ok = copying;
+        } catch (...) {
+            ok = false;
+        }
+        std::error_code ec;
+        FluidPath       src { JTMP, SD, ec };
+        if (ec) return;
+        if (!ok) {
+            stdfs::remove(src, ec);
+            return;
+        }
+        FluidPath dst { JLOG, SD, ec };
+        if (ec) return;
+        stdfs::remove(dst, ec);
+        stdfs::rename(src, dst, ec);
+    }
 
     void make_dir() {
         std::error_code ec;
@@ -140,6 +228,19 @@ void stats_job_start(const std::string& path) {
     _jobStartMs    = millis();
     _jobStartEpoch = now_epoch();
     _jobOn         = true;
+    // the Prepare scan of this file: size, CRC-32 and line count for the job log
+    {
+        auto strip = [](const std::string& x) {
+            std::string p = x;
+            if (strncasecmp(p.c_str(), "/sd/", 4) == 0) p = p.substr(3);
+            return p;
+        };
+        const JobCheck::Scan& sc = JobCheck::scan();
+        _jobScanned = sc.done && strcasecmp(strip(JobCheck::scanned_path()).c_str(), strip(path).c_str()) == 0;
+        _jobSize    = _jobScanned ? sc.bytes : 0;
+        _jobCrc     = _jobScanned ? sc.crc : 0;
+        _jobLines   = _jobScanned ? sc.lines : 0;
+    }
     MotionStats::noteJob(true);
     Health::jobStart();
 }
@@ -159,10 +260,42 @@ void stats_job_end(const char* result, uint32_t line) {
                          (unsigned)((millis() - _jobStartMs) / 1000), result, (unsigned)line);
         f.write((const uint8_t*)b, std::min(n, (int)sizeof(b) - 1));
     } catch (...) {}
+    // the same run for the file managers (jobs_log.jsonl)
+    try {
+        uint32_t    endEpoch = now_epoch();
+        bool        done     = strcmp(result, "done") == 0;
+        std::string res      = done ? std::string("finished") : std::string(result);
+        for (auto& ch : res) {
+            if (ch == '"' || ch == '\\' || (unsigned char)ch < 0x20) ch = ' ';
+        }
+        int  pct = done ? 100 : (_jobLines ? (int)std::min<uint32_t>(99, (uint64_t)line * 100 / _jobLines) : -1);
+        char crc[12];
+        if (_jobScanned) snprintf(crc, sizeof(crc), "\"%08X\"", (unsigned)_jobCrc);
+        else snprintf(crc, sizeof(crc), "null");
+        std::string j = "{\"file\":\"" + log_name(_jobPath) + "\",\"size\":" + std::to_string(_jobSize) + ",\"crc32\":" + crc +
+                        ",\"start\":" + iso(_jobStartEpoch) + ",\"end\":" + iso(endEpoch) +
+                        ",\"seconds\":" + std::to_string((millis() - _jobStartMs) / 1000) + ",\"result\":\"" + res +
+                        "\",\"line\":" + std::to_string(line) + ",\"lines\":" + std::to_string(_jobLines) +
+                        ",\"percent\":" + (pct < 0 ? std::string("null") : std::to_string(pct)) + "}\n";
+        {
+            FileStream f(JLOG, "a", SD);
+            f.write((const uint8_t*)j.data(), j.size());
+        }
+        trim_jlog();
+    } catch (...) {}
     save();
 }
 
 bool stats_command(const char* line, Channel& channel) {
+    if (strcasecmp(line, "$Files/Protected") == 0) {
+        std::string p = recov_protected_file();
+        if (!p.empty()) {
+            std::string m = "[MSG:FileProtected:" + p + ":recovery]\r\n";
+            channel.print(m.c_str());
+        }
+        channel.print("[MSG:FileProtectedEnd]\r\n");
+        return true;
+    }
     if (strncasecmp(line, "$Stats", 6) != 0) return false;
     const char* c = line + 6;
     if (!_loaded) load();
@@ -171,8 +304,13 @@ bool stats_command(const char* line, Channel& channel) {
         return true;
     }
     if (strncasecmp(c, "/Time=", 6) == 0) {
-        long long t = atoll(c + 6);
+        long long   t     = atoll(c + 6);
+        const char* comma = strchr(c + 6, ',');
         if (t > 1600000000LL) _epochAtBoot = t - (int64_t)(millis() / 1000);
+        if (comma) {
+            long tz = atol(comma + 1);
+            if (tz >= -14 * 60 && tz <= 14 * 60) _tzMin = (int32_t)tz;
+        }
         return true;
     }
     if (strcasecmp(c, "/ResetService") == 0) {

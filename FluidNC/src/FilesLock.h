@@ -12,9 +12,20 @@
 #include "Job.h"
 #include "State.h"
 
+#include <string>
+
 inline bool files_locked() {
     return Job::active() ||
            !(state_is(State::Idle) || state_is(State::Alarm) || state_is(State::ConfigAlarm) || state_is(State::Sleep));
 }
 
 constexpr const char* FILES_LOCKED_MSG = "A job is running: upload or change files after it ends";
+
+// The file of an interrupted job (kept for recovery) - or a folder holding it -
+// may not be deleted, moved or overwritten while the job can still be resumed.
+// path: on the SD card ("/jobs/door.nc", with or without "/sd").
+bool recov_protects(const std::string& path);
+inline bool file_protected(const std::string& path) {
+    return recov_protects(path);
+}
+constexpr const char* FILE_PROTECTED_MSG = "Kept for job recovery: resume or discard the interrupted job first";

@@ -198,8 +198,23 @@ namespace {
         return std::max(0, std::min(n, (int)cap - 1));
     }
 
+    // The file the record keeps, for the file guards on other tasks.
+    std::mutex  _protMx;
+    std::string _protPath;  // "/sd/..." lower case, empty = none
+    void publish_protected() {
+        std::string p;
+        if (_r.st != St::None && !_r.path.empty()) {
+            p = _r.path;
+            if (p.compare(0, 4, "/sd/") != 0) p = "/sd" + std::string(p[0] == '/' ? "" : "/") + p;
+            for (auto& c : p) c = (char)tolower((unsigned char)c);
+        }
+        std::lock_guard<std::mutex> lk(_protMx);
+        _protPath = p;
+    }
+
     // A state change: written now (waits for a periodic write under way).
     void save() {
+        publish_protected();
         _savedLine  = _r.line;
         _lastSaveMs = millis();
         char buf[400];
@@ -561,6 +576,22 @@ void recov_flush() {
     pendingSince = 0;
 }
 
+bool recov_protects(const std::string& path) {
+    std::string p = path;
+    while (p.size() > 1 && p.back() == '/') p.pop_back();
+    if (p.compare(0, 4, "/sd/") != 0 && p != "/sd") p = "/sd" + std::string(!p.empty() && p[0] == '/' ? "" : "/") + p;
+    for (auto& c : p) c = (char)tolower((unsigned char)c);
+    std::lock_guard<std::mutex> lk(_protMx);
+    if (_protPath.empty()) return false;
+    if (p == _protPath) return true;
+    return _protPath.compare(0, p.size() + 1, p + "/") == 0;  // a folder that holds it
+}
+
+std::string recov_protected_file() {
+    std::lock_guard<std::mutex> lk(_protMx);
+    return _protPath;
+}
+
 void recov_init() {
     recov_position_lost();  // power-up: the machine may have been moved while off
     RecFlash* f = recflash_open();
@@ -570,6 +601,7 @@ void recov_init() {
                                                                 << " KB erased)");
     }
     load();
+    publish_protected();
     if (_r.st == St::Interrupted) {
         save();  // "running" -> "interrupted"
         report();

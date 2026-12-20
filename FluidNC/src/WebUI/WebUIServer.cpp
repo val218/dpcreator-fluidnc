@@ -1652,6 +1652,10 @@ namespace WebUI {
         if (request->hasParam("action") && request->hasParam("filename")) {
             std::string action(request->getParam("action")->value().c_str());
             std::string filename = std::string(request->getParam("filename")->value().c_str());
+            if (&fs == &SD && (action == "delete" || action == "deletedir") && file_protected(path + "/" + filename)) {
+                sendJSON(request, 200, (std::string("{\"status\":\"") + FILE_PROTECTED_MSG + "\"}").c_str());
+                return;
+            }
             if (action == "delete") {
                 if (stdfs::remove(fpath / filename, ec)) {
                     sstatus = filename + " deleted";
@@ -1726,6 +1730,12 @@ namespace WebUI {
             _upload_status = UploadStatus::FAILED;
             log_info("Upload refused: a job is running");
             pushError(request, ESP_ERROR_UPLOAD, FILES_LOCKED_MSG, 409);
+            return;
+        }
+        if (&fs == &SD && filename && file_protected(filename)) {  // would overwrite the interrupted job's file
+            _upload_status = UploadStatus::FAILED;
+            log_info("Upload refused: " << FILE_PROTECTED_MSG);
+            pushError(request, ESP_ERROR_UPLOAD, FILE_PROTECTED_MSG, 409);
             return;
         }
 

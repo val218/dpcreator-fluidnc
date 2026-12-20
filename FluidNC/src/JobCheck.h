@@ -42,6 +42,7 @@ namespace JobCheck {
         uint32_t    crc   = 0;
         uint32_t    bytes = 0;
         uint32_t    moves = 0;
+        uint32_t    lines = 0;  // lines read (for the job log's percent)
     };
     const Scan& scan();
     const std::string& scanned_path();
