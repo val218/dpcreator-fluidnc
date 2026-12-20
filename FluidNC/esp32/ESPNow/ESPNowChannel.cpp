@@ -77,7 +77,8 @@ namespace {
     }
 
     bool espnowRealtimeIsSafety(Cmd command) {
-        return command == Cmd::Reset || command == Cmd::FeedHold || command == Cmd::SafetyDoor || command == Cmd::JogCancel;
+        return command == Cmd::Reset || command == Cmd::FeedHold || command == Cmd::SafetyDoor || command == Cmd::JogCancel ||
+               command == Cmd::SoftStop;  // the job Stop: ahead of queued jog traffic, like a hold
     }
 
     bool espnowRealtimeClaimsControl(Cmd command) {
