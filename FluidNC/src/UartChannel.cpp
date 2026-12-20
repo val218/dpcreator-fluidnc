@@ -264,9 +264,11 @@ bool UartChannel::note_rx(int c) {
     }
     // What a pendant sends: printable text, line ends, XON/XOFF, Ctrl-X,
     // Ctrl-L, and single-byte realtime commands (jog cancel, overrides,
-    // coolant toggles) plus the JSON ack 0xB2.
+    // coolant toggles), the soft stop 0x8B (SoftStop.h) and the JSON ack 0xB2.
+    // A byte missing here is dropped as noise, with 300 ms after it: the
+    // pendant's job Stop (0x8B) did nothing until it was added.
     bool plausible = (c >= 0x20 && c < 0x7f) || c == '\r' || c == '\n' || c == '\t' || c == 0x11 || c == 0x13 || c == 0x18 ||
-                     c == 0x0c || c == 0x85 || (c >= 0x90 && c <= 0x9e) || c == 0xa0 || c == 0xa1 || c == 0xb2;
+                     c == 0x0c || c == 0x85 || c == 0x8b || (c >= 0x90 && c <= 0x9e) || c == 0xa0 || c == 0xa1 || c == 0xb2;
     if (!plausible) {
         ++_noise;
     }
