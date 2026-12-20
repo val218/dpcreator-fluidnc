@@ -780,16 +780,35 @@ namespace {
     bool need_zero() { return _r.unhomed && homing_axes() && _r.st != St::Running; }
 }
 
+namespace {
+    std::atomic<bool> _clampLost { true };  // power-up: not homed in this session
+}
+
 void recov_position_lost() {
-    _needHome = ALL_HOMING;
-    _posLost  = true;
+    _needHome  = ALL_HOMING;
+    _posLost   = true;
+    _clampLost = true;
+}
+
+void recov_clamp_lost() {
+    _needHome  = ALL_HOMING;
+    _clampLost = true;
+}
+
+const char* recov_clamp_gate() {
+    if (!homing_axes()) return "nohoming";
+    if (_clampLost.load() || (Machine::Homing::unhomed_axes() & homing_axes())) return "unhomed";
+    return "ok";
 }
 
 void recov_axes_homed(uint32_t axes) {
     uint32_t need = (_needHome.load() == ALL_HOMING ? homing_axes() : _needHome.load()) & ~axes;
     _needHome     = need;
     // all the axes that home are homed again (homing since the loss, or since power-up)
-    if (homing_axes() && !need && !(Machine::Homing::unhomed_axes() & homing_axes())) _posLost = false;
+    if (homing_axes() && !need && !(Machine::Homing::unhomed_axes() & homing_axes())) {
+        _posLost   = false;
+        _clampLost = false;
+    }
 }
 
 bool recov_pending() {

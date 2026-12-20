@@ -43,6 +43,12 @@ bool recov_command(const char* line);                           // $Job/... (pro
 // spot ($Job/Zeroed). Until then RecoveryReady is "unhomed" (or "rezero").
 void recov_position_lost();                                     // any task (alarm handling)
 void recov_axes_homed(uint32_t axes);                           // a homing cycle set these axes
+// Clamp marking (ShopData.h) uses machine coordinates: it needs homing switches
+// and a homing in this power-on session, lost again by anything that may have
+// moved the machine without the controller knowing - a reset or E-stop while
+// moving, a hard limit, any alarm, motors disabled. $Job/Zeroed does not count.
+void        recov_clamp_lost();   // any task: an alarm, motors disabled
+const char* recov_clamp_gate();   // "ok", "nohoming" (no homing switches), "unhomed"
 // File protection (any task): the file of a kept or running job may not be
 // deleted, moved or overwritten - the resume reads it again. path: on the SD
 // card, with or without "/sd" ("/jobs/door.nc"); a folder that holds it counts.

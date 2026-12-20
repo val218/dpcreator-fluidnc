@@ -36,4 +36,5 @@ void stats_poll();                                                // polling tas
 void stats_save_if_due();                                         // protocol task: write the counters now and then
 void stats_job_start(const std::string& path);                    // a file job started
 void stats_job_end(const char* result, uint32_t line);            // it ended (done / stopped / alarm ...)
+std::string stats_iso_now();  // "2026-12-18T14:10:00+02:00" with quotes, or null (no time set yet)
 bool stats_command(const char* line, Channel& channel);           // $Stats..., $Files/Protected; false = not ours           // $Stats...; false = not ours

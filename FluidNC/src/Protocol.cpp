@@ -12,6 +12,7 @@
 #include "FwUpdate.h"
 #include "Protocol.h"
 #include "ToolLib.h"
+#include "ShopData.h"
 #include "MotionStats.h"
 #include "Automation.h"
 #include "Event.h"
@@ -693,6 +694,7 @@ void protocol_main_loop() {
         stats_save_if_due();  // hour counters to the SD card now and then
         wd_mark(WD_PROTO, "toollib_poll (SD)");
         toollib_poll();  // the tool list, once after boot
+        shopdata_poll();  // an alarm: clamp marks need a new homing
         wd_mark(WD_PROTO, "main loop");
 
         // check to see if we should disable the stepper drivers

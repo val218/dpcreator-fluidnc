@@ -188,6 +188,10 @@ namespace {
     }
 }
 
+std::string stats_iso_now() {
+    return iso(now_epoch());
+}
+
 void stats_init() {
     _lastTick = millis();
 }
