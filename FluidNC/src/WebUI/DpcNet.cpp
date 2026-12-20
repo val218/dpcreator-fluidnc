@@ -380,7 +380,7 @@ namespace DpcNet {
 
     static std::string host() {
         const char* h = WiFi.getHostname();  // Network.setHostname() for Ethernet too (EthConfig)
-        return std::string(h && *h ? h : "dpcreator") + ".local";
+        return std::string(h && *h ? h : "dpc") + ".local";  // the default hostname (NetSettings.cpp)
     }
 
     static std::string fw_version() {
