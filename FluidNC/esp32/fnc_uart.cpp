@@ -16,7 +16,14 @@ bool      events_enabled[UART_NUM_MAX]      = { false };
 InputPin* objects[UART_NUM_MAX][PINNUM_MAX] = { nullptr };
 uint8_t   last[UART_NUM_MAX]                = { 0 };
 
-void uart_data_callback(uart_port_t uart_num, uint8_t* buf, int* len) {
+// Called from the UART interrupt, which is in IRAM so that it runs while the
+// flash is written (cache off). The callback was in flash: a byte arriving
+// during a flash write - the pendant talks all the time, and this firmware
+// writes flash often (recovery record, restart log, NVS) - made the interrupt
+// fetch code from a disabled cache and crash the board. It is in IRAM too,
+// and so is what it calls (protocol_send_event_from_ISR); the tables it reads
+// are in DRAM.
+void IRAM_ATTR uart_data_callback(uart_port_t uart_num, uint8_t* buf, int* len) {
     size_t in_len = size_t(*len);
     size_t in, out;
     for (in = 0, out = 0; in < in_len; in++, out++) {
