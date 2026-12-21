@@ -11,6 +11,7 @@
 #include "Recovery.h"      // recov_job_start
 #include "MacroLib.h"      // macros: no preview / recovery
 #include "Job.h"          // Job::
+#include "Driver/sdspi.h"  // sd_card_hung()
 #include "FilesLock.h"    // no file changes while a job runs
 #include "xmodem.h"       // xmodemReceive(), xmodemTransmit()
 #include "Serial.h"       // allChannels.hold()
@@ -765,7 +766,13 @@ static Error showSDStatus(const char* parameter, AuthenticationLevel auth_level,
         FluidPath path { "/", SD };
     } catch (std::filesystem::filesystem_error const& ex) {
         log_error_to(out, ex.what());
-        log_string(out, "No SD card detected");
+        if (sd_card_hung()) {
+            // It is there, but stuck: looking again does not help, a power-off
+            // does - unless something keeps feeding the board while the 24 V
+            // is off (USB, or a separately powered device on a UART)
+            log_info_to(out, "SD card: it answers but does not start - switch the R3 off for 10 s, with nothing else powering it");
+        }
+        log_string(out, "No SD card detected");  // js/files.js reads this line
         return Error::FsFailedMount;
     }
     log_string(out, "SD card detected");
@@ -786,6 +793,17 @@ static Error mountSD(const char* parameter, AuthenticationLevel auth_level, Chan
 
 extern TaskHandle_t pollingTask;
 
+// An XMODEM upload that will not be received: cancel it (CAN twice - the
+// protocol ignores a single one, and a sender may not cancel at all) and throw
+// away whatever it still sends on this channel until it stops. Read as lines,
+// the text inside its packets ran as commands (bench, 21 Dec 2026: a job file
+// sent after a refused $Xmodem/Receive moved the machine).
+static void xmodem_refuse(Channel& out, const char* why) {
+    out.write(0x18);
+    out.write(0x18);
+    out.discard_input(Channel::XMODEM_QUIET_MS, why);
+}
+
 static Error xmodem_receive(const char* value, AuthenticationLevel auth_level, Channel& out) {
     if (!value || !*value) {
         value = "uploaded";
@@ -793,15 +811,26 @@ static Error xmodem_receive(const char* value, AuthenticationLevel auth_level, C
     if (xTaskGetCurrentTaskHandle() == pollingTask) {
         // run inline by the polling task (a job is active): it would stop
         // servicing every other channel for the whole transfer
-        out.write(0x18);  // CAN
-        log_info_to(out, "Xmodem/Receive: not while a job runs");
+        xmodem_refuse(out, "Xmodem/Receive refused");
+        log_info("Xmodem/Receive: not while a job runs");
         return Error::AnotherInterfaceBusy;
+    }
+    // The same file rules as WebUI / WebDAV uploads (FilesLock.h)
+    if (files_locked()) {
+        xmodem_refuse(out, "Xmodem/Receive refused");
+        log_info(FILES_LOCKED_MSG);
+        return Error::IdleError;
+    }
+    if (file_protected(value)) {
+        xmodem_refuse(out, "Xmodem/Receive refused");
+        log_info(FILE_PROTECTED_MSG);
+        return Error::IdleError;
     }
     FileStream* outfile;
     try {
         outfile = new FileStream(value, "w");
     } catch (...) {
-        out.write(0x18);  // Cancel xmodem transfer with CAN
+        xmodem_refuse(out, "Xmodem/Receive refused");
         log_info("Cannot open " << value);
         return Error::UploadFailed;
     }
@@ -823,6 +852,10 @@ static Error xmodem_receive(const char* value, AuthenticationLevel auth_level, C
         log_info("Reception failed: not enough free space on the target filesystem");
     } else {
         log_info("Reception failed or was canceled");
+    }
+    if (len < 0) {
+        // The sender may go on sending (a cancel it did not take, retries)
+        out.discard_input(Channel::XMODEM_QUIET_MS, "Xmodem/Receive failed");
     }
     std::filesystem::path fname = outfile->fpath();
     delete outfile;

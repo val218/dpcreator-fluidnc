@@ -157,7 +157,18 @@ void Channel::flushRx() {
 // starts while _queue is already at _queue_limit, the whole line is discarded
 // through its newline.  A line already in progress finishes, so _queue never
 // holds a partial line.  Worst-case size is _queue_limit + one maxLine line.
+void Channel::discard_input(uint32_t quiet_ms, const char* why) {
+    _discardWhy = why;
+    _discardLastMs.store(millis());
+    _discardCount.store(0);
+    _discardStart.store(true);
+    _discardQuietMs.store(quiet_ms ? quiet_ms : 1);
+}
+
 void Channel::queue_push(uint8_t byte) {
+    if (discard_byte()) {
+        return;
+    }
     bool is_newline = byte == '\n' || byte == '\r';
     bool log_now    = false;
 
@@ -418,6 +429,9 @@ void Channel::handleRealtimeCharacter(uint8_t ch) {
 
 void Channel::push(uint8_t byte) {
     _rxSeen.store(true, std::memory_order_relaxed);  // dpCREATOR: jog keep-alive (Jog.h)
+    if (discard_byte()) {
+        return;
+    }
     if (is_realtime_command(byte)) {
         handleRealtimeCharacter(byte);
     } else {
@@ -437,6 +451,23 @@ Error       Channel::pollLine(char* line) {
     // this channel is polled with a real buffer again.
     char* effective_line = _pending_ack.load(std::memory_order_acquire) ? nullptr : line;
     handle();
+    if (_discardQuietMs.load(std::memory_order_relaxed)) {
+        if (_discardStart.exchange(false)) {
+            flushRx();  // a line half read from it goes too
+            log_warn(name() << ": binary data (" << _discardWhy << ") - its input is thrown away until it stops");
+        }
+        int32_t c;
+        while ((c = read()) >= 0) {
+            discard_byte();
+        }
+        if (millis() - _discardLastMs.load() < _discardQuietMs.load()) {
+            return Error::NoData;
+        }
+        _discardQuietMs.store(0);
+        flushRx();
+        log_warn(name() << ": " << _discardCount.load() << " bytes thrown away; read as commands again");
+        return Error::NoData;
+    }
     while (1) {
         if (_cnt) {
             --_cnt;
@@ -465,6 +496,14 @@ Error       Channel::pollLine(char* line) {
 
         if (_cnt) {
             --_cnt;
+        }
+
+        // SOH / STX at the start of a line: an XMODEM packet with no transfer
+        // running (a held channel is not polled). No command starts with
+        // them; the text inside the packets would run as G-code.
+        if ((ch == 0x01 || ch == 0x02) && _linelen == 0) {
+            discard_input(XMODEM_QUIET_MS, "an XMODEM packet without a transfer");
+            return Error::NoData;
         }
 
         if (lineComplete(effective_line, ch)) {

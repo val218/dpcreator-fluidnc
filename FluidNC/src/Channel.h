@@ -143,6 +143,20 @@ protected:
     bool _active = true;
     bool _paused = false;
 
+    // discard_input(): quiet time asked for (0 = not discarding), the last
+    // byte's time, bytes dropped, a start not yet taken up by the polling task
+    std::atomic<uint32_t> _discardQuietMs { 0 };
+    std::atomic<uint32_t> _discardLastMs { 0 };
+    std::atomic<uint32_t> _discardCount { 0 };
+    std::atomic<bool>     _discardStart { false };
+    const char*           _discardWhy = "";
+    bool discard_byte() {  // true: the byte is dropped
+        if (!_discardQuietMs.load(std::memory_order_relaxed)) return false;
+        _discardLastMs.store(millis(), std::memory_order_relaxed);
+        _discardCount.fetch_add(1, std::memory_order_relaxed);
+        return true;
+    }
+
     // Set by pollLine() when it returns a complete line, cleared by ack() (or
     // by clear_pending_ack(), for a caller that must not write to the
     // channel but still needs to unblock it -- see its declaration). While
@@ -219,6 +233,16 @@ public:
     // flushRx() discards any characters that have already been received.  It is used
     // after a reset, so that anything already sent will not be processed.
     virtual void flushRx();
+
+    // dpCREATOR: throw away this channel's input, realtime bytes included,
+    // until it has been quiet for quiet_ms. For binary data that is not ours:
+    // an XMODEM upload the R3 refused or that failed, whose sender keeps
+    // sending, or packets that came with no transfer at all. Read as lines,
+    // the text inside them ran as commands - and moved the machine (bench,
+    // 21 Dec 2026). Any task may call it; the polling task does the rest.
+    void discard_input(uint32_t quiet_ms, const char* why);
+    static constexpr uint32_t XMODEM_QUIET_MS = 1500;  // a sender between packets / retries is quieter than that only when it stopped
+    bool discarding_input() const { return _discardQuietMs.load(std::memory_order_relaxed) != 0; }
 
     // realtimeOkay() returns true if the channel can currently interpret the character as
     // a Grbl realtime character.  Some situations where it might return false are when
