@@ -9,6 +9,8 @@
 #include "Error.h"     // ErrorException
 
 #include "WebUIServer.h"
+
+#include <atomic>
 #include "DpcAuth.h"
 #include "FwUpdate.h"  // System update: /dpc/update
 #include "DpcUpdateHttp.h"
@@ -703,6 +705,34 @@ namespace WebUI {
             return false;
         }
 
+        // One big file at a time (the WebUI page is 1.8 MB). Each stream holds
+        // the network's send buffers in internal RAM for its whole length, and
+        // the RAM floor above only looks when a request starts: three page
+        // loads at once took internal RAM to 5 KB (lowest 1 KB), 10 DMA
+        // allocations failed and the reserve was used (bench 22 Dec 2026).
+        // A second browser gets a tiny page that loads it again in 2 s.
+        static std::atomic<int> bigStreams { 0 };
+        static constexpr size_t BIG_FILE = 64 * 1024;
+        const bool              big      = file->size() >= BIG_FILE;
+        if (big && bigStreams.fetch_add(1) >= 1) {
+            bigStreams.fetch_sub(1);
+            delete file;
+            if (setSession) {  // the page itself: the browser comes back by itself
+                AsyncWebServerResponse* r = request->beginResponse(
+                    200, "text/html",
+                    "<!DOCTYPE html><html><head><meta http-equiv=\"refresh\" content=\"2\"></head>"
+                    "<body style=\"font-family:sans-serif;background:#111;color:#ccc\">Starting the WebUI...</body></html>");
+                r->addHeader(T_Cache_Control, T_no_cache);
+                request->send(r);
+            } else {
+                AsyncWebServerResponse* r = request->beginResponse(503, "text/plain", "Controller busy, retrying shortly");
+                r->addHeader("Retry-After", "2");
+                r->addHeader(T_Cache_Control, T_no_cache);
+                request->send(r);
+            }
+            return true;
+        }
+
         AsyncWebServerResponse* response = request->beginResponse(
             getContentType(path), file->size(), [file, request](uint8_t* buffer, size_t maxLen, size_t total) mutable -> size_t {
                 if (!file) {
@@ -723,7 +753,12 @@ namespace WebUI {
                 return actual;  // Return actual bytes read, not requested bytes
             });
 
-        request->onDisconnect([request, file]() { delete file; });
+        request->onDisconnect([request, file, big]() {
+            delete file;
+            if (big) {
+                bigStreams.fetch_sub(1);
+            }
+        });
 
         if (setSession && getSessionCookie(request) == "") {
             char session[17];
