@@ -79,7 +79,11 @@ namespace {
 
     // Over JLOG_MAX: keep the newest half (whole lines), copied in small pieces
     // to a new file that then replaces it (job end, machine Idle).
-    void trim_jlog() {
+    // The job-end writes run on the protocol task (loopTask, 8 KB), at the
+    // bottom of its call chain: each step is its own small frame (noinline,
+    // buffers static - only that task calls them). Inlined together they
+    // left 648 bytes of that stack (bench 21 Dec 2026; 1948 in the soak).
+    __attribute__((noinline)) void trim_jlog() {
         size_t sz = 0;
         {
             std::error_code ec;
@@ -91,8 +95,8 @@ namespace {
         bool ok = false;
         try {
             FileStream in(JLOG, "r", SD);
-            FileStream out(JTMP, "w", SD);
-            char       buf[512];
+            FileStream  out(JTMP, "w", SD);
+            static char buf[512];
             size_t     skipped = 0;
             bool       copying = false;
             int        n;
@@ -164,7 +168,7 @@ namespace {
         _loaded = true;  // after reading: the polling task saves only from then on
     }
 
-    void save() {
+    __attribute__((noinline)) void save() {
         if (sd_unavailable()) return;  // no card: nothing to do, and no wait
         std::lock_guard<std::mutex> lk(_saveMx);
         make_dir();
@@ -249,6 +253,73 @@ void stats_job_start(const std::string& path) {
     Health::jobStart();
 }
 
+namespace {
+    // jobs.log: "<start epoch>|<path>|<seconds>|<result>|<line>"
+    __attribute__((noinline)) void append_text_log(const char* result, uint32_t line) {
+        try {
+            FileStream  f(LOG, "a", SD);
+            static char b[300];
+            int         n = snprintf(b, sizeof(b), "%u|%s|%u|%s|%u\n", (unsigned)_jobStartEpoch, _jobPath.c_str(),
+                             (unsigned)((millis() - _jobStartMs) / 1000), result, (unsigned)line);
+            f.write((const uint8_t*)b, std::min(n, (int)sizeof(b) - 1));
+        } catch (...) {}
+    }
+
+    // jobs_log.jsonl: the same run for the file managers. Built by appending:
+    // a chain of "+" keeps every temporary string on the stack until its end.
+    __attribute__((noinline)) void append_jsonl(const char* result, uint32_t line) {
+        try {
+            uint32_t    endEpoch = now_epoch();
+            bool        done     = strcmp(result, "done") == 0;
+            std::string res      = done ? std::string("finished") : std::string(result);
+            for (auto& ch : res) {
+                if (ch == '"' || ch == '\\' || (unsigned char)ch < 0x20) ch = ' ';
+            }
+            int  pct = done ? 100 : (_jobLines ? (int)std::min<uint32_t>(99, (uint64_t)line * 100 / _jobLines) : -1);
+            char num[24];
+            std::string j;
+            j.reserve(320);
+            j += "{\"file\":\"";
+            j += log_name(_jobPath);
+            j += "\",\"size\":";
+            snprintf(num, sizeof(num), "%u", (unsigned)_jobSize);
+            j += num;
+            j += ",\"crc32\":";
+            if (_jobScanned) {
+                snprintf(num, sizeof(num), "\"%08X\"", (unsigned)_jobCrc);
+                j += num;
+            } else {
+                j += "null";
+            }
+            j += ",\"start\":";
+            j += iso(_jobStartEpoch);
+            j += ",\"end\":";
+            j += iso(endEpoch);
+            j += ",\"seconds\":";
+            snprintf(num, sizeof(num), "%u", (unsigned)((millis() - _jobStartMs) / 1000));
+            j += num;
+            j += ",\"result\":\"";
+            j += res;
+            j += "\",\"line\":";
+            snprintf(num, sizeof(num), "%u", (unsigned)line);
+            j += num;
+            j += ",\"lines\":";
+            snprintf(num, sizeof(num), "%u", (unsigned)_jobLines);
+            j += num;
+            j += ",\"percent\":";
+            if (pct < 0) {
+                j += "null";
+            } else {
+                snprintf(num, sizeof(num), "%d", pct);
+                j += num;
+            }
+            j += "}\n";
+            FileStream f(JLOG, "a", SD);
+            f.write((const uint8_t*)j.data(), j.size());
+        } catch (...) {}
+    }
+}
+
 void stats_job_end(const char* result, uint32_t line) {
     if (!_jobOn) return;
     _jobOn = false;
@@ -257,36 +328,9 @@ void stats_job_end(const char* result, uint32_t line) {
     _jobs  = _jobs + 1;
     if (sd_unavailable()) return;  // no card: the history line is skipped (the counters stay in RAM)
     make_dir();
-    try {
-        FileStream f(LOG, "a", SD);
-        char       b[300];
-        int        n = snprintf(b, sizeof(b), "%u|%s|%u|%s|%u\n", (unsigned)_jobStartEpoch, _jobPath.c_str(),
-                         (unsigned)((millis() - _jobStartMs) / 1000), result, (unsigned)line);
-        f.write((const uint8_t*)b, std::min(n, (int)sizeof(b) - 1));
-    } catch (...) {}
-    // the same run for the file managers (jobs_log.jsonl)
-    try {
-        uint32_t    endEpoch = now_epoch();
-        bool        done     = strcmp(result, "done") == 0;
-        std::string res      = done ? std::string("finished") : std::string(result);
-        for (auto& ch : res) {
-            if (ch == '"' || ch == '\\' || (unsigned char)ch < 0x20) ch = ' ';
-        }
-        int  pct = done ? 100 : (_jobLines ? (int)std::min<uint32_t>(99, (uint64_t)line * 100 / _jobLines) : -1);
-        char crc[12];
-        if (_jobScanned) snprintf(crc, sizeof(crc), "\"%08X\"", (unsigned)_jobCrc);
-        else snprintf(crc, sizeof(crc), "null");
-        std::string j = "{\"file\":\"" + log_name(_jobPath) + "\",\"size\":" + std::to_string(_jobSize) + ",\"crc32\":" + crc +
-                        ",\"start\":" + iso(_jobStartEpoch) + ",\"end\":" + iso(endEpoch) +
-                        ",\"seconds\":" + std::to_string((millis() - _jobStartMs) / 1000) + ",\"result\":\"" + res +
-                        "\",\"line\":" + std::to_string(line) + ",\"lines\":" + std::to_string(_jobLines) +
-                        ",\"percent\":" + (pct < 0 ? std::string("null") : std::to_string(pct)) + "}\n";
-        {
-            FileStream f(JLOG, "a", SD);
-            f.write((const uint8_t*)j.data(), j.size());
-        }
-        trim_jlog();
-    } catch (...) {}
+    append_text_log(result, line);
+    append_jsonl(result, line);
+    trim_jlog();
     save();
 }
 
