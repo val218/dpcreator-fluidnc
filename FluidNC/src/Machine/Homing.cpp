@@ -5,6 +5,8 @@
 
 #include "System.h"    // sys.*
 #include "Stepper.h"   // st_wake
+#include "Planner.h"   // plan_reset, plan_sync_position (fail)
+#include "GCode.h"     // gc_sync_position
 #include "Protocol.h"  // protocol_handle_events
 #include "Limit.h"     // ambiguousLimit
 #include "Recovery.h"  // recov_axes_homed()
@@ -276,6 +278,15 @@ namespace Machine {
     void Homing::fail(ExecAlarm alarm) {
         _phase = Phase::None;  // The cycle is over; a stale approach phase must not outlive it
         Stepper::reset();      // Stop moving
+        // dpCREATOR: the motors moved (the approach ran its whole distance, or
+        // stopped part way) and only done() takes that over. Without this the
+        // planner and the parser kept their pre-homing position while the
+        // motors were elsewhere: every later move, G10 L20 zero and Prepare
+        // travel check used the stale numbers (bench, 21 Dec 2026: Z approach
+        // ran 110 mm, the parser stayed at 0, a job carved 110 mm off).
+        plan_reset();
+        plan_sync_position();
+        gc_sync_position();
         send_alarm(alarm);
         Axes::set_homing_mode(_cycleAxes, false);  // tell motors homing is done...failed
         Axes::set_disable(Stepping::_idleMsecs != 255, false);
