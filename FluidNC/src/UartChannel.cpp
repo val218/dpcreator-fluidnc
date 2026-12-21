@@ -189,9 +189,21 @@ bool UartChannel::expanderAtLeast(int major, int minor, int patch) const {
     return c >= patch;
 }
 
+extern TaskHandle_t pollingTask;  // Protocol.cpp: null until protocol_main_loop() starts it
+
 void UartChannel::autoReport() {
     if (!_monitor) {
         Channel::autoReport();
+        return;
+    }
+    // Not before the polling task runs. During setup() the pin set-up polls
+    // this channel for each ACK, and that sent a status report; the next one
+    // came when the polling task started, after the rest of the start-up
+    // (bench 21 Dec 2026: RPTGAP=6188 ms at every boot). An IO16 1.3+ that
+    // arms its 1 s report check on the first report would switch its outputs
+    // off and send PinRST (an Expander Reset alarm). From the polling task's
+    // first pass the reports come every report_interval_ms without a break.
+    if (!pollingTask) {
         return;
     }
     TickType_t before = _lastReportTick;
@@ -458,7 +470,6 @@ bool UartChannel::setAttr(pinnum_t index, bool* value, const std::string& attrSt
     return sendAcked(attrString, 75);
 }
 
-extern TaskHandle_t pollingTask;
 
 // Sends [EXP:<s>] and waits up to about timeout_ms for the expander's ACK
 // (true) or NAK (false).  At startup and on the polling task this polls the
