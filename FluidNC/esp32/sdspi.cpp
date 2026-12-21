@@ -20,6 +20,7 @@
 #include <esp_error.hpp>
 
 #include "Driver/sdspi.h"
+#include <atomic>
 #include "Driver/watchdog.h"  // feed_watchdog()
 #include "Config.h"
 
@@ -206,6 +207,9 @@ struct RawSpi {
 
 enum class SdProbe { Ready, NoCard, Hung, NoBus };
 
+static std::atomic<bool> _cardHung { false };
+bool                     sd_card_hung() { return _cardHung.load(); }
+
 static SdProbe sd_probe_card() {
     if (_cs == GPIO_NUM_NC) return SdProbe::NoBus;
     RawSpi s;
@@ -367,7 +371,9 @@ std::error_code sd_mount(uint32_t max_files) {
     // board rather than reporting itself unusable.  Step out of the watchdog
     // for the duration and step back in afterwards.
     suspend_watchdog_for_task();
-    switch (sd_probe_card()) {
+    SdProbe probe = sd_probe_card();
+    _cardHung     = probe == SdProbe::Hung;
+    switch (probe) {
         case SdProbe::NoCard:
             err = ESP_ERR_NOT_FOUND;  // no answer at all: no card (in ms, not two driver timeouts)
             break;

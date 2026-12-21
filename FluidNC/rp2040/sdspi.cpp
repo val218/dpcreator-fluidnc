@@ -79,6 +79,10 @@ std::error_code sd_mount(uint32_t max_files) {
 
 // Unmount the SD card
 // cppcheck-suppress unusedFunction
+bool sd_card_hung() {
+    return false;
+}
+
 void sd_unmount() {
     if (!sd_mounted) {
         return;
