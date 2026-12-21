@@ -148,9 +148,19 @@ static int32_t        isr_last_exit  = 0;
 static uint32_t       win_passes     = 0;
 static uint32_t       win_idle       = 0;  // CPU ticks between passes in this window
 static int32_t        win_behind     = 0;  // CPU ticks the entries came later than the period, summed
+// Intervals in the window that were longer than the period. On a periodic
+// timer one late entry (an interrupts-off section elsewhere) is followed by an
+// early one, so win_behind alone only compares the window's last entry with
+// its first: a single late entry at a window edge read as "behind" (bench,
+// 21 Dec 2026: ISR_SATURATED=278 in a 3D carve at F3042, far below the cap).
+// Passes that cannot keep up make nearly every interval late by more than
+// B2B_BEHIND_NS (timer jitter of a tick or two does not count).
+static uint32_t       win_late       = 0;
+static const uint32_t B2B_LATE_MIN   = B2B_WINDOW * 3 / 4;
 static uint32_t       sat_extra      = 0;  // timer ticks added to the running segment's period
 static uint32_t       b2b_idle_ticks = 0;  // B2B_WINDOW * B2B_IDLE_NS in CPU ticks
 static int32_t        b2b_behind_ticks = 0;  // B2B_WINDOW * B2B_BEHIND_NS in CPU ticks
+static int32_t        b2b_late_ticks   = 0;  // B2B_BEHIND_NS in CPU ticks: one interval counts as late above it
 // The period was set in the last pass (a new segment, an AMASS level change,
 // the guard's own stretch): the interval to this pass may still have run on
 // the old period, so it says nothing about keeping up. aaa58221 counted it as
@@ -171,6 +181,7 @@ void Stepper::init() {
     isr_cpu_per_timer = Stepping::fStepperTimer ? uint32_t(uint64_t(ticks_per_us) * 1000000u / Stepping::fStepperTimer) : 0;
     b2b_idle_ticks    = B2B_WINDOW * B2B_IDLE_NS * ticks_per_us / 1000;
     b2b_behind_ticks  = int32_t(B2B_WINDOW * B2B_BEHIND_NS * ticks_per_us / 1000);
+    b2b_late_ticks    = int32_t(B2B_BEHIND_NS * ticks_per_us / 1000);
     b2b_hard_ticks    = B2B_HARD_NS * ticks_per_us / 1000;
     if (st_block_buffer) {
         delete[] st_block_buffer;
@@ -539,10 +550,11 @@ bool IRAM_ATTR Stepper::pulse_func() {
             int32_t behind = int32_t(isr_t0 - isr_last_entry) - per;
             behind         = behind > per ? per : behind < -per ? -per : behind;
             win_behind += behind;
+            if (behind > b2b_late_ticks) ++win_late;
         }
         period_changed = false;
         if (++win_passes >= B2B_WINDOW) {
-            if (win_idle < b2b_idle_ticks || win_behind > b2b_behind_ticks) {
+            if (win_idle < b2b_idle_ticks || (win_behind > b2b_behind_ticks && win_late >= B2B_LATE_MIN)) {
                 MotionStats::isr_saturated = MotionStats::isr_saturated + 1;
                 uint32_t step = min_isr_ticks / 4 ? min_isr_ticks / 4 : 1;
                 if (sat_extra < 8 * step) {  // at most 3x the shortest period in all
@@ -562,11 +574,13 @@ bool IRAM_ATTR Stepper::pulse_func() {
             win_passes = 0;
             win_idle   = 0;
             win_behind = 0;
+            win_late   = 0;
         }
     } else {
         win_passes = 0;
         win_idle   = 0;
         win_behind = 0;
+        win_late   = 0;
     }
 #endif
     isr_last_entry = isr_t0;
