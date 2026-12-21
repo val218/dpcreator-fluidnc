@@ -7,6 +7,7 @@
 #include "Serial.h"
 #include "GCode.h"
 #include "Spindles/Spindle.h"
+#include "State.h"  // state_is(): the first read only while standing still
 
 #include <Arduino.h>  // millis
 #include <esp_heap_caps.h>
@@ -100,6 +101,10 @@ namespace {
 
 void toollib_poll() {
     if (_loaded) return;
+    // This runs on the task that fills the step buffer: an SD read (or a
+    // failing mount) must not run while anything moves - a job streamed from
+    // the WebUI or the Uploader runs without the SD card.
+    if (!state_is(State::Idle) && !state_is(State::Alarm)) return;
     uint32_t now = millis();
     if (_lastTry && now - _lastTry < 10000) return;  // no card: try again in 10 s, never per pass
     _lastTry = now ? now : 1;
@@ -128,7 +133,10 @@ bool toollib_command(const char* line, Channel& channel) {
         return true;
     }
     if (strcasecmp(c, "List") == 0) {
-        if (!load() && !_loaded) {
+        // The list read at boot or by the last $Tools/Reload (the WebUI sends
+        // it after saving): not the SD card again for every pendant or WebUI
+        // that asks, which may come while a job reads its file.
+        if (!_loaded && !load()) {
             channel.print("[MSG:ToolErr:no SD card - the tool list is kept on it]\n");
         }
         for (auto s : Spindles::SpindleFactory::objects()) {
