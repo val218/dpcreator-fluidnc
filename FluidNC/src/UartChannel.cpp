@@ -247,7 +247,10 @@ void UartChannel::startReportTask() {
                                 SUPPORT_TASK_CORE) != pdPASS) {
         _reportTask = nullptr;
         log_error("UART report task not started: status reports stay on the polling task");
+        return;
     }
+    // Its reports go to the UART at once, not through the polling task's queue
+    Channel::setDirectOutputTask(_reportTask);
 }
 
 bool UartChannel::reportTaskRunning() {
@@ -278,6 +281,13 @@ void UartChannel::autoReport() {
 
 void UartChannel::reportTick() {
     if (!_active || !_uart) {  // as pollLine(): a channel that never heard from its peer gets no reports
+        return;
+    }
+    // Held by a binary transfer ($Xmodem/Receive on this port): a report would
+    // corrupt it. None goes out - and none is counted as sent, so the silence
+    // shows in RPTGAP / RPTGAP1S as the expander sees it (bench 22 Dec 2026:
+    // 3.4 s without a report during an upload, RPTGAP said 82 ms).
+    if (allChannels.held() == this) {
         return;
     }
     if (!_monitor) {

@@ -160,13 +160,14 @@ void Channel::flushRx() {
 void Channel::discard_input(uint32_t quiet_ms, const char* why) {
     _discardWhy = why;
     _discardLastMs.store(millis());
+    _discardPacketMs.store(millis());
     _discardCount.store(0);
     _discardStart.store(true);
     _discardQuietMs.store(quiet_ms ? quiet_ms : 1);
 }
 
 void Channel::queue_push(uint8_t byte) {
-    if (discard_byte()) {
+    if (discard_byte(byte)) {
         return;
     }
     bool is_newline = byte == '\n' || byte == '\r';
@@ -429,7 +430,7 @@ void Channel::handleRealtimeCharacter(uint8_t ch) {
 
 void Channel::push(uint8_t byte) {
     _rxSeen.store(true, std::memory_order_relaxed);  // dpCREATOR: jog keep-alive (Jog.h)
-    if (discard_byte()) {
+    if (discard_byte(byte)) {
         return;
     }
     if (is_realtime_command(byte)) {
@@ -458,9 +459,12 @@ Error       Channel::pollLine(char* line) {
         }
         int32_t c;
         while ((c = read()) >= 0) {
-            discard_byte();
+            discard_byte(c);
         }
-        if (millis() - _discardLastMs.load() < _discardQuietMs.load()) {
+        uint32_t now = millis();
+        // Until quiet - or, when what keeps coming has no XMODEM packet start
+        // in it for DISCARD_MAX_MS, until then (an IO16 on this port)
+        if (now - _discardLastMs.load() < _discardQuietMs.load() && now - _discardPacketMs.load() < DISCARD_MAX_MS) {
             return Error::NoData;
         }
         _discardQuietMs.store(0);
@@ -583,7 +587,15 @@ void Channel::print_msg(MsgLevel level, const char* msg) {
 // memory does not need to be reclaimed later.
 // This is the most efficient form, but it only works
 // with fixed messages.
+std::atomic<TaskHandle_t> Channel::_directOutputTask { nullptr };
+
 void Channel::sendLine(MsgLevel level, const char* line) {
+    if (directOutput()) {
+        if (!_closing.load(std::memory_order_acquire)) {
+            print_msg(level, line);
+        }
+        return;
+    }
     if (outputTask && try_acquire_log_ref()) {
         LogMessage msg { this, (void*)line, level, false };
         if (!enqueue_log_message(msg)) {
@@ -605,6 +617,13 @@ void Channel::sendLine(MsgLevel level, const char* line) {
 // This form has intermediate efficiency, as the string
 // is allocated once and freed once.
 void Channel::sendLine(MsgLevel level, const std::string* line) {
+    if (directOutput()) {
+        if (!_closing.load(std::memory_order_acquire)) {
+            print_msg(level, line->c_str());
+        }
+        delete line;
+        return;
+    }
     if (outputTask && try_acquire_log_ref()) {
         LogMessage msg { this, (void*)line, level, true };
         if (!enqueue_log_message(msg)) {
@@ -631,7 +650,7 @@ void Channel::sendLine(MsgLevel level, const std::string* line) {
 // to be allocated and freed, with an intermediate copy.
 // It is used only rarely.
 void Channel::sendLine(MsgLevel level, const std::string& line) {
-    if (outputTask) {
+    if (outputTask && !directOutput()) {
         sendLine(level, new std::string(line));
     } else {
         print_msg(level, line.c_str());

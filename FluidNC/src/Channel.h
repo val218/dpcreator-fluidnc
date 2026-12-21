@@ -140,6 +140,8 @@ protected:
     bool _percent = false;
 
 protected:
+    static std::atomic<TaskHandle_t> _directOutputTask;
+
     bool _active = true;
     bool _paused = false;
 
@@ -150,9 +152,18 @@ protected:
     std::atomic<uint32_t> _discardCount { 0 };
     std::atomic<bool>     _discardStart { false };
     const char*           _discardWhy = "";
-    bool discard_byte() {  // true: the byte is dropped
+    // The last XMODEM packet start (SOH / STX / EOT) seen while discarding: a
+    // sender that keeps retrying keeps the port deaf; other traffic that never
+    // stops (an IO16's frames every 20 ms) does not, after DISCARD_MAX_MS
+    std::atomic<uint32_t> _discardPacketMs { 0 };
+    static constexpr uint32_t DISCARD_MAX_MS = 10000;
+    bool discard_byte(int32_t byte) {  // true: the byte is dropped
         if (!_discardQuietMs.load(std::memory_order_relaxed)) return false;
-        _discardLastMs.store(millis(), std::memory_order_relaxed);
+        uint32_t now = millis();
+        _discardLastMs.store(now, std::memory_order_relaxed);
+        if (byte == 0x01 || byte == 0x02 || byte == 0x04) {
+            _discardPacketMs.store(now, std::memory_order_relaxed);
+        }
         _discardCount.fetch_add(1, std::memory_order_relaxed);
         return true;
     }
@@ -213,6 +224,13 @@ public:
     void        clear_pending_ack() { _pending_ack.store(false, std::memory_order_release); }
     bool        pending_ack() const { return _pending_ack.load(std::memory_order_acquire); }  // next line waits for an ack
     const char* name() { return _name.c_str(); }
+
+    // dpCREATOR: lines sent from this task go to the channel at once instead of
+    // the message queue the polling task drains (UartChannel's report task:
+    // a status report waiting for a starved polling task never reached the
+    // wire, while the R3 counted it as sent - bench 22 Dec 2026)
+    static void setDirectOutputTask(TaskHandle_t task) { _directOutputTask.store(task); }
+    static bool directOutput() { return _directOutputTask.load() && xTaskGetCurrentTaskHandle() == _directOutputTask.load(); }
 
     virtual void sendLine(MsgLevel level, const char* line);
     virtual void sendLine(MsgLevel level, const std::string* line);
