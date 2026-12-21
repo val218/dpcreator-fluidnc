@@ -2,12 +2,52 @@
 // Use of this source code is governed by a GPLv3 license that can be found in the LICENSE file.
 
 #include "UartChannel.h"
+
+#include <atomic>
+#include <mutex>
 #include "LinkLog.h"  // the pendant link black box
 #include "Driver/Console.h"
 #include "Machine/MachineConfig.h"  // config
 #include "Serial.h"                 // allChannels
 #include "Report.h"                 // report_realtime_status
 #include "ExpanderMonitor.h"
+
+#ifndef CONFIG_ASYNC_TCP_PRIORITY
+#    define CONFIG_ASYNC_TCP_PRIORITY 10  // platformio.ini sets it
+#endif
+
+extern TaskHandle_t pollingTask;  // Protocol.cpp: null until protocol_main_loop() starts it
+
+namespace {
+    // UART channels, registered during setup() (never deleted). The report
+    // task reads the list only once the polling task runs, after setup(): no
+    // lock and no copy there.
+    constexpr int         MAX_REPORT_CHANNELS = 8;
+    UartChannel*          _reportChannels[MAX_REPORT_CHANNELS];
+    std::atomic<int>      _reportCount { 0 };
+    std::mutex            _reportMx;  // registration and the task's creation
+    TaskHandle_t          _reportTask = nullptr;
+
+    constexpr UBaseType_t REPORT_TASK_PRIORITY = CONFIG_ASYNC_TCP_PRIORITY + 1;  // above the web server
+    constexpr uint32_t    REPORT_TASK_STACK    = 3072;
+    constexpr TickType_t  REPORT_TASK_PERIOD   = pdMS_TO_TICKS(10);
+
+    void report_task(void*) {
+        TickType_t last = xTaskGetTickCount();
+        while (true) {
+            vTaskDelayUntil(&last, REPORT_TASK_PERIOD);
+            // Not before the polling task runs: during setup() the R3 is not
+            // started yet (see UartChannel::autoReport)
+            if (!pollingTask) {
+                continue;
+            }
+            int n = _reportCount.load();
+            for (int i = 0; i < n; i++) {
+                _reportChannels[i]->reportTick();
+            }
+        }
+    }
+}
 
 UartChannel::UartChannel(objnum_t num, bool addCR) : Channel("uart_channel", num, addCR), _num(num) {
     _lineedit = new Lineedit(this, _line, Channel::maxLine - 1);
@@ -43,6 +83,15 @@ void UartChannel::init(Uart* uart) {
     _uart             = uart;
     _report_when_idle = true;
     allChannels.registration(this);
+    {
+        std::lock_guard<std::mutex> lk(_reportMx);
+        int                         n = _reportCount.load();
+        if (n < MAX_REPORT_CHANNELS) {
+            _reportChannels[n] = this;
+            _reportCount.store(n + 1);
+        }
+    }
+    startReportTask();
     if (_report_interval_ms) {
         log_info(name() << " created at report interval: " << _report_interval_ms);
     } else {
@@ -189,9 +238,28 @@ bool UartChannel::expanderAtLeast(int major, int minor, int patch) const {
     return c >= patch;
 }
 
-extern TaskHandle_t pollingTask;  // Protocol.cpp: null until protocol_main_loop() starts it
+void UartChannel::startReportTask() {
+    std::lock_guard<std::mutex> lk(_reportMx);
+    if (_reportTask) {
+        return;
+    }
+    if (xTaskCreatePinnedToCore(report_task, "uart_rpt", REPORT_TASK_STACK, nullptr, REPORT_TASK_PRIORITY, &_reportTask,
+                                SUPPORT_TASK_CORE) != pdPASS) {
+        _reportTask = nullptr;
+        log_error("UART report task not started: status reports stay on the polling task");
+    }
+}
 
+bool UartChannel::reportTaskRunning() {
+    return _reportTask != nullptr;
+}
+
+// Called by the polling task at the end of pollLine(). With the report task
+// running, the reports of this channel come from there instead.
 void UartChannel::autoReport() {
+    if (reportTaskRunning()) {
+        return;
+    }
     if (!_monitor) {
         Channel::autoReport();
         return;
@@ -201,9 +269,19 @@ void UartChannel::autoReport() {
     // came when the polling task started, after the rest of the start-up
     // (bench 21 Dec 2026: RPTGAP=6188 ms at every boot). An IO16 1.3+ that
     // arms its 1 s report check on the first report would switch its outputs
-    // off and send PinRST (an Expander Reset alarm). From the polling task's
-    // first pass the reports come every report_interval_ms without a break.
+    // off and send PinRST (an Expander Reset alarm).
     if (!pollingTask) {
+        return;
+    }
+    reportTick();
+}
+
+void UartChannel::reportTick() {
+    if (!_active || !_uart) {  // as pollLine(): a channel that never heard from its peer gets no reports
+        return;
+    }
+    if (!_monitor) {
+        Channel::autoReport();
         return;
     }
     TickType_t before = _lastReportTick;

@@ -132,6 +132,16 @@ public:
     uint32_t reportGapMax(bool reset);
     uint32_t reportGaps1s() const { return _rptGaps1s; }
     void     autoReport() override;
+
+    // dpCREATOR: the status reports of UART channels (IO16, pendant, R3
+    // Monitor) come from a task of their own, above the web server's priority
+    // on the same core. The polling task (priority 1) got no CPU while the web
+    // server streamed the 1.8 MB WebUI page: 1.3 s without a report per page
+    // load, 3.5 s for three (bench 21 Dec 2026) - an IO16 1.3+ switches its
+    // outputs off after 1 s, and the pendant's DRO froze.
+    void        reportTick();             // the report task: one look at this channel
+    static void startReportTask();        // once, when the first UART channel is created
+    static bool reportTaskRunning();
     bool               expanderFrame(uint32_t cp) override;
     void               startMonitor();  // [EXP:MON=1] to a dpCREATOR IO expander
     void               requestState();  // [EXP:STATE]: one frame now

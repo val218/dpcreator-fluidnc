@@ -672,8 +672,8 @@ bool Channel::is_visible(const std::string& stem, std::string extension, bool is
 }
 
 void Channel::writeUTF8(uint32_t code) {
+    // One write: a status line written by another task between the bytes of
+    // a codepoint (a pin command to an IO16) would break both
     auto v = _utf8.encode(code);
-    for (auto const& b : v) {
-        write(b);
-    }
+    write(v.data(), v.size());
 }
