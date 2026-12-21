@@ -326,6 +326,18 @@ jobs:
             --title "TEST R3.1 RC1 next after the soak ($SHORT) - not for customers" \
             --notes "After the 20 Dec soak build (769b106): SD card probed before the driver (a hung card fails in about 1 s, never freezes the R3), pendant link black box (\$Pendant/Log). R3: r3-16m-firmware.bin at 0x10000 over USB."
 
+      - name: TEMP publish test build "r3-files-test"
+        if: github.ref == 'refs/heads/r3-files' && hashFiles('.github/backtrace.txt') == ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          SHORT=$(git rev-parse --short HEAD)
+          echo "$SHORT $(git log -1 --format=%s)" > out/version.txt
+          gh release delete r3-files-test -y --cleanup-tag || true
+          gh release create r3-files-test out/* --prerelease --target "$GITHUB_SHA" \
+            --title "TEST R3 integration r3-files ($SHORT, api 15) - not for customers" \
+            --notes "Soaked rc1-next (8b9bbff) plus: SD tool list, protected recovery file + job log, clamps/offcuts, PC-built previews, hostname fallback dpc, IO16 master/slave + hold + report gaps. R3: r3-16m-firmware.bin at 0x10000 over USB (keeps config.yaml and settings)."
+
       - name: Publish as release "w5500-latest"
         if: github.ref == 'refs/heads/fluidnc-4.1.1-w5500'
         env:
