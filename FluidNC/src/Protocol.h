@@ -24,6 +24,9 @@
 const int LINE_BUFFER_SIZE = 256;
 
 void protocol_reset();
+// dpCREATOR: soft restarts (reset, soft stop, alarm reset) since boot - lets a
+// finished file tell "its last moves ran out" from "they were cut off"
+uint32_t protocol_restart_count();
 
 void protocol_init();
 

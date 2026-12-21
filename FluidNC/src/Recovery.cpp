@@ -26,6 +26,7 @@
 #include <Arduino.h>  // millis
 #include "MotionStats.h"  // $Recovery/Save
 #include "Stepper.h"      // buffered_us(): defer the periodic write
+#include "Protocol.h"     // protocol_restart_count(): a stop while the last moves run
 #include "RecStore.h"     // the record in a partition of its own
 #include "Driver/recflash.h"
 #include <mutex>
@@ -622,8 +623,35 @@ void recov_job_start(Channel* file, const std::string& path) {
     save();
 }
 
+// The file was read to its end, but up to a planner-full of its moves are
+// still to run (seconds of motion). The job ends when they have run out;
+// a reset or an alarm before that interrupts it like any other stop.
+static std::atomic<uint32_t> _eofRestarts { 0 };
+
 void recov_job_eof(Channel* ch) {
-    _eof = ch;
+    _eofRestarts = protocol_restart_count();
+    _eof         = ch;
+}
+
+// The motion of a job that has no more lines to send: still running?
+static bool last_moves_running() {
+    return state_is(State::Cycle) || state_is(State::Hold) || state_is(State::SafetyDoor) || plan_get_current_block() != nullptr ||
+           Stepper::buffered_us() != 0;
+}
+
+// The running job's progress record: at a hold, and every interval
+static void progress_save() {
+    // $Recovery/Save=OFF: no flash writes while the job runs (A/B test of
+    // step-stream pauses). The start and the end are still recorded.
+    const bool saves = MotionStats::recoverySaves();
+    bool       hold  = state_is(State::Hold);
+    if (hold && !_holdSaved) {
+        _holdSaved = true;
+        if (saves) save();
+    } else if (!hold) {
+        _holdSaved = false;
+    }
+    if (saves && _r.line != _savedLine && millis() - _lastSaveMs > recov_interval_ms()) save_later();
 }
 
 void recov_poll() {
@@ -643,19 +671,20 @@ void recov_poll() {
                 plan_block_t* b = plan_get_current_block();
                 if (b && b->line_number > 0) _r.line = b->line_number;
             }
-            // $Recovery/Save=OFF: no flash writes while the job runs (A/B test of
-            // step-stream pauses). The start and the end are still recorded.
-            const bool saves = MotionStats::recoverySaves();
-            bool       hold  = state_is(State::Hold);
-            if (hold && !_holdSaved) {
-                _holdSaved = true;
-                if (saves) save();
-            } else if (!hold) {
-                _holdSaved = false;
-            }
-            if (saves && _r.line != _savedLine && millis() - _lastSaveMs > recov_interval_ms()) save_later();
-        } else if (_eof == _file) {
-            // Reached the end of the file: finished, nothing to recover.
+            progress_save();
+        } else if (_eof == _file && protocol_restart_count() == _eofRestarts.load() && !state_is(State::Alarm) &&
+                   !state_is(State::Critical) && last_moves_running()) {
+            // Read to the end, the last moves still run: the job goes on (its
+            // record, the protected file and the job log wait for them). The SD
+            // writes of the job's end must not run now either: this task fills
+            // the step buffer (bench, 21 Dec 2026: an underrun 142 ms into a
+            // 7-line job, when its end was logged as the first move ran).
+            plan_block_t* b = plan_get_current_block();
+            if (b && b->line_number > 0) _r.line = b->line_number;
+            progress_save();
+        } else if (_eof == _file && protocol_restart_count() == _eofRestarts.load() && !state_is(State::Alarm) &&
+                   !state_is(State::Critical)) {
+            // Reached the end of the file and its last move ran out: finished.
             stats_job_end("done", _r.line);
             _r    = Record();
             _file = nullptr;

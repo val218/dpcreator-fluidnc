@@ -780,7 +780,11 @@ static void protocol_do_start_homing() {
     Machine::Homing::run_cycles(Machine::Homing::AllCycles);
 }
 
+static std::atomic<uint32_t> _restarts { 0 };
+uint32_t                     protocol_restart_count() { return _restarts.load(); }
+
 static void protocol_do_soft_restart() {
+    _restarts++;
 #if SUPPORT_LISTENERS
     auto listeners = Listeners::SysListenerFactory::objects();
     for (auto l : listeners) {
