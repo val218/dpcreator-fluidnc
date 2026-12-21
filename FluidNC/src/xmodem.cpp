@@ -112,9 +112,19 @@ static bool check(int crc, const uint8_t* buf, int sz) {
     return false;
 }
 
+// Read until 100 ms of silence - for at most 3 s, feeding the watchdog. A
+// peer that keeps sending (bench 22 Dec 2026: the R3 Monitor's IO16 frames,
+// one every 20 ms on the same port as its upload) kept this loop going past
+// the 5 s task watchdog, which reset the R3 in the middle of an upload.
+// (Also: a 0x00 byte no longer ends the flush early.)
 static void flushinput(void) {
-    while (_inbyte(100) > 0)
-        ;
+    uint32_t start = millis();
+    while (_inbyte(100) >= 0) {
+        feed_watchdog();
+        if (millis() - start >= 3000) {
+            break;
+        }
+    }
 }
 
 // We delay writing each packet until the next one arrives
@@ -246,6 +256,7 @@ int32_t xmodemReceive(Channel* serial, FileStream* out) {
         p           = xbuff;
         *p++        = c;
         size_t want = bufsz + (crc ? 1 : 0) + 3;
+        feed_watchdog();
         auto   res  = serialPort->timedReadBytes(p, want, DLY_1S);
         if (res != want) {
             goto reject;
