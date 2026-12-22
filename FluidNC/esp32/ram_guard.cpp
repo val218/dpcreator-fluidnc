@@ -425,7 +425,7 @@ std::string ram_crash_report() {
 std::string ram_stack_report() {
     static const char* const names[] = { "loopTask", "poller",   "async_tcp",  "vfd_cmdTaskHandle", "sd_check", "limitCheckTask",
                                          "modbus_bus", "dpcup",   "tiT",        "w5500_tsk",         "mdns",     "esp_timer",
-                                         "sys_evt",  "ipc0",     "ipc1",       "uart_init" };
+                                         "sys_evt",  "ipc0",     "ipc1",       "uart_init", "uart_rpt" };
     std::string out = "stack unused (bytes):";
     for (const char* n : names) {
         // FreeRTOS keeps names to configMAX_TASK_NAME_LEN - 1 characters and

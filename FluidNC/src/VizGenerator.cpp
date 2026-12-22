@@ -1370,6 +1370,9 @@ static bool pendant_connected() { return strcmp(pendant_state_name(), "connected
 
 static bool     _prep_pendant = false;  // a pendant was connected: it must show the preview
 static bool     _prep_shown   = false;  // ... and it did ($Viz/Shown)
+static uint32_t _prep_since   = 0;      // Prepare started (millis | 1)
+static uint32_t _prep_quiet   = 0;      // waiting for $Viz/Shown with no preview built or pushed since (millis | 1)
+static bool     _prep_reasked = false;  // VZJ sent once: the pendant shows it again or says Shown again
 static uint32_t _prep_wait    = 0;      // when the scan finished (memory may need a moment)
 static std::string _prep_check, _prep_text;  // why it failed
 
@@ -1420,6 +1423,9 @@ static void prep_start(const std::string& p, bool from_pendant) {
     _prep_text.clear();
     _prep_shown   = false;
     _prep_wait    = 0;
+    _prep_since   = millis() | 1;
+    _prep_quiet   = 0;
+    _prep_reasked = false;
     // From the pendant itself it is connected, whatever the link monitor says.
     _prep_pendant = pendant_connected() || from_pendant;
     std::string why;
@@ -1444,7 +1450,29 @@ static void prep_poll() {
         return;
     }
     // A pendant unplugged meanwhile: carry on without it.
-    if (_prep_pendant && !_prep_shown && pendant_connected()) return;
+    if (_prep_pendant && !_prep_shown && pendant_connected()) {
+        // Not for ever (soak 22 Dec 2026, run 85: the preview went out, no
+        // $Viz/Shown came back, Prepare stayed "loading"). The pendant gives
+        // up a broken stream after 3 tries without telling us, and its Shown
+        // can be lost on the link. The wait counts only while no preview is
+        // built or pushed; after 20 s VZJ asks it once to show the file (it
+        // answers Shown, or loads it again); after 45 s, or 5 min in all,
+        // Prepare fails with the reason - the operator prepares again.
+        uint32_t now = millis();
+        if (_b.active || _p.active || _q_len > 0) {
+            _prep_quiet = 0;
+        } else if (!_prep_quiet) {
+            _prep_quiet = now | 1;
+        }
+        if (_prep_quiet && !_prep_reasked && now - _prep_quiet >= 20000) {
+            _prep_reasked = true;
+            to_pendant("[MSG:VZJ:" + _prep_nc + "]");
+        }
+        if ((_prep_quiet && now - _prep_quiet >= 45000) || now - _prep_since >= 300000) {
+            prep_fail("pendant", "the pendant did not show the preview - check it, then Prepare again");
+        }
+        return;
+    }
     std::string check, text;
     if (!JobCheck::machine_ok(check, text, false)) {
         if (check == "memory") {  // a short dip (a page loading): wait up to 15 s
