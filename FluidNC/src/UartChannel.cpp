@@ -29,7 +29,7 @@ namespace {
     TaskHandle_t          _reportTask = nullptr;
 
     constexpr UBaseType_t REPORT_TASK_PRIORITY = CONFIG_ASYNC_TCP_PRIORITY + 1;  // above the web server
-    constexpr uint32_t    REPORT_TASK_STACK    = 3072;
+    constexpr uint32_t    REPORT_TASK_STACK    = 3584;  // soak 22 Dec: 676 bytes left at 3072, steady
     constexpr TickType_t  REPORT_TASK_PERIOD   = pdMS_TO_TICKS(10);
 
     void report_task(void*) {
