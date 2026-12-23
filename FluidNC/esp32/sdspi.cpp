@@ -99,13 +99,17 @@ static gpio_num_t        _cs       = GPIO_NUM_NC;
 // sd_probe_card() does the start of the identification by hand at 400 kHz,
 // on its own device on the shared bus, taking the bus only for each command
 // (the W5500 keeps running between them):
-//   - CMD0 up to 3 times. No answer: free a card left mid-transfer (wait out a
-//     busy write, Stop Tran token, CMD12), 80 clocks, CMD0 again. Still no
-//     answer: no card - in a few ms instead of two driver timeouts.
-//   - CMD8, then ACMD41 for up to 1 s (the SD specification's limit for a
-//     card to finish powering up). Not ready by then: the card is hung, and
-//     only switching its power off frees it - said once in the log, and the
-//     mount fails at once instead of after seconds.
+//   - CMD0 for up to ~0.5 s (10 tries, 50 ms apart); after the first miss,
+//     free a card left mid-transfer (wait out a busy write, Stop Tran token,
+//     CMD12). Still no answer: no card - in half a second instead of two
+//     driver timeouts.
+//   - CMD8, then ACMD41 for up to 3 s, as patient as upstream's driver. The
+//     first version gave it 1 s (the SD specification's figure) and called
+//     slower but healthy cards hung at power-up; every retry started them
+//     from CMD0 again with 1 s, so they could stay "No SD card" for good
+//     (bench 21 Dec 2026: "ACMD41 0x1 after 1 s"). Not ready after 3 s: the
+//     card is hung, and only switching its power off frees it - said once in
+//     the log, and the mount fails instead of trying again for seconds.
 //   - Ready: the driver identifies it as usual (it starts again with CMD0).
 // ---------------------------------------------------------------------------
 namespace {
@@ -214,11 +218,13 @@ static SdProbe sd_probe_card() {
     if (_cs == GPIO_NUM_NC) return SdProbe::NoBus;
     RawSpi s;
     if (!s.open()) return SdProbe::NoBus;
-    for (int i = 0; i < 2; i++) s.xfer(nullptr, 10);  // 160 clocks, CS high: into SPI mode
-    uint8_t r0 = s.go_idle();
-    if (r0 != 0x01) {
-        // Free a card left mid-transfer by a restart (it stayed powered).
-        if (s.begin()) {
+    // CMD0 for up to ~0.5 s: a card just powered up can take a moment before it
+    // answers (upstream's driver is patient there too). Between the first and
+    // the second try: free a card left mid-transfer by a restart (it stayed
+    // powered) - wait out a busy write, Stop Tran token, CMD12.
+    uint8_t r0 = 0xFF;
+    for (int attempt = 0; attempt < 10 && r0 != 0x01; attempt++) {
+        if (attempt == 1 && s.begin()) {
             s.wait_not_busy(250 * 1000);  // a write finishing
             uint8_t stop = 0xFD;          // end a multi-block write
             s.xfer(&stop, 1);
@@ -228,12 +234,15 @@ static SdProbe sd_probe_card() {
             s.wait_not_busy(250 * 1000);
             s.end();
         }
-        for (int i = 0; i < 2; i++) s.xfer(nullptr, 10);
-        r0 = s.go_idle();
-        if (r0 != 0x01) {
-            s.close();
-            return SdProbe::NoCard;
+        if (attempt > 0) {
+            vTaskDelay(pdMS_TO_TICKS(50));
         }
+        for (int i = 0; i < 2; i++) s.xfer(nullptr, 10);  // 160 clocks, CS high: into SPI mode
+        r0 = s.go_idle();
+    }
+    if (r0 != 0x01) {
+        s.close();
+        return SdProbe::NoCard;
     }
     uint8_t r7[4] = { 0 };
     uint8_t r8    = 0xFF;
@@ -246,7 +255,7 @@ static SdProbe sd_probe_card() {
     uint8_t  crc41 = arg ? 0x77 : 0xE5;
     int64_t  t0    = esp_timer_get_time();
     uint8_t  r41   = 0xFF;
-    while (esp_timer_get_time() - t0 < 1000 * 1000) {
+    while (esp_timer_get_time() - t0 < 3000 * 1000) {  // as upstream's driver: ~3 s
         if (!s.begin()) break;
         s.cmd(55, 0x65);
         r41 = s.cmd(41, crc41, arg);
@@ -262,7 +271,7 @@ static SdProbe sd_probe_card() {
     if (!said) {
         said = true;
         log_warn("SD card: it answers but does not start (CMD8 " << to_hex(r8) << ", ACMD41 " << to_hex(r41)
-                                                                   << " after 1 s) - only switching its power off frees it");
+                                                                   << " after 3 s) - only switching its power off frees it");
     }
     return SdProbe::Hung;
 }
