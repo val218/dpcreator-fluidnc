@@ -57,7 +57,9 @@ private:
     // update task reads and writes the UART itself, FluidNC neither reads nor
     // writes it meanwhile.
     volatile bool _detached = false;
-    bool          off() const { return _released || _detached; }
+    // $Pendant/Type=None: the port is neither read nor written (PendantLink.h)
+    volatile bool _ignored = false;
+    bool          off() const { return _released || _detached || _ignored; }
 
     static constexpr int _ack_timeout = 2000;
 
@@ -80,6 +82,7 @@ public:
     void     release();  // stop using the UART for good (the console handing UART0 to config.yaml)
     void     detach(bool on) { _detached = on; }  // DPC-UP/1 update: the UART belongs to the update task
     bool     detached() const { return _detached; }
+    void     set_ignored(bool on);
     bool     trace() const { return _trace; }
 
     UartChannel(objnum_t num, bool addCR = false);

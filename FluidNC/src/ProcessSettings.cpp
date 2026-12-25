@@ -16,6 +16,7 @@
 #include "Recovery.h"
 #include "ShopData.h"
 #include "PendantLink.h"   // $Pendant/Status
+#include "MpgLink.h"       // $MPG/...
 #include "Teach.h"         // $Teach/..., $Pendant/Point
 #include "Camera.h"        // $Camera, $Camera/Aim
 #include "Parameters.h"  // global_named_params
@@ -619,7 +620,7 @@ static Error go_to_sleep(const char* value, AuthenticationLevel auth_level, Chan
 // The chip ID identifies the board (WebUI licence installs from dpcreator.eu);
 // api is the level of the dpCREATOR commands this firmware has, so a WebUI can
 // tell when it is older than the firmware.
-static constexpr int DPC_API_LEVEL = 15;  // 2: $Spindle, spindle tools:/offset_mm; 3: compact pendant previews (VZ2); 4: $Measure/Save; 5: $VFD/State, $Modbus/Read|Write|Raw|Scan; 6: $Update/List, /dpc/update; 7: |H: homed since boot, $Homed fixed; 8: $Health, $Health/Job, $Health/Clear, |HC:; 9: $SD/Mount (no SD card: SD access fails at once until then); 10: Prepare checks - the pendant gets VZR (ready) / VZF (failed), a job starts only prepared, no VZJ; 11: soft stop - realtime 0x8B / $Job/Stop (hold, then reset: no alarm, position kept); 12: SD tool list - $Tools/List, $Tools/Reload, a listed tool selects its own spindle; 13: shop data - jobs_log.jsonl, $Files/Protected, $Offcut/..., $Clamps/...; 14: PC-built previews - GET /dpc/viz, <job>.vizpc becomes <job>.viz; 15: IO16 master/slave monitor (|EXP: faults and /slave part, $EXP FAULT= SLAVE= RPTGAP=), :hold output option
+static constexpr int DPC_API_LEVEL = 16;  // 2: $Spindle, spindle tools:/offset_mm; 3: compact pendant previews (VZ2); 4: $Measure/Save; 5: $VFD/State, $Modbus/Read|Write|Raw|Scan; 6: $Update/List, /dpc/update; 7: |H: homed since boot, $Homed fixed; 8: $Health, $Health/Job, $Health/Clear, |HC:; 9: $SD/Mount (no SD card: SD access fails at once until then); 10: Prepare checks - the pendant gets VZR (ready) / VZF (failed), a job starts only prepared, no VZJ; 11: soft stop - realtime 0x8B / $Job/Stop (hold, then reset: no alarm, position kept); 12: SD tool list - $Tools/List, $Tools/Reload, a listed tool selects its own spindle; 13: shop data - jobs_log.jsonl, $Files/Protected, $Offcut/..., $Clamps/...; 14: PC-built previews - GET /dpc/viz, <job>.vizpc becomes <job>.viz; 15: IO16 master/slave monitor (|EXP: faults and /slave part, $EXP FAULT= SLAVE= RPTGAP=), :hold output option; 16: wireless pendant through a receiver on UART1 ($MPG/Receiver, $MPG/Report, $MPG/State, [MSG:MPG:...], $Pendant/Type), no $ESPNow/...
 // $Homed -> [MSG:HomedAxes:<axes homed since boot, as |H:>:of=<axes that home>]
 // The WebUI asks after connecting: machine positions only mean "where on the
 // bed" once the axes have homed. (The live [MSG:Homed:..] only comes at the end
@@ -1558,6 +1559,12 @@ Error execute_line(const char* line, Channel& channel, AuthenticationLevel auth_
     if (strncasecmp(line, "$Pendant/Hello=", 15) == 0) {
         pendant_hello(line + 15);
         return Error::Ok;
+    }
+    {
+        Error r;
+        if (mpg_command(line, channel, r)) {  // the wireless pendant's receiver / state
+            return r;
+        }
     }
     // Last crash, for the WebUI banner / decoding: [MSG:Crash:none] or
     // [MSG:Crash:PC=0x... cause=N Backtrace: 0x...:0x00000000 ...]

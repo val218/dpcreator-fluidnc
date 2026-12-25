@@ -730,7 +730,7 @@ static void cache_drop(const std::string& vpath) {
 
 static void to_pendant(const std::string& line) {
     UartChannel* ch = pendant_channel();
-    if (ch) {
+    if (ch && pendant_has_screen()) {
         ch->sendLine(MsgLevelNone, line);
     }
 }
@@ -787,7 +787,7 @@ static bool push_keep_group(int g) {
 
 static void push_begin(const std::string& vpath) {
     push_end();
-    if (!pendant_channel()) return;
+    if (!pendant_channel() || !pendant_has_screen()) return;
     std::error_code ec;
     _p.mount.reset(new FluidPath(vpath, SD, ec));
     if (!ec) _p.f = fopen(vpath.c_str(), "r");
@@ -1569,6 +1569,10 @@ static void run_command(const std::string& line, bool from_pendant) {
 bool viz_command(const char* line, Channel& out, bool on_protocol_task) {
     if (strncmp(line, "$Viz/", 5) != 0 && strncasecmp(line, "$Job/", 5) != 0) return false;
     bool from_pendant = &out == static_cast<Channel*>(pendant_channel());
+    // Only a SmartTabUI asks for previews and prepares jobs: one that does not
+    // say hello (old firmware), plugged in where a receiver was.
+    if (from_pendant) pendant_is(PendantKind::SmartTabUI);
+    from_pendant = from_pendant && pendant_has_screen();
     if (on_protocol_task) {
         run_command(line, from_pendant);
         return true;

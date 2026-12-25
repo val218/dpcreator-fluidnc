@@ -14,6 +14,16 @@
 //                          -> [MSG:PendantInfo:<chip ID>:<version>] to the other channels,
 //                             and after [MSG:Pendant:...] in $Pendant/Status
 //                             (the WebUI shows it and counts pendants for updates)
+//
+// What is on that port ($Pendant/Type, API 16):
+//   Auto (default)  the device says it: $Pendant/Hello = SmartTabUI,
+//                   $MPG/Receiver = the wireless pendant's receiver (MpgLink.h);
+//                   one that says neither is taken for a SmartTabUI
+//   SmartTabUI      previews, and Prepare waits until the pendant shows the job
+//   Wireless        the receiver: no screen, so no previews and no waiting
+//   None            the port is neither read nor written
+// Without a screen the state is "none" for everyone who asks here: there is no
+// pendant to show a job, to update or to tell the network address.
 #pragma once
 #include "Channel.h"
 
@@ -25,5 +35,9 @@ void         pendant_report(Channel& out);
 void         pendant_debug(Channel& out);  // $Pendant/Debug: raw counters
 void         pendant_trace(Channel& out, bool on);  // $Pendant/Trace=on|off
 const char*  pendant_state_name();
+enum class PendantKind : uint8_t { Unknown, SmartTabUI, Receiver };
+void         pendant_is(PendantKind kind);   // what the device on the port said it is
+bool         pendant_has_screen();           // it can show previews (not a receiver, not None)
+void         pendant_make_settings();        // $Pendant/Type
 void         pendant_hello(const char* info);   // $Pendant/Hello=<chip>:<version>
 const char*  pendant_info();                    // "<chip>:<version>" while connected, else ""

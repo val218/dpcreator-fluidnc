@@ -3,6 +3,8 @@
 #include "Machine/MachineConfig.h"
 #include "UartChannel.h"
 #include "Serial.h"
+#include "Settings.h"
+#include "Logging.h"
 
 #include <Arduino.h>  // millis()
 #include <cstdio>
@@ -17,7 +19,22 @@ namespace {
     constexpr uint32_t tx_quiet_ms   = 1500;
     constexpr uint32_t poll_every_ms = 250;
 
+    enum Type : int8_t { TypeAuto = 0, TypeSmartTabUI, TypeWireless, TypeNone };
+    const enum_opt_t typeOptions = {
+        { "Auto", TypeAuto },
+        { "SmartTabUI", TypeSmartTabUI },
+        { "Wireless", TypeWireless },
+        { "None", TypeNone },
+    };
+    EnumSetting* _type = nullptr;
+    int8_t       type() { return _type ? _type->get() : int8_t(TypeAuto); }
+
+    // Kept when the device goes quiet or is unplugged: only another device
+    // saying what it is changes it (both do when they start).
+    volatile PendantKind _kind = PendantKind::Unknown;
+
     Link     _link        = Link::None;
+    Link     _shown       = Link::None;  // what the others were told last
     uint32_t _last_poll   = 0;
     bool     _initialized = false;
     uint32_t _last_noise  = 0;  // noise counter at the previous poll
@@ -65,6 +82,35 @@ namespace {
     }
 }
 
+void pendant_make_settings() {
+    _type = new EnumSetting("Device on the PENDANT port", EXTENDED, WA, NULL, "Pendant/Type", TypeAuto, &typeOptions);
+}
+
+bool pendant_has_screen() {
+    switch (type()) {
+        case TypeWireless:
+        case TypeNone:
+            return false;
+        default:  // also with SmartTabUI chosen: waiting for a receiver to show a job fails every Prepare
+            return _kind != PendantKind::Receiver;
+    }
+}
+
+void pendant_is(PendantKind kind) {
+    if (kind == _kind) {
+        return;
+    }
+    _kind = kind;
+    if (kind == PendantKind::Receiver) {
+        _info[0] = 0;  // the SmartTabUI that was there before
+        if (type() == TypeSmartTabUI) {
+            log_warn("Pendant: $Pendant/Type is SmartTabUI, but a wireless pendant receiver is connected");
+        }
+    } else if (kind == PendantKind::SmartTabUI && type() == TypeWireless) {
+        log_warn("Pendant: $Pendant/Type is Wireless, but a SmartTabUI is connected - it gets no previews");
+    }
+}
+
 UartChannel* pendant_channel() {
     if (!config) {
         return nullptr;
@@ -82,7 +128,7 @@ UartChannel* pendant_channel() {
 }
 
 const char* pendant_state_name() {
-    return name(_link);
+    return name(pendant_has_screen() ? _link : Link::None);
 }
 
 void pendant_debug(Channel& out) {
@@ -104,19 +150,21 @@ void pendant_debug(Channel& out) {
 
 void pendant_report(Channel& out) {
     char buf[80];
-    snprintf(buf, sizeof(buf), "[MSG:Pendant:%s]\n", name(_link));
+    Link l = pendant_has_screen() ? _link : Link::None;
+    snprintf(buf, sizeof(buf), "[MSG:Pendant:%s]\n", name(l));
     out.print(buf);
-    if (_info[0] && _link == Link::Connected) {
+    if (_info[0] && l == Link::Connected) {
         snprintf(buf, sizeof(buf), "[MSG:PendantInfo:%s]\n", _info);
         out.print(buf);
     }
 }
 
 const char* pendant_info() {
-    return _link == Link::Connected ? _info : "";
+    return pendant_has_screen() && _link == Link::Connected ? _info : "";
 }
 
 void pendant_hello(const char* info) {
+    pendant_is(PendantKind::SmartTabUI);
     size_t n = 0;
     for (const char* p = info; *p && n < sizeof(_info) - 1; p++) {
         char c = *p;
@@ -139,15 +187,21 @@ void pendant_poll() {
     UartChannel* ch = pendant_channel();
     if (ch) {
         ch->set_rt_guard(true);  // line-noise bursts never become realtime commands
+        ch->set_ignored(type() == TypeNone);
     }
     Link         l  = evaluate(ch);
     if (!_initialized) {
         _initialized = true;
         _link        = l;
+        _shown       = pendant_has_screen() ? l : Link::None;
         return;
     }
-    if (l != _link) {
-        _link = l;
+    _link = l;
+    if (!pendant_has_screen()) {
+        l = Link::None;
+    }
+    if (l != _shown) {
+        _shown = l;
         char buf[48];
         snprintf(buf, sizeof(buf), "[MSG:Pendant:%s]\r\n", name(l));
         allChannels.print_except(buf, ch);

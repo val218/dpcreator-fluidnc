@@ -30,6 +30,7 @@
 #include "Machine/LimitPin.h"
 #include "Job.h"
 #include "PendantLink.h"   // TabUI pendant presence
+#include "MpgLink.h"       // wireless pendant (receiver) state
 #include "Teach.h"         // teach_poll
 #include "VizGenerator.h"  // queued .viz builds
 #include "Recovery.h"      // job recovery
@@ -379,6 +380,7 @@ static void poll_once() {
         heap_monitor_poll();
         wd_mark(WD_POLL, "pendant_poll");
         pendant_poll();
+        mpg_poll();
         wd_mark(WD_POLL, "teach_poll");
         teach_poll();  // Record & Retrace: pending Add / Measure once Idle
         wd_mark(WD_POLL, "zadj_poll");

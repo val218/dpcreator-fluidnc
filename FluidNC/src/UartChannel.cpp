@@ -497,6 +497,16 @@ int UartChannel::read() {
     return c;
 }
 
+void UartChannel::set_ignored(bool on) {
+    if (on == _ignored) {
+        return;
+    }
+    _ignored = on;
+    if (!on) {
+        flushRx();  // what waited in the driver meanwhile is old: never run it
+    }
+}
+
 void UartChannel::set_rt_guard(bool on) {
     if (on && !_rt_guard && _uart) {
         // Release a transmitter an XOFF may already have paused, then turn
