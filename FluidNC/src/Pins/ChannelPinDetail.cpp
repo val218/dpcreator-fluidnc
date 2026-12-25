@@ -47,9 +47,11 @@ namespace Pins {
 
     void IRAM_ATTR ChannelPinDetail::write(bool high) {
         if (high == _value) {
+            ++_skipped;
             return;
         }
         _value = high;
+        ++_sent;
         //        _channel->write(high ? 0xC5 : 0xC4);
         //        _channel->write(0x80 + _index);
         _channel->writeUTF8(_index + (high ? Channel::PinHighFirst : Channel::PinLowFirst));
