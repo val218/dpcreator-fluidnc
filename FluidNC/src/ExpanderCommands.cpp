@@ -122,7 +122,7 @@ namespace {
                 if (!sid.empty() && !sfw.empty()) sid += " v" + sfw;
                 // status reports to it: the longest gap since the last $EXP, and gaps of 1 s+
                 std::string extra = ",RPTGAP=" + std::to_string(ch->reportGapMax(true)) + ",RPTGAP1S=" + std::to_string(ch->reportGaps1s());
-                // M62-M65 outputs on expanders: changes sent / writes skipped (already in that state)
+                // M62-M65 outputs on expanders: changes sent / writes skipped (already in that state); OUT= is taken (the output bits)
                 std::string outs;
                 for (int p = 0; p < MaxUserDigitalPin; ++p) {
                     uint32_t sent, skipped;
@@ -131,7 +131,7 @@ namespace {
                                 std::to_string(skipped);
                     }
                 }
-                if (!outs.empty()) extra += ",OUT=" + outs;
+                if (!outs.empty()) extra += ",OUTSENT=" + outs;
                 auto line = m->stateLine(now, sid, extra);
                 line.pop_back();  // LogStream adds the closing ']' to a line that starts with '['
                 log_stream(out, line);

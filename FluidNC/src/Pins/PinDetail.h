@@ -43,7 +43,7 @@ namespace Pins {
         virtual int8_t driveStrength() { return -1; }
 
         // dpCREATOR: an IO expander output's changes sent, and writes skipped
-        // because the output already had that state ($Expander/State OUT=)
+        // because the output already had that state ($Expander/State OUTSENT=)
         virtual bool sendCounts(uint32_t& sent, uint32_t& skipped) const { return false; }
 
         virtual bool canStep() { return false; }
