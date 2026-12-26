@@ -1168,17 +1168,24 @@ static Error showModbusValues(const char* value, AuthenticationLevel auth_level,
 }
 
 static Error showHeap(const char* value, AuthenticationLevel auth_level, Channel& out) {
-    if (size_t maxBlock = platform_max_free_block()) {
+    // The largest-block reads walk every block of the heap with its spinlock
+    // held, and a malloc() on the motion core meanwhile waits for that lock
+    // with interrupts masked: the step interrupt comes late (R3 Monitor,
+    // e71028f soak, 26 Dec 2026: 0.3-0.45 ms pauses in 7 of 341 runs, while it
+    // read $Heap/Show during jobs). So: only while the machine stands still.
+    const bool still    = (state_is(State::Idle) || state_is(State::Alarm)) && !Job::active();
+    size_t     maxBlock = still ? platform_max_free_block() : 0;
+    if (maxBlock) {
         log_info("Heap free: " << xPortGetFreeHeapSize() << " min: " << heapLowWater << " max block: " << (unsigned)maxBlock
                                << " min max block: " << maxBlockLowWater);
     } else {
         log_info("Heap free: " << xPortGetFreeHeapSize() << " min: " << heapLowWater);
     }
 #ifdef ARDUINO_ARCH_ESP32
-    // The largest-block and free-piece reads walk the heap with interrupts
-    // masked on this core: only while the machine stands still.
-    log_info("RAM: " << ram_report((state_is(State::Idle) || state_is(State::Alarm)) && !Job::active()));
-    log_info("RAM: " << ram_stack_report());
+    log_info("RAM: " << ram_report(still));
+    if (still) {  // looks the tasks up by name with the scheduler's lock held
+        log_info("RAM: " << ram_stack_report());
+    }
     std::string wc = web_conn_report();
     if (!wc.empty()) log_info("RAM: " << wc);
 #endif
