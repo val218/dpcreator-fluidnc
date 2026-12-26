@@ -87,6 +87,7 @@ extern const ArgEvent reportStatusEvent;
 extern const NoArgEvent safetyDoorEvent;
 extern const NoArgEvent feedHoldEvent;
 extern const NoArgEvent cycleStartEvent;
+extern const NoArgEvent autoCycleStartEvent;  // protocol_auto_cycle_start(): never ends a hold
 extern const NoArgEvent cycleStopEvent;
 extern const NoArgEvent motionCancelEvent;
 extern const NoArgEvent sleepEvent;

@@ -277,6 +277,16 @@ int ToolMemory::tool_in(Spindles::Spindle* s) {
     return -1;
 }
 
+void ToolMemory::put_in(Spindles::Spindle* s, int tool) {
+    if (!s || tool < 0) return;
+    entry(_mem, s).tool = tool;
+    if (s == spindle) {
+        gc_state.current_tool  = tool;
+        gc_state.selected_tool = uint32_t(tool);
+    }
+    _dirty = true;
+}
+
 void ToolMemory::take_out(Spindles::Spindle* s) {
     _takeOut = s;
 }

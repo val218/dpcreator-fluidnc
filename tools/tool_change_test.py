@@ -66,7 +66,7 @@ def check(ok, what):
 class M:
     """One machine: a run directory, started and cut off as often as needed."""
 
-    def __init__(self, name, spindles, home=False, extra="", files=None):
+    def __init__(self, name, spindles, home=False, extra="", files=None, start=True):
         self.d = os.path.join(top, name)
         shutil.rmtree(self.d, ignore_errors=True)
         for s in ("native_localfs", "native_gpio"):
@@ -86,7 +86,8 @@ class M:
             open(self.d + "/native_sd/" + n, "w").write(t)
         self.p, self.home, self.out, self.mpos, self.state, self.wco = None, home, [], [0, 0, 0], "", [0, 0, 0]
         self.tip, self.zs = -60.0, []  # machine Z where the tool touches the setter
-        self.on()
+        if start:
+            self.on()
 
     def on(self, trust=True):
         for f in ("5", "7"):
@@ -570,7 +571,8 @@ def t_hold():
     m.send("M6 T2\n")
     check(m.seen(r"\[MSG:ToolWait:2:0:Relay", 4) != "" and m.wait_state("Hold", 3), "M6 T2 typed: holds: " + m.state)
     m.send("~")
-    check(m.seen(r"ToolWait:none", 3) != "" and m.idle(5) and m.tools()["now"] == "2", "cycle start: T2 in: %s" % m.tools())
+    a, b, c = m.seen(r"ToolWait:none", 3), m.idle(5), m.tools()
+    check(a != "" and b and c["now"] == "2", "cycle start: T2 in: %s %s %s %s" % (a, b, m.state, c))
     m.send("M6 T3\n")
     m.wait_state("Hold", 3)
     m.send("\x18")
@@ -578,6 +580,143 @@ def t_hold():
     m.cmd("$X")
     m.idle()
     check(m.tools()["now"] == "2", "reset instead: still T2: %s" % m.tools())
+    m.done()
+
+
+def io16(m, *args):
+    p = subprocess.Popen([sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "io16_sim.py"), "--dir", m, "--uart", "1", "--inputs", "0000"] + list(args),
+                         stdout=open(m + "/io16.log", "w"), stderr=subprocess.STDOUT)
+    time.sleep(1)
+    return p
+
+
+IO16 = "uart1:\n  txd_pin: gpio.1\n  rxd_pin: gpio.2\n  baud: 1000000\n  mode: 8N1\nuart_channel1:\n  uart_num: 1\n  report_interval_ms: 75\n  message_level: Info\n"
+
+
+def t_knife():
+    """A knife on an IO16 output (Relay with enable_pin), next to the PWM spindle"""
+    m = M("knife", PWM + "Relay:\n  enable_pin: uart_channel1.17\n  tool_num: 9\n  tools: 9\n  off_on_alarm: true\n  offset_mm: 60 0 0\n", start=False, extra=IO16,
+          files={"k.nc": "G21 G90\nT9 M6\nM3\nG1 X5 F600\nM5\nT0 M6\nM3 S500\nG1 X6 F600\nM5\nM30\n"})
+    sim = io16(m.d)
+    m.on()
+
+    def out():
+        n = len(m.lines)
+        m.cmd("$EXP")
+        l = m.seen(r"\[EXP:1,", 2, n)
+        r = re.search(r"OUT=([0-9A-F]{4})", l)
+        return int(r.group(1), 16) if r else -1
+
+    check(m.state == "Idle" and out() == 0, "starts, all outputs off: %s %d" % (m.state, out()))
+    m.cmd("M61 Q9")
+    m.cmd("M3")
+    time.sleep(0.3)
+    check(out() == 2, "T9: M3 switches OUT2 on: %d" % out())
+    m.cmd("M5")
+    time.sleep(0.3)
+    check(out() == 0, "M5 off: %d" % out())
+    m.cmd("M61 Q0")
+    m.cmd("M3 S500")
+    time.sleep(0.3)
+    check(out() == 0, "with T0 the same M3 leaves OUT2 off: %d" % out())
+    m.cmd("M5")
+    m.cmd("M61 Q9")
+    m.cmd("M3")
+    time.sleep(0.2)
+    m.send("G1 X50 F300\n")
+    time.sleep(0.5)
+    on = out()
+    m.send("\x18")
+    time.sleep(0.8)
+    check(on == 2 and out() == 0, "a reset while it cuts switches the knife off: %d -> %d" % (on, out()))
+    m.cmd("$X")
+    m.cmd("$DPC/Position/Trust")
+    m.idle()
+    m.cmd("M3")
+    time.sleep(0.2)
+    m.cmd("M61 Q0")
+    time.sleep(0.2)
+    check(out() == 0, "changing to another tool switches it off: %d" % out())
+    n = len(m.lines)
+    m.start("k.nc")
+    check(m.finish(n) and out() == 0, "a knife and router job runs without a stop")
+    m.done()
+    sim.kill()
+    # the IO16 is not there at the next start
+    os.remove(m.d + "/native_uart1") if os.path.exists(m.d + "/native_uart1") else None
+    m.on(trust=False)
+    time.sleep(3)
+    check(m.p.poll() is None and m.state == "Alarm", "IO16 missing: locked, still running: " + m.state)
+    t = "\n".join(m.lines)
+    check("does not answer" in t and "HTTP started" in t, "says so, and the web server runs")
+    m.cmd("$X")
+    m.cmd("G0 X5")
+    time.sleep(0.5)
+    check(m.mpos[0] == 0 and m.state == "Alarm", "can not be unlocked or moved: %s %s" % (m.state, m.mpos))
+    m.cmd("$Tools/List")
+    m.cmd("$Job/Recovery")
+    m.cmd("$Job/Prepare=/k.nc")
+    m.cmd("$SD/Run=/k.nc")
+    m.done()
+
+
+def t_stops():
+    """Soft stop, reset and power cut at awkward moments of a tool change"""
+    m = M("stops", PWM + ROUTER + "  m6_macro: G53 G0 X90 & G4 P0.5 & G53 G0 X0\n", files={"m.nc": "G21 G90\nT2 M6\nG1 X5 F600\nT3 M6\nG1 X9 F600\nM30\n"})
+    m.cmd("M61 Q1")
+    m.start("m.nc")
+    t = time.time()
+    while m.mpos[0] < 50 and time.time() - t < 10:
+        time.sleep(0.005)
+    m.p.stdin.write(b"\x8b")
+    time.sleep(2.5)
+    check(m.state == "Idle" and m.tools()["now"] == "1", "soft stop in the change: Idle, still T1: %s %s" % (m.state, m.tools()))
+    l, a = m.recovery()
+    check("interrupted" in l, "the job is offered: " + l)
+    n = len(m.lines)
+    m.cmd("$Job/Zeroed")  # no homing on this machine
+    m.cmd("$Job/Resume=2")
+    ok = m.finish(n)
+    check(ok and m.tools()["now"] == "3", "from the M6 line again: runs to the end with T3: %s" % m.tools())
+    n = len(m.lines)
+    m.start("m.nc")
+    t = time.time()
+    while m.mpos[0] < 50 and time.time() - t < 10:
+        time.sleep(0.005)
+    m.cut()
+    m.on()
+    check(m.tools().get("Relay") == "3", "power cut in the change: the last tool that was in: %s" % m.tools())
+    m.cmd("$Job/Discard")
+    m.done()
+    # by hand: E-stop / reset while it waits, then Resume; a second stop later
+    m = M("stops2", PWM + ROUTER, files={"two.nc": JOB2})
+    m.cmd("M61 Q1")
+    m.cmd("G10 L20 P1 X0 Y0 Z0")
+    m.start("two.nc")
+    m.seen("ToolWait:2:12", 25)
+    m.idle()
+    m.send("\x18")
+    time.sleep(1.5)
+    m.idle()
+    l, a = m.recovery()
+    check("tool change" in l and "RecoveryReady:ok" in a, "a reset while it waits (standing still): still offered: " + a.replace("\n", " "))
+    n = len(m.lines)
+    m.cmd("$Job/Resume=12")
+    m.seen("continuing", 5, n)
+    t = time.time()
+    while time.time() - t < 0.3:  # still lifting: the M61 has not run
+        time.sleep(0.005)
+    m.p.stdin.write(b"\x8b")
+    time.sleep(2)
+    l, a = m.recovery()
+    check("interrupted" in l and "ToolWait:2" not in a, "a soft stop after it: an ordinary stop: " + l)
+    ln = int(l.split(":")[3]) if "interrupted" in l else 0
+    m.cmd("G10 L20 P1 Z0")
+    m.cmd("$Job/Zeroed")
+    n = len(m.lines)
+    m.cmd("$Job/Resume=%d" % ln)
+    r = m.seen("continuing|RecoveryErr", 6, n)
+    check("with T2" in r and m.finish(n), "and goes on with T2: %s | %s" % (r, " ".join(m.lines[n:])[-300:]))
     m.done()
 
 

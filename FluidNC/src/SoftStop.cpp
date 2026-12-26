@@ -3,6 +3,7 @@
 #include "Protocol.h"
 #include "System.h"
 #include "Logging.h"
+#include "Job.h"
 #include <Arduino.h>  // millis()
 #include <atomic>
 
@@ -13,7 +14,10 @@ constexpr uint32_t    LIMIT_MS = 20000;
 }  // namespace
 
 void soft_stop_request(const char* who) {
-    if (state_is(State::Cycle)) {
+    // Idle for a moment inside a job (between moves that do not blend, a dwell,
+    // a spindle or laser change): the next move may start before a reset is
+    // taken, and that ended in alarm 3 with the position lost. Hold here too.
+    if (state_is(State::Cycle) || (state_is(State::Idle) && Job::active())) {
         if (!_pending) {
             _t0      = millis();
             _pending = true;
@@ -45,6 +49,12 @@ void soft_stop_poll() {
         _pending = false;
         log_info("Stop: the machine stands still - reset, no alarm");
         protocol_send_event(&rtResetEvent);
+        return;
+    }
+    if (state_is(State::Idle)) {
+        if (millis() - _t0 < 1000) return;  // the hold is still in the queue
+        _pending = false;
+        if (Job::active()) protocol_send_event(&rtResetEvent);
         return;
     }
     if (!state_is(State::Hold) && !state_is(State::Cycle)) {

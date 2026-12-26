@@ -39,6 +39,7 @@ namespace ToolMemory {
     // EMPTY: the operator said that there is none.
     const int EMPTY = -2;
     int  tool_in(Spindles::Spindle* s);
+    void put_in(Spindles::Spindle* s, int tool);  // protocol task: the operator put it in
     void take_out(Spindles::Spindle* s);  // any task: it is empty now (done by poll(), Idle)
     // A job goes on after a stop: the work area the operator had before it
     void set_work_area(int wcs);

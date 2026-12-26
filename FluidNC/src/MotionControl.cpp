@@ -378,7 +378,7 @@ GCUpdatePos mc_probe_cycle(float* target, plan_line_data_t* pl_data, bool away, 
     // Activate the probing state monitor in the stepper module.
     probing = true;
     // Perform probing cycle. Wait here until probe is triggered or motion completes.
-    protocol_send_event(&cycleStartEvent);
+    protocol_send_event(&autoCycleStartEvent);  // a hold pressed just now stays
     do {
         protocol_execute_realtime();
         if (sys.abort()) {

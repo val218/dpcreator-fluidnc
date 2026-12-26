@@ -575,6 +575,8 @@ namespace {
                 return;
             }
             if (s.loaded != (need ? in : have) || (need && need != spindle)) select = "M61 Q" + std::to_string(s.loaded);
+            // At once: a stop before the M61 has run must not bring the old one back
+            if (confirm && !_scan.dry) ToolMemory::put_in(need, s.loaded);
         }
         std::string g = preamble(s, _scan.dry, select);
         if (_scan.dry) {
@@ -892,7 +894,14 @@ void recov_poll() {
             }
             if (Job::channel() == _file) {
                 plan_block_t* b = plan_get_current_block();
-                if (b && b->line_number > 0) _r.line = b->line_number;
+                if (b && b->line_number > 0) {
+                    _r.line = b->line_number;
+                } else if (!b && Stepper::buffered_us() == 0) {
+                    // Lines that do not blend (a laser's S on every line, dwells):
+                    // each has run when we look, so the record stayed at the start.
+                    // Everything up to the line now read has run.
+                    _r.line = std::max(_r.line, uint32_t(_file->lineNumber()));
+                }
             }
             track_tool();
             progress_save();
@@ -920,6 +929,7 @@ void recov_poll() {
             _r.reason = state_is(State::Alarm) ? std::string("alarm ") + std::to_string((int)lastAlarm) : "stopped";
             stats_job_end(_r.reason.c_str(), _r.line);
             _file     = nullptr;
+            if (!_r.line) _r.line = 1;  // stopped before its first move: from the start
             save();
             report();
         }

@@ -753,7 +753,7 @@ void protocol_buffer_synchronize() {
 // execute calls a buffer sync, or the planner buffer is full and ready to go.
 void protocol_auto_cycle_start() {
     if (plan_get_current_block() != NULL && !state_is(State::Cycle) && !state_is(State::Hold)) {  // Check if there are any blocks in the buffer.
-        protocol_send_event(&cycleStartEvent);                                                    // If so, execute them
+        protocol_send_event(&autoCycleStartEvent);                                                // If so, execute them
     }
 }
 
@@ -1142,6 +1142,14 @@ void protocol_cancel_disable_steppers() {
 }
 
 static void protocol_do_initiate_cycle() {
+    // dpCREATOR: a reset has been taken and its restart is queued behind this
+    // cycle start (both came as a move was planned, the state still Idle). The
+    // restart clears planner and steppers but keeps the state: started here,
+    // the machine stayed in Cycle with nothing to run and every line waited for
+    // it (host test, 27 Dec 2026: Stop pressed between two moves).
+    if (sys.abort()) {
+        return;
+    }
     // log_debug("protocol_do_initiate_cycle " << state_name());
     // Start cycle only if queued motions exist in planner buffer and the motion is not canceled.
     sys.step_control = {};  // Restore step control to normal operation
@@ -1246,6 +1254,17 @@ static void protocol_do_cycle_start() {
         default:
             break;
     }
+}
+
+// The R3 starts what is in the planner by itself. Not the operator's cycle
+// start: a hold (or a stop, a door) that was queued in front of it, while the
+// state was still Idle, stays. Before, that hold ended in the same pass and the
+// job ran on (host test, 27 Dec 2026).
+static void protocol_do_auto_cycle_start() {
+    if (state_is(State::Hold) || state_is(State::SafetyDoor) || state_is(State::Sleep)) {
+        return;
+    }
+    protocol_do_cycle_start();
 }
 
 void protocol_disable_steppers() {
@@ -1700,6 +1719,7 @@ const ArgEvent pinInactiveEvent { protocol_do_pin_inactive };
 const NoArgEvent safetyDoorEvent { request_safety_door };
 const NoArgEvent feedHoldEvent { protocol_do_feedhold };
 const NoArgEvent cycleStartEvent { protocol_do_cycle_start };
+const NoArgEvent autoCycleStartEvent { protocol_do_auto_cycle_start };
 const NoArgEvent cycleStopEvent { protocol_do_cycle_stop };
 const NoArgEvent motionCancelEvent { protocol_do_motion_cancel };
 const NoArgEvent sleepEvent { protocol_do_sleep };
@@ -1740,7 +1760,7 @@ void protocol_init() {
 #    define DRAM_ATTR
 #endif
 namespace {
-    enum Keep : uint8_t { K_RESET, K_FAULT, K_LIMIT, K_ALARM, K_DOOR, K_STOP, K_START, K_HOLD, K_N };
+    enum Keep : uint8_t { K_RESET, K_FAULT, K_LIMIT, K_ALARM, K_DOOR, K_STOP, K_START, K_AUTO, K_HOLD, K_N };
     std::atomic<bool>     kept[K_N];
     std::atomic<void*>    kept_arg[K_N];
     std::atomic<bool>     any_kept { false };
@@ -1748,7 +1768,7 @@ namespace {
 
     // Read from interrupts, so in internal RAM (flash may be busy then)
     DRAM_ATTR const Event* const keep_event[K_N] = { &rtResetEvent,    &faultPinEvent,   &limitEvent,      &alarmEvent,
-                                           &safetyDoorEvent, &cycleStopEvent, &cycleStartEvent, &feedHoldEvent };
+                                           &safetyDoorEvent, &cycleStopEvent, &cycleStartEvent, &autoCycleStartEvent, &feedHoldEvent };
 
     void IRAM_ATTR keep_or_count(const Event* evt, void* arg) {
         for (int k = 0; k < K_N; ++k) {
