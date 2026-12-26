@@ -16,7 +16,9 @@
 //             its M6 T.. select, and the active one if it starts a spindle
 //             before any M6. PWM / relay spindles: always fine
 //   travel    the whole toolpath stays inside the machine's travel (the
-//             spoilboard) with the current work offsets; files that set their
+//             spoilboard) with the current work offsets, for each axis that is
+//             homed or has soft limits on (otherwise its machine position
+//             means nothing: travel_unchecked()); files that set their
 //             own offsets (G10, G92, G43.1) or move from an unknown position
 //             cannot be checked and fail here
 //   sd        the SD card read the file without an error, size unchanged
@@ -51,6 +53,9 @@ namespace JobCheck {
     // `for_run` adds the checks that only matter at the start: Idle, and the
     // file's size unchanged since the scan.
     bool machine_ok(std::string& check, std::string& text, bool for_run);
+
+    // Axes the travel check leaves out now ("XYZ"): not homed, soft limits off
+    std::string travel_unchecked();
 
     // Spindles the scanned job uses, for the log: "T1 T3", "active", "none".
     std::string tools_report();

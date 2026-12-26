@@ -5,6 +5,8 @@
 #include "Settings.h"        // coords[]: stored work offsets
 #include "Limit.h"           // limitsMinPosition / limitsMaxPosition: the work area
 #include "Machine/Axes.h"    // Axes::_numberAxis
+#include "Machine/Axis.h"    // _softLimits
+#include "Machine/Homing.h"  // homed_since_boot()
 #include "State.h"           // state_is
 #include "DpcPosition.h"     // position trusted
 #include "FluidPath.h"       // keeps the SD card mounted while we read
@@ -425,6 +427,24 @@ namespace JobCheck {
     // ---- Machine checks
     static const char AXL[] = "XYZ";
 
+    // The work area is in machine coordinates. They mean something only once
+    // the axis is homed: before that, machine 0 is wherever it stood at
+    // power-up, and no work zero makes the job "fit" (Val's bench, 26 Dec
+    // 2026: Z at machine +62.3, area -100..0, every Prepare failed whatever
+    // Z0 was). With soft limits on, the motion check uses the same numbers and
+    // would stop the job with an alarm, so then it is checked here in any case.
+    static bool travel_known(int a) {
+        return Machine::Axes::_axis[a]->_softLimits || bitnum_is_true(Machine::Homing::homed_since_boot(), a);
+    }
+
+    std::string travel_unchecked() {
+        std::string r;
+        for (int a = 0; a < N_AX && a < (int)Machine::Axes::_numberAxis; ++a) {
+            if (!travel_known(a)) r += AXL[a];
+        }
+        return r;
+    }
+
     static bool travel_ok(std::string& text) {
         size_t naxes = Machine::Axes::_numberAxis;
         for (int i = 0; i < 2 * N_SLOTS; ++i) {
@@ -443,7 +463,7 @@ namespace JobCheck {
                 if (!g49) off[2] += gc_state.tool_length_offset[2];
             }
             for (int a = 0; a < N_AX && a < (int)naxes; ++a) {
-                if (!b.used[a]) continue;
+                if (!b.used[a] || !travel_known(a)) continue;
                 float lo = limitsMinPosition(axis_t(a)), hi = limitsMaxPosition(axis_t(a));
                 float mn = b.mn[a] + off[a], mx = b.mx[a] + off[a];
                 char  m[160];

@@ -1484,6 +1484,8 @@ static void prep_poll() {
     }
     log_info("Prepare " << _prep_nc << ": all checks passed (" << sc.moves << " moves, " << sc.bytes << " bytes, tools "
                         << JobCheck::tools_report() << ")");
+    std::string open = JobCheck::travel_unchecked();
+    if (!open.empty()) log_info("Prepare: " << open << " not homed, so the travel is not checked there");
     if (_prep_pendant && _prep_shown) to_pendant("[MSG:VZR:" + _prep_nc + "]");  // its Run turns green
     prep_set(_prep_pendant && _prep_shown ? "ready" : "nopendant", _prep_nc);
 }
