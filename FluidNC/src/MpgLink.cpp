@@ -109,6 +109,15 @@ void mpg_poll() {
         return;
     }
     last = now;
+    // A line of its own is still being worked on ($H from the pendant: minutes
+    // on a big machine). What it sends meanwhile waits behind it, so the
+    // missing $MPG/Receiver says nothing about the receiver.
+    UartChannel* ch = pendant_channel();
+    if (ch && ch->pending_ack()) {
+        std::lock_guard<std::mutex> lock(_mx);
+        _heard = now;
+        return;
+    }
     MpgReport::Report r;
     {
         std::lock_guard<std::mutex> lock(_mx);
