@@ -30,6 +30,7 @@
 #    include "VizGenerator.h"  // VizGenerator plugin (TabUI pendant)
 #    include "DpcoreVersion.h"  // DPCORE_VERSION: the name/version the operator sees
 #    include "Recovery.h"      // job recovery
+#    include "ToolMemory.h"
 #    include "ZAdjust.h"       // live Z adjust
 #    include "Rewind.h"        // handwheel rewind
 #    include "Stats.h"         // job history, hour counters
@@ -51,6 +52,7 @@ void setup() {
 
     set_state(State::Starting);
 
+    bool modules_started = false;
     try {
         timing_init();
 
@@ -165,6 +167,7 @@ void setup() {
         limits_init();
 
         // Initialize system state.
+        modules_started = true;
         for (auto const& module : Modules()) {
             module->init();
         }
@@ -195,6 +198,7 @@ void setup() {
         // PathRetrace + VizGenerator plugin init (TabUI pendant)
         retrace_init();
         viz_init();
+        ToolMemory::init();  // before recov_init(): a job that was cut off knows its tool better
         recov_init();
         zadj_init();
         rewind_init();
@@ -203,6 +207,18 @@ void setup() {
     } catch (std::exception& ex) {
         // Log exception:
         log_config_error("Critical error in setup(): " << ex.what());
+        // An I/O expander that does not answer ends setup() at the first pin on
+        // it, before the network: the machine was locked (right: ConfigAlarm)
+        // with no WebUI to say why (bench, 26 Dec 2026, IO16 unplugged). Start
+        // what does not touch the machine - network and web server - and leave
+        // axes, spindles and outputs as they are.
+        if (!modules_started) {
+            for (auto const& module : Modules()) {
+                try {
+                    module->init();
+                } catch (std::exception& ex2) { log_error("Module " << module->name() << ": " << ex2.what()); }
+            }
+        }
     }
 
     poll_gpios();  // Initial poll to send events for initial pin states

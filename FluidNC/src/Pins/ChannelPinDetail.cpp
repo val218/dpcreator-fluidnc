@@ -102,7 +102,7 @@ namespace Pins {
 
         // The second parameter is used to maintain a list of pin values in the Channel
         Assert(_channel->setAttr(_index, _attributes.has(Pins::PinAttributes::Input) ? &this->_value : nullptr, s),
-               "Expander pin configuration failed: %s %s",
+               "The I/O expander (IO16) on %s does not answer, or refused %s - check its power and cable, then restart",
                _channel->name(),
                s.c_str());
     }

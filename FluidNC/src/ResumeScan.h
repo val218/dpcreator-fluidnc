@@ -6,6 +6,7 @@
 #pragma once
 #include <cstdint>
 #include <string>
+#include "JobSetup.h"
 
 struct ResumeScan {
     // Modal state after the lines fed so far
@@ -20,6 +21,7 @@ struct ResumeScan {
     bool        mist     = false;  // M7
     bool        flood    = false;  // M8
     int         tool     = -1;     // last T word
+    int         loaded   = -1;     // the tool in use: last M6 / M61, or the one the job started with
     float       pos[4]   = { 0, 0, 0, 0 };  // X Y Z A, work coordinates, mm (A in degrees)
     bool        known[4] = { false, false, false, false };
 
@@ -27,6 +29,9 @@ struct ResumeScan {
     uint32_t line         = 0;  // lines fed
     uint32_t lastRetract  = 0;  // a rapid that raised Z (resume on the line after it)
     uint32_t lastToolLine = 0;  // T word or M6 (resume on the line after it)
+
+    // Before the first line: what was set up when the job was started.
+    void start(const JobSetup& j);
 
     // Feed one line (as read from the file, comments allowed).
     void feed_line(const char* text);

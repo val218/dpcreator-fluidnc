@@ -121,6 +121,7 @@ namespace Spindles {
         bool _off_on_alarm = false;
 
         Macro       _m6_macro;
+        Macro       _m6_run { "m6_macro" };  // it plus the line that tells which tool is in now
         std::string _atc_name = "";
 
         // dpCREATOR: exact tool numbers for this spindle ("2" or "2 9") and the
@@ -129,6 +130,7 @@ namespace Spindles {
         std::vector<float> _offset = { 0.0f, 0.0f, 0.0f };
         bool               ownsTool(uint32_t tool);  // tool is in _tools_str
         // dpCREATOR: what M6 does on this spindle - atc (atc:), macro (m6_macro:), none
+        ATCs::ATC*  changer() const { return _atc; }
         const char* changerKind() const { return _atc ? "atc" : (!_m6_macro._gcode.empty() ? "macro" : "none"); }
         bool               hasToolList();
         float              offsetAxis(int axis) { return axis < (int)_offset.size() ? _offset[axis] : 0.0f; }

@@ -21,6 +21,7 @@
 #include <vector>
 #include <map>
 #include <algorithm>
+#include <strings.h>  // strcasecmp
 
 #include "Expression.h"
 #ifndef UNIT_TEST
@@ -639,6 +640,14 @@ bool set_named_param(const char* name, float value) {
     // Convert parameter name to uppercase for canonical form
     std::string canonical_name(name);
     std::transform(canonical_name.begin(), canonical_name.end(), canonical_name.begin(), ::toupper);
+#ifndef UNIT_TEST
+    if (canonical_name == "_CURRENT_TOOL") {  // dpCREATOR: a tool changer says which tool it has put in
+        gc_state.current_tool = int32_t(value);
+        report_ovr_counter    = 0;
+        gc_ovr_changed();
+        return true;
+    }
+#endif
     global_named_params[canonical_name] = value;
     return true;
 }
@@ -688,7 +697,7 @@ bool set_param(const param_ref_t& param_ref, float value) {
         if (name[0] != '_' && Job::active()) {
             return Job::set_param(name, value);
         }
-        if (name[0] == '_' && system_param_exists(name)) {
+        if (name[0] == '_' && strcasecmp(name.c_str(), "_current_tool") != 0 && system_param_exists(name)) {
             log_debug("Attempt to set read-only parameter " << name);
             return false;
         }

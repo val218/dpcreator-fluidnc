@@ -3,6 +3,8 @@
 
 #include "atc_manual.h"
 #include "Machine/MachineConfig.h"
+#include "Parameters.h"
+#include <cmath>
 #include <cstdio>
 
 /*
@@ -48,6 +50,13 @@ namespace ATCs {
 
     void Manual_ATC::probe_notification() {}
 
+    bool Manual_ATC::get_reference(float& z) { return _have_tool_setter_offset && get_global_named_param("_ets_tool1_z", z); }
+    void Manual_ATC::set_reference(float z) {
+        if (_have_tool_setter_offset) return;  // measured since: that one
+        set_named_param("_ets_tool1_z", z);
+        _have_tool_setter_offset = true;
+    }
+
     bool Manual_ATC::tool_change(tool_t new_tool, bool pre_select, bool set_tool, Channel* channel) {
         bool spindle_was_on       = (gc_state.modal.spindle != SpindleState::Disable);   // used to restore the spindle state
         bool was_inch_mode        = (gc_state.modal.units == Units::Inches);             // allows use to restore inch mode if req'd
@@ -71,6 +80,7 @@ namespace ATCs {
             move_to_safe_z();
             move_to_change_location();
             reset();
+            tool_is_in(new_tool);
             return _macro.run(channel, true);
         }
 
@@ -90,6 +100,7 @@ namespace ATCs {
                 _macro.addf("G4P0 0.1");
                 _macro.addf("G43.1Z0");
                 _macro.addf("(MSG : Install tool #%d)", new_tool);
+                tool_is_in(new_tool);
                 if (was_inch_mode) {
                     _macro.addf("G20");
                 }
@@ -115,7 +126,15 @@ namespace ATCs {
             if (!_have_tool_setter_offset) {
                 move_over_toolsetter();
                 ets_probe();
-                _macro.addf("#<_ets_tool1_z>=[#5063]");  // save the value of the tool1 ETS Z
+                // save the value of the tool1 ETS Z. A tool that already has a
+                // length (put back after a power cut, Recovery.cpp) is not
+                // tool1: take its length off, or the next one is wrong by it.
+                float len = gc_state.tool_length_offset[Z_AXIS] + (spindle ? spindle->offsetAxis(Z_AXIS) : 0.0f);
+                if (std::fabs(len) < 0.0005f) {
+                    _macro.addf("#<_ets_tool1_z>=[#5063]");
+                } else {
+                    _macro.addf("#<_ets_tool1_z>=[#5063 %c %s]", len < 0 ? '+' : '-', formatFloat(std::fabs(len), 4).c_str());
+                }
                 _have_tool_setter_offset = true;
             }
 
@@ -133,6 +152,7 @@ namespace ATCs {
             // TLO is simply the difference between the tool1 probe and the new tool probe.
             _macro.addf("#<_my_tlo_z >=[#5063 - #<_ets_tool1_z>]");
             _macro.addf("G43.1Z#<_my_tlo_z>");
+            tool_is_in(new_tool);  // with its length
 
             move_to_safe_z();
 
@@ -166,6 +186,9 @@ namespace ATCs {
         _macro.addf("G43.1Z0");                             // reset the TLO to 0
         _macro.addf("(MSG: TLO Z reset to 0)");             //
     }
+
+    // Nothing else told the g-code parser: M6 left the old number there
+    void Manual_ATC::tool_is_in(tool_t tool) { _macro.addf("#<_current_tool>=%d", int(tool)); }
 
     void Manual_ATC::move_to_change_location() {
         move_to_safe_z();

@@ -17,6 +17,7 @@ bool read_number(const std::string_view sv, float& value /*, bool in_expression 
 bool perform_assignments();
 bool named_param_exists(std::string& name);
 bool set_named_param(const char* name, float value);
+bool get_global_named_param(const std::string& name, float& value);
 bool set_numbered_param(ngc_param_id_t, float value);
 
 // Forward declarations

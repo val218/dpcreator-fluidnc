@@ -40,6 +40,7 @@ namespace ATCs {
         float  _tool_setter_position[MAX_N_AXIS];
 
         void move_to_change_location();
+        void tool_is_in(tool_t tool);
         void move_to_safe_z();
         void move_over_toolsetter();
         void ets_probe();
@@ -51,6 +52,9 @@ namespace ATCs {
         void init() override;
         void probe_notification() override;
         bool tool_change(tool_t value, bool pre_select, bool set_tool, Channel* channel) override;
+
+        bool get_reference(float& z) override;
+        void set_reference(float z) override;
 
         void validate() override {}
 

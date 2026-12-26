@@ -29,7 +29,14 @@
 #include <cstdint>
 #include <string>
 
+namespace Spindles {
+    class Spindle;
+}
+
 namespace JobCheck {
+    // The spindle M6 T<tool> / M61 Q<tool> selects (read-only)
+    Spindles::Spindle* spindle_for_tool(uint32_t tool);
+
     // Scan of the file (protocol task only).
     bool scan_begin(const std::string& path, std::string& why);  // false: cannot open (why)
     bool scan_step(int64_t budget_us);                          // true: finished (ok or not)

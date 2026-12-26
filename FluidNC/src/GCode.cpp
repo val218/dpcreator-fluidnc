@@ -16,6 +16,7 @@
 #include "Serial.h"  // allChannels
 #include "Jog.h"
 #include "Protocol.h"             // protocol_buffer_synchronize
+#include "ToolMemory.h"           // work_area()
 #include "MotionControl.h"        // mc_override_ctrl_update
 #include "Machine/UserOutputs.h"  // setAnalogPercent
 #include "Machine/UserInputs.h"   // read digital/analog inputs
@@ -2107,6 +2108,7 @@ Error gc_execute_line(const char* input_line, Channel& channel) {
     // M0,M1,M2,M30: Perform non-running program flow actions. During a program pause, the buffer may
     // refill and can only be resumed by the cycle start run-time command.
     gc_state.modal.program_flow = gc_block.modal.program_flow;
+    bool in_job = false;
     switch (gc_state.modal.program_flow) {
         case ProgramFlow::Running:
             break;
@@ -2126,6 +2128,7 @@ Error gc_execute_line(const char* input_line, Channel& channel) {
             protocol_buffer_synchronize();  // Sync and finish all remaining buffered motions before moving on.
 
             if (Channel* jc = Job::channel()) {
+                in_job = true;
                 jc->end();
             }
             // Upon program complete, only a subset of g-codes reset to certain defaults, according to
@@ -2137,7 +2140,8 @@ Error gc_execute_line(const char* input_line, Channel& channel) {
             gc_state.modal.distance     = Distance::Absolute;
             gc_state.modal.feed_rate    = FeedRate::UnitsPerMin;
             // gc_state.modal.cutter_comp = CutterComp::Disable; // Not supported.
-            gc_state.modal.coord_select = CoordIndex::G54;
+            // dpCREATOR: after a job, the work area the operator had selected
+            gc_state.modal.coord_select = in_job ? CoordIndex(int(CoordIndex::G54) + ToolMemory::work_area()) : CoordIndex::G54;
             gc_state.modal.spindle      = SpindleState::Disable;
             gc_state.modal.coolant      = {};
             if (config->_enableParkingOverrideControl) {

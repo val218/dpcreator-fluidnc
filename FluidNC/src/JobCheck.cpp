@@ -2,6 +2,7 @@
 #include "JobCheck.h"
 
 #include "GCode.h"           // gc_state, CoordIndex
+#include "ToolLib.h"         // toollib_spindle_for
 #include "Settings.h"        // coords[]: stored work offsets
 #include "Limit.h"           // limitsMinPosition / limitsMaxPosition: the work area
 #include "Machine/Axes.h"    // Axes::_numberAxis
@@ -483,8 +484,13 @@ namespace JobCheck {
     }
 
     // The spindle M6 T<tool> selects: the same rule as Spindle::switchSpindle
-    // (a tools: list wins, else the closest tool_num at or below), read-only.
-    static Spindles::Spindle* spindle_for_tool(uint32_t tool) {
+    // (the SD tool list, then a tools: list, else the closest tool_num at or below), read-only.
+    Spindles::Spindle* spindle_for_tool(uint32_t tool) {
+        if (const char* listed = toollib_spindle_for(tool)) {  // the SD tool list names its spindle
+            for (auto s : Spindles::SpindleFactory::objects()) {
+                if (strcasecmp(s->name(), listed) == 0) return s;
+            }
+        }
         Spindles::Spindle* cand = nullptr;
         for (auto s : Spindles::SpindleFactory::objects()) {
             if (s->ownsTool(tool)) return s;

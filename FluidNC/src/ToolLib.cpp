@@ -7,6 +7,8 @@
 #include "Serial.h"
 #include "GCode.h"
 #include "Spindles/Spindle.h"
+#include "Job.h"
+#include "Logging.h"
 #include "State.h"  // state_is(): the first read only while standing still
 
 #include <Arduino.h>  // millis
@@ -18,6 +20,7 @@
 
 namespace {
     const char* FILE_PATH = "/.dpc/tools.txt";
+    const char* COPY_PATH = "/tools_copy.txt";  // internal flash: the list without the card
 
     struct Tool {
         uint32_t n;
@@ -29,6 +32,10 @@ namespace {
     int           _count    = 0;
     bool          _loaded   = false;
     uint32_t      _lastTry  = 0;
+    bool          _copy     = false;  // the list in RAM came from the copy
+    bool          _copyRead = false;
+    std::string   _toCopy;            // a new list to copy, once nothing moves
+    bool          _copyDue = false;
 
     void copy(char* d, size_t n, const char* s, size_t len) {
         if (len >= n) len = n - 1;
@@ -39,26 +46,74 @@ namespace {
         }
     }
 
-    // Read the file. A missing file = an empty list (loaded); no card = not loaded.
+    bool have_room() {
+        if (!_tools) _tools = (Tool*)heap_caps_calloc(MAX_TOOLS, sizeof(Tool), MALLOC_CAP_SPIRAM);
+        return _tools != nullptr;
+    }
+
+    void read_text(const char* path, const Volume& fs, std::string& text) {
+        FileStream f(path, "r", fs);  // throws when it is not there
+        char       buf[256];
+        int        n;
+        while ((n = f.read(buf, sizeof(buf))) > 0 && text.size() < 8192) text.append(buf, n);
+    }
+
+    void parse(const std::string& text);
+
+    // The copy in internal flash: used until the card's list is read, and when
+    // the card has none (a new card, a card that does not start).
+    void load_copy() {
+        if (_copyRead || !have_room()) return;
+        _copyRead = true;
+        std::string text;
+        try {
+            read_text(COPY_PATH, LocalFS, text);
+        } catch (...) { return; }  // none yet
+        parse(text);
+        _copy = true;
+    }
+
+    // Read the file. No card = not loaded; a card without the file: the copy.
     bool load() {
-        if (!_tools) {
-            _tools = (Tool*)heap_caps_calloc(MAX_TOOLS, sizeof(Tool), MALLOC_CAP_SPIRAM);
-            if (!_tools) return false;
-        }
+        if (!have_room()) return false;
         if (sd_unavailable()) return false;
         std::string text;
         try {
-            FileStream f(FILE_PATH, "r", SD);
-            char       buf[256];
-            int        n;
-            while ((n = f.read(buf, sizeof(buf))) > 0 && text.size() < 8192) text.append(buf, n);
+            read_text(FILE_PATH, SD, text);
         } catch (const ErrorException&) {
-            _count  = 0;  // the card is there, the file is not
+            load_copy();
+            if (!_copy && !_loaded) _count = 0;  // the card is there, the file is not
             _loaded = true;
             return true;
         } catch (...) {
             return false;  // the card did not mount
         }
+        parse(text);
+        _copy    = false;
+        _loaded  = true;
+        _toCopy  = text;
+        _copyDue = true;
+        return true;
+    }
+
+    void write_copy() {
+        _copyDue = false;
+        std::string old;
+        bool        same = false;
+        try {
+            read_text(COPY_PATH, LocalFS, old);
+            same = old == _toCopy;
+        } catch (...) {}
+        if (!same) {
+            try {
+                FileStream f(COPY_PATH, "w", LocalFS);
+                f.write(reinterpret_cast<const uint8_t*>(_toCopy.data()), _toCopy.size());
+            } catch (...) { log_warn("Tool list: no copy in internal flash"); }
+        }
+        _toCopy = std::string();
+    }
+
+    void parse(const std::string& text) {
         int    count = 0;
         size_t pos   = 0;
         while (pos < text.size() && count < MAX_TOOLS) {
@@ -86,9 +141,7 @@ namespace {
             for (int k = (int)strlen(t.spindle) - 1; k >= 0 && t.spindle[k] == ' '; --k) t.spindle[k] = 0;
             ++count;
         }
-        _count  = count;
-        _loaded = true;
-        return true;
+        _count = count;
     }
 
     Spindles::Spindle* find_spindle(const char* name) {
@@ -100,11 +153,13 @@ namespace {
 }
 
 void toollib_poll() {
+    if (_copyDue && !Job::active() && (state_is(State::Idle) || state_is(State::Alarm))) write_copy();
     if (_loaded) return;
     // This runs on the task that fills the step buffer: an SD read (or a
     // failing mount) must not run while anything moves - a job streamed from
     // the WebUI or the Uploader runs without the SD card.
     if (!state_is(State::Idle) && !state_is(State::Alarm)) return;
+    load_copy();  // at once: the tools and their spindles before the card is up
     uint32_t now = millis();
     if (_lastTry && now - _lastTry < 10000) return;  // no card: try again in 10 s, never per pass
     _lastTry = now ? now : 1;
@@ -112,7 +167,7 @@ void toollib_poll() {
 }
 
 const char* toollib_spindle_for(uint32_t tool) {
-    if (!_loaded || !_tools) return nullptr;
+    if ((!_loaded && !_copy) || !_tools) return nullptr;
     for (int i = 0; i < _count; i++) {
         if (_tools[i].n == tool && _tools[i].spindle[0]) return _tools[i].spindle;
     }
@@ -136,7 +191,8 @@ bool toollib_command(const char* line, Channel& channel) {
         // The list read at boot or by the last $Tools/Reload (the WebUI sends
         // it after saving): not the SD card again for every pendant or WebUI
         // that asks, which may come while a job reads its file.
-        if (!_loaded && !load()) {
+        load_copy();
+        if (!_loaded && !load() && !_copy) {
             channel.print("[MSG:ToolErr:no SD card - the tool list is kept on it]\n");
         }
         for (auto s : Spindles::SpindleFactory::objects()) {

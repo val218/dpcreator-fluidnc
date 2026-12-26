@@ -40,6 +40,11 @@ namespace ATCs {
         // decide whether to return Error::Deferred.
         virtual bool tool_change(tool_t value, bool pre_select, bool set_tool, Channel* channel) = 0;
 
+        // dpCREATOR (ToolMemory.h): the tool setter's reference, machine Z of
+        // the first tool, kept over a restart. false: none yet.
+        virtual bool get_reference(float& z) { return false; }
+        virtual void set_reference(float z) {}
+
         ATC* _atc;
 
         // Configuration handlers:

@@ -207,10 +207,12 @@ namespace Spindles {
             if (set_tool) {
                 return false;
             }
-            // What happens if the macro failed...set alarm in macro & test here?
-            //gc_state.current_tool = gc_state.selected_tool;
-            return _m6_macro.run(channel, true);
-            //}
+            // The last line runs only when the macro came to its end: a change
+            // that failed or was stopped halfway leaves the old tool.
+            std::string g = _m6_macro.get();
+            while (!g.empty() && (g.back() == '&' || isspace(uint8_t(g.back())))) g.pop_back();
+            _m6_run.set(g + "\n#<_current_tool>=" + std::to_string(tool_number));
+            return _m6_run.run(channel, true);
         }
 
         return false;

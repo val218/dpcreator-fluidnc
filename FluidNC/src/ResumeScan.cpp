@@ -6,6 +6,21 @@
 #include <cstdlib>
 #include <cstring>
 
+void ResumeScan::start(const JobSetup& j) {
+    if (!j.valid) return;
+    inch     = j.inch;
+    absolute = !j.relative;
+    plane    = j.plane;
+    wcs      = JobSetup::wcs_name(j.wcs);
+    feed     = j.feed;
+    speed    = j.speed;
+    spindle  = j.spindle;
+    mist     = j.mist;
+    flood    = j.flood;
+    tool     = j.tool;
+    loaded   = j.tool;
+}
+
 void ResumeScan::feed_line(const char* text) {
     ++line;
 
@@ -30,6 +45,9 @@ void ResumeScan::feed_line(const char* text) {
     bool   g53       = false;  // machine coordinates for this line
     bool   g28       = false;  // G28 / G30 / G92: position becomes unknown
     bool   toolWord  = false;
+    bool   change    = false;  // M6
+    bool   setTool   = false;  // M61
+    int    qWord     = -1;
     int    newMotion = -1;
     const char* p    = buf;
     while (*p) {
@@ -65,6 +83,9 @@ void ResumeScan::feed_line(const char* text) {
                     case 570: wcs = "G57"; break;
                     case 580: wcs = "G58"; break;
                     case 590: wcs = "G59"; break;
+                    case 591: wcs = "G59.1"; break;
+                    case 592: wcs = "G59.2"; break;
+                    case 593: wcs = "G59.3"; break;
                     default: break;
                 }
                 break;
@@ -75,10 +96,12 @@ void ResumeScan::feed_line(const char* text) {
                 else if (m == 7) mist = true;
                 else if (m == 8) flood = true;
                 else if (m == 9) mist = flood = false;
-                else if (m == 6) toolWord = true;
+                else if (m == 6) toolWord = change = true;
+                else if (m == 61) toolWord = setTool = true;
                 break;
             }
             case 'T': tool = (int)lroundf(v); toolWord = true; break;
+            case 'Q': qWord = (int)lroundf(v); break;
             case 'F': feed = v; break;
             case 'S': speed = v; break;
             case 'X': words[0] = v; has[0] = true; break;
@@ -91,6 +114,8 @@ void ResumeScan::feed_line(const char* text) {
 
     if (newMotion >= 0) motion = newMotion;
     if (toolWord) lastToolLine = line;
+    if (change && tool >= 0) loaded = tool;                  // T and M6 may stand in either order
+    if (setTool && qWord >= 0) loaded = tool = qWord;
 
     if (g28) {  // reference moves / offsets: where the tool ends up is not known here
         for (int i = 0; i < 4; ++i) {

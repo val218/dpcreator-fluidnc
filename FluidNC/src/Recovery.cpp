@@ -1,6 +1,10 @@
 // Recovery.cpp - see Recovery.h
 #include "Recovery.h"
 #include "ResumeScan.h"
+#include "JobSetup.h"
+#include "ToolMemory.h"
+#include "JobCheck.h"  // spindle_for_tool()
+#include "Spindles/Spindle.h"
 #include "Rewind.h"
 #include "Stats.h"
 
@@ -54,6 +58,7 @@ namespace {
         // coordinates somewhere else, so the operator sets the work zero again
         // ($Job/Zeroed) before a resume - homing alone is not enough.
         bool        unhomed = false;
+        JobSetup    setup;  // what was set before the first line; the tool in the spindle
     };
     Record                _r;
     Channel*              _file = nullptr;           // the job's file channel while it runs
@@ -73,6 +78,32 @@ namespace {
     };
     Scan  _scan;
     Macro _resumeMacro { "resume" };
+
+    uint32_t _startRestarts = 0;           // protocol_restart_count() at the job's start
+    bool     _cutOff        = false;       // the record says "running": the power went
+    bool     _toolDirty     = false;       // the tool or its length changed: not saved yet
+
+    // The tool in use. Never told by M6 / M61: the active spindle's own number.
+    int gc_tool() { return gc_state.current_tool >= 0 ? int(gc_state.current_tool) : spindle ? int(spindle->_tool) : 0; }
+
+    // What is set up now, for a job that starts now
+    JobSetup setup_now() {
+        JobSetup j;
+        j.valid    = true;
+        j.tool     = gc_tool();
+        j.wcs      = int(gc_state.modal.coord_select) - int(CoordIndex::G54);
+        j.inch     = gc_state.modal.units == Units::Inches;
+        j.relative = gc_state.modal.distance == Distance::Incremental;
+        j.plane    = gc_state.modal.plane_select == Plane::XY ? 17 : gc_state.modal.plane_select == Plane::ZX ? 18 : 19;
+        j.feed     = j.inch ? gc_state.feed_rate / 25.4f : gc_state.feed_rate;
+        j.speed    = gc_state.spindle_speed;
+        j.spindle  = gc_state.modal.spindle == SpindleState::Cw ? 3 : gc_state.modal.spindle == SpindleState::Ccw ? 4 : 5;
+        j.mist     = gc_state.modal.coolant.Mist;
+        j.flood    = gc_state.modal.coolant.Flood;
+        j.now_tool = j.tool;
+        for (int i = 0; i < 3; i++) j.tlo[i] = i < int(Axes::_numberAxis) ? gc_state.tool_length_offset[i] : 0.0f;
+        return j;
+    }
 
     const char* REC_FILE = "recovery.txt";  // on the local filesystem
 
@@ -196,7 +227,15 @@ namespace {
         // five fields and ignores the rest.
         int n = snprintf(buf, cap, "REC1\n%s\n%u\n%s\n%s\nhomed=%d\n", st_name(s), (unsigned)_r.line, _r.reason.c_str(),
                          _r.path.c_str(), _r.unhomed ? 0 : 1);
-        return std::max(0, std::min(n, (int)cap - 1));
+        n = std::max(0, std::min(n, (int)cap - 1));
+        // A seventh: "setup=..." (JobSetup.h). All of it, or none.
+        char t[160];
+        int  m = _r.setup.format(t, sizeof(t));
+        if (m > 0 && m < int(sizeof(t)) && n + m < int(cap)) {
+            memcpy(buf + n, t, size_t(m) + 1);
+            n += m;
+        }
+        return n;
     }
 
     // The file the record keeps, for the file guards on other tasks.
@@ -266,6 +305,7 @@ namespace {
             // The controller restarted while the job ran: power loss or a crash.
             _r.st     = St::Interrupted;
             _r.reason = "power off / restart";
+            _cutOff   = true;
         } else if (!strcmp(st, "interrupted")) {
             _r.st     = St::Interrupted;
             _r.reason = why;
@@ -275,6 +315,7 @@ namespace {
         _r.line    = strtoul(line, nullptr, 10);
         _r.path    = path;
         _r.unhomed = strncmp(p, "homed=0", 7) == 0;  // optional sixth field (records before Dec 2026 have none)
+        _r.setup.parse(p);
         return true;
     }
 
@@ -350,6 +391,7 @@ namespace {
         _scan.resume = resume;
         _scan.dry    = dry;
         _scan.target = target;
+        _scan.rs.start(_r.setup);  // the file continues what was set up before it
         return true;
     }
 
@@ -366,7 +408,8 @@ namespace {
 
     // Commands that put the machine where the file had it just before line
     // `target`, then (unless dry) start spindle / coolant and lower the tool.
-    std::string preamble(const ResumeScan& s, bool dry) {
+    // `select`: "M61 Q<n>" when the line needs another spindle than the selected one.
+    std::string preamble(const ResumeScan& s, bool dry, const std::string& select) {
         std::string g;
         float safeZ = limitsMaxPosition(Z_AXIS) - 0.5f;
         if (!bitnum_is_true(Machine::Homing::homed_since_boot(), Z_AXIS)) {
@@ -375,10 +418,9 @@ namespace {
             // height at power-up, and could be below the tool. 10 mm above the
             // work Z zero of the file's WCS (just set again: $Job/Zeroed), never
             // down from where the tool is.
-            int idx = atoi(s.wcs.c_str() + 1) - 54;
-            idx     = idx < 0 ? 0 : idx > 5 ? 5 : idx;
+            int   idx               = JobSetup::wcs_index(s.wcs.c_str());
             float wco[MAX_N_AXIS] = {};
-            coords[CoordIndex::G54 + idx]->get(wco);
+            if (coords[CoordIndex::G54 + idx]) coords[CoordIndex::G54 + idx]->get(wco);  // G59.1-3: only with more axes
             float zeroZ = wco[Z_AXIS] + gc_state.coord_offset[Z_AXIS] + gc_state.tool_length_offset[Z_AXIS];
             safeZ       = Machine::Homing::lift_mpos_z(zeroZ, safeZ);
         }
@@ -389,14 +431,25 @@ namespace {
         addf(g, "M5");
         addf(g, "M9");
         addf(g, "G53 G0 Z%.3f", safeZ);  // lift first - never turn on or move sideways in the part
+        if (!select.empty()) addf(g, "%s", select.c_str());  // before X Y: a spindle can have its own offset
         if (s.known[0] && s.known[1]) {
             if (s.known[3] && config->_axes->_numberAxis > 3) addf(g, "G0 X%.4f Y%.4f A%.4f", s.pos[0], s.pos[1], s.pos[3]);
             else addf(g, "G0 X%.4f Y%.4f", s.pos[0], s.pos[1]);
         }
         if (dry) return g;
-        if ((s.spindle == 3 || s.spindle == 4) && s.speed > 0) {
-            addf(g, "M%d S%.0f", s.spindle, s.speed);
-            addf(g, "G4 P2");  // spin up
+        if (s.tool >= 0 && s.loaded >= 0 && s.tool != s.loaded) addf(g, "T%d", s.tool);  // picked for the next M6
+        // Also with S0: the file only writes S from here on, and without its
+        // M3 the output stayed off to the end of the job (bench, 26 Dec 2026:
+        // a laser file, M3 S0 on line 6).
+        const bool  on    = s.spindle == 3 || s.spindle == 4;
+        const bool  laser = spindle && spindle->isRateAdjusted();
+        char        run[40];
+        snprintf(run, sizeof(run), "M%d S%.0f", s.spindle, s.speed);
+        if (on && !laser) {
+            addf(g, "%s", run);
+            if (s.speed > 0) addf(g, "G4 P2");  // spin up
+        } else if (!on && s.speed > 0) {
+            addf(g, "S%.0f", s.speed);  // for an M3 further on without its own S
         }
         if (s.mist) addf(g, "M7");
         if (s.flood) addf(g, "M8");
@@ -408,6 +461,7 @@ namespace {
             addf(g, "G0 Z%.4f", s.pos[2] + 3.0f);
             addf(g, "G1 Z%.4f F%.1f", s.pos[2], plunge);
         }
+        if (on && laser) addf(g, "%s", run);  // only at the start point: no beam on the way there
         // The file's next lines may rely on the modal motion: set it with a
         // zero-length move (relative X0).
         if (s.motion == 1) {
@@ -443,7 +497,25 @@ namespace {
             report();
             return;
         }
-        std::string g = preamble(s, _scan.dry);
+        // The tool the file has in use at this line, and the one in the spindle.
+        // They differ when the operator picks a line before a tool change.
+        std::string select;
+        const int   have = gc_tool();
+        if (s.loaded >= 0) {
+            Spindles::Spindle* need = JobCheck::spindle_for_tool(uint32_t(s.loaded));
+            if (s.loaded != have && have > 0 && need == spindle) {
+                char e[150];
+                snprintf(e, sizeof(e), "line %u needs T%d, but T%d is in the spindle - change to T%d first, or pick a line after the tool change",
+                         (unsigned)_scan.target, s.loaded, have, s.loaded);
+                report_err(e);
+                _r.st = St::Interrupted;
+                scan_stop();
+                report();
+                return;
+            }
+            if (s.loaded != have || (need && need != spindle)) select = "M61 Q" + std::to_string(s.loaded);
+        }
+        std::string g = preamble(s, _scan.dry, select);
         if (_scan.dry) {
             scan_stop();
             _r.st = St::Interrupted;
@@ -459,16 +531,26 @@ namespace {
         InputFile*  f    = _scan.f;
         std::string path = _r.path;
         uint32_t    line = _scan.target;
-        _scan.f          = nullptr;
+        const int   tool = s.loaded >= 0 ? s.loaded : have;
+        auto        spin = JobCheck::spindle_for_tool(uint32_t(tool));
+        const JobSetup setup = _r.setup;  // stopped again: still what the first start had
+        _scan.f              = nullptr;
         scan_stop();
         // The file continues at `line`; the preamble runs first (on top of it).
         recov_job_start(f, path);
-        _r.line = line;
+        if (setup.valid) {
+            JobSetup now = _r.setup;
+            _r.setup     = setup;
+            _r.setup.now_tool = now.now_tool;
+            memcpy(_r.setup.tlo, now.tlo, sizeof(now.tlo));
+        }
+        _r.line    = line;
+        _toolDirty = true;
         Job::nest(f, nullptr, nullptr);
         _resumeMacro.set(g);
         _resumeMacro.run(nullptr);
         char m[128];
-        snprintf(m, sizeof(m), "[MSG:RecoveryInfo:continuing from line %u]\r\n", (unsigned)line);
+        snprintf(m, sizeof(m), "[MSG:RecoveryInfo:continuing from line %u with T%d %s]\r\n", (unsigned)line, tool, spin ? spin->name() : "");
         allChannels.print(m);
         report();  // recovery is over: "none" (the job runs)
     }
@@ -604,6 +686,7 @@ void recov_init() {
     load();
     publish_protected();
     if (_r.st == St::Interrupted) {
+        if (_cutOff && _r.setup.valid) ToolMemory::from_job(_r.setup.now_tool, _r.setup.tlo);
         save();  // "running" -> "interrupted"
         report();
     }
@@ -617,6 +700,9 @@ void recov_job_start(Channel* file, const std::string& path) {
     _r.st       = St::Running;
     _r.path     = path;
     _r.unhomed  = (homing_axes() & ~Machine::Homing::homed_since_boot()) != 0;
+    _r.setup    = setup_now();
+    _startRestarts = protocol_restart_count();
+    _toolDirty     = false;
     _file       = file;
     _eof        = nullptr;
     _holdSaved  = false;
@@ -654,6 +740,23 @@ static void progress_save() {
     if (saves && _r.line != _savedLine && millis() - _lastSaveMs > recov_interval_ms()) save_later();
 }
 
+// The tool in the spindle and its length, as they change (M6, G43.1). Not
+// after a reset: that cleared them before this pass sees the job as stopped.
+static void track_tool() {
+    if (protocol_restart_count() != _startRestarts) return;
+    JobSetup n = setup_now();
+    if (!_r.setup.same_now(n.now_tool, n.tlo)) {
+        _r.setup.now_tool = n.now_tool;
+        memcpy(_r.setup.tlo, n.tlo, sizeof(n.tlo));
+        _toolDirty = true;
+    }
+    if (_toolDirty && MotionStats::recoverySaves()) {
+        const uint32_t seq = _wSeq;
+        save_later();
+        if (_wSeq != seq || !_writerUp.load()) _toolDirty = false;
+    }
+}
+
 void recov_poll() {
     if (_r.st == St::Running) {
         if (Job::active()) {
@@ -671,6 +774,7 @@ void recov_poll() {
                 plan_block_t* b = plan_get_current_block();
                 if (b && b->line_number > 0) _r.line = b->line_number;
             }
+            track_tool();
             progress_save();
         } else if (_eof == _file && protocol_restart_count() == _eofRestarts.load() && !state_is(State::Alarm) &&
                    !state_is(State::Critical) && last_moves_running()) {
@@ -764,6 +868,7 @@ bool recov_command(const char* line) {
         _r.path   = path;
         _r.line   = ln;
         _r.reason = "run from line " + std::to_string(ln);
+        _r.setup  = setup_now();
         save();
         report();
         return true;
@@ -778,6 +883,10 @@ bool recov_command(const char* line) {
         if (Machine::Homing::unhomed_axes() || (!position_ok() && homing_axes())) {
             report_err("home the machine first - press Home");
             report_ready();
+            return true;
+        }
+        if (!ToolMemory::restored()) {
+            report_err("the tool is being selected again - press Resume once more");
             return true;
         }
         if (!position_ok() || need_zero()) {
