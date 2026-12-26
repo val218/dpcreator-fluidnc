@@ -20,6 +20,8 @@
 //                   [MSG:SpindleLabel:<spindle>:<text>] per spindle: what to show for it
 //   $Tool/Measure   Idle: measure the tool that is in on the tool setter (atc_manual)
 //                   and set its length; nothing is changed (api 17)
+//   $Tool/Empty     Idle: no tool in the selected spindle ($Tool/Empty=<spindle>:
+//                   in that one). ToolIn says -1, the next M6 asks (api 17)
 //   $Tools/Reload   read the file again; every channel gets [MSG:Tools:changed]
 #pragma once
 

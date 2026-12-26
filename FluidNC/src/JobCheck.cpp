@@ -3,6 +3,7 @@
 
 #include "GCode.h"           // gc_state, CoordIndex
 #include "ToolLib.h"         // toollib_spindle_for
+#include "ToolMemory.h"      // tool_in
 #include "Settings.h"        // coords[]: stored work offsets
 #include "Limit.h"           // limitsMinPosition / limitsMaxPosition: the work area
 #include "Machine/Axes.h"    // Axes::_numberAxis
@@ -538,6 +539,11 @@ namespace JobCheck {
         Spindles::VFD::VFDProtocol::Health h;
         if (Spindles::VFD::VFDProtocol::health(h) && !h.answering && job_uses_spindle(h.name)) {
             check = "tool", text = "the spindle drive (" + h.name + ") does not answer";
+            return false;
+        }
+        // A spindle start before any M6: with the tool that is in - there is none
+        if (_s.spin_before_m6 && ToolMemory::tool_in(spindle) == ToolMemory::EMPTY) {
+            check = "tool", text = std::string("the spindle (") + spindle->label() + ") is empty - put a tool in and select it";
             return false;
         }
         if (ram_tight()) {

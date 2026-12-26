@@ -12,12 +12,14 @@
 #include "Machine/Macros.h"
 #include "Planner.h"
 #include "Protocol.h"  // protocol_restart_count()
+#include "Serial.h"  // allChannels
 #include "Settings.h"
 #include "Spindles/Spindle.h"
 #include "State.h"
 #include "Stepper.h"  // buffered_us()
 #include "ToolChangers/atc.h"
 
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -32,6 +34,10 @@ namespace {
     struct In {
         uint32_t spindle = 0;  // hash of its name in config.yaml; 0: free
         int32_t  tool    = -1;
+        int32_t  has_len = 0;  // the tool offset kept for it (Spindle::_kept)
+        float    tlo[3]     = { 0, 0, 0 };
+        float    applied[3] = { 0, 0, 0 };
+        float    offset[3]  = { 0, 0, 0 };
     };
 
     struct Mem {
@@ -45,6 +51,7 @@ namespace {
         float    ref      = 0;
         int32_t  wcs      = 0;                       // the active work area: 0..8, G54..G59.3
         float    g92[6]   = { 0, 0, 0, 0, 0, 0 };
+        uint32_t active   = 0;      // the selected spindle, for when it has no tool
         In       in[MAX_SPINDLES];  // the tool in each spindle
     };
     Mem  _mem;
@@ -62,8 +69,10 @@ namespace {
         return h ? h : 1;
     }
 
-    void put_in(Mem& m, Spindles::Spindle* s, int tool) {
-        if (!s || tool < 0) return;
+    float offset_of(Spindles::Spindle* s, int i) { return s && i < int(Machine::Axes::_numberAxis) ? s->offsetAxis(i) : 0.0f; }
+
+    // The entry of this spindle, a new one if it has none
+    In& entry(Mem& m, Spindles::Spindle* s) {
         const uint32_t h    = name_hash(s->name());
         In*            slot = nullptr;
         for (auto& i : m.in) {
@@ -76,15 +85,74 @@ namespace {
             for (int k = 1; k < MAX_SPINDLES; k++) m.in[k - 1] = m.in[k];
             slot = &m.in[MAX_SPINDLES - 1];
         }
-        slot->spindle = h;
-        slot->tool    = tool;
+        if (slot->spindle != h) {
+            *slot         = In();
+            slot->spindle = h;
+        }
+        return *slot;
+    }
+
+    // The lengths of the tools in the spindles that are not selected
+    void keep_lengths(Mem& m) {
+        for (auto s : Spindles::SpindleFactory::objects()) {
+            if (s == spindle || !s->_kept) continue;
+            In& e     = entry(m, s);
+            e.has_len = 1;
+            memcpy(e.tlo, s->_kept_tlo, sizeof(e.tlo));
+            memcpy(e.applied, s->_kept_applied, sizeof(e.applied));
+            for (int i = 0; i < 3; i++) e.offset[i] = offset_of(s, i);
+        }
+    }
+
+    void restore_kept() {
+        for (auto s : Spindles::SpindleFactory::objects()) {
+            if (s == spindle) continue;
+            s->_kept    = false;
+            const In& e = entry(_mem, s);
+            if (!e.has_len) continue;
+            for (int i = 0; i < 3; i++) {
+                const bool same     = e.offset[i] == offset_of(s, i);  // else: offset_mm was changed
+                s->_kept_applied[i] = same ? e.applied[i] : -offset_of(s, i);
+                s->_kept_tlo[i]     = e.tlo[i] + s->_kept_applied[i] - e.applied[i];
+            }
+            s->_kept = true;
+        }
+    }
+
+    Spindles::Spindle* by_hash(uint32_t h) {
+        for (auto s : Spindles::SpindleFactory::objects()) {
+            if (name_hash(s->name()) == h) return s;
+        }
+        return nullptr;
+    }
+
+    std::atomic<Spindles::Spindle*> _takeOut { nullptr };
+
+    void do_take_out(Spindles::Spindle* s) {
+        if (s == spindle) {
+            gc_tool_out();
+        } else {
+            for (int i = 0; i < 3; i++) s->_kept_tlo[i] = s->_kept_applied[i] = -offset_of(s, i);
+            s->_kept = true;
+        }
+        if (s->changer()) s->changer()->tool_out();
+        entry(_mem, s).tool = ToolMemory::EMPTY;
+        _dirty              = true;
+        allChannels.print((std::string("[MSG:ToolIn:") + s->name() + ":-1]\n").c_str());
     }
 
     int n_g92() { return Machine::Axes::_numberAxis < 6 ? int(Machine::Axes::_numberAxis) : 6; }
 
     bool standing_still() { return plan_get_current_block() == nullptr && Stepper::buffered_us() == 0; }
 
-    ATCs::ATC* changer() { return spindle ? spindle->changer() : nullptr; }
+    // The tool changer, also while the laser is selected
+    ATCs::ATC* changer() {
+        if (spindle && spindle->changer()) return spindle->changer();
+        for (auto s : Spindles::SpindleFactory::objects()) {
+            if (s->changer()) return s->changer();
+        }
+        return nullptr;
+    }
 
     void save() {
         if (nvs.set_blob(KEY, &_mem, sizeof(_mem))) {
@@ -126,6 +194,7 @@ namespace {
             _mem.offset[i]  = offset;
         }
         gc_set_tool_offset(_mem.tlo, applied);
+        restore_kept();
     }
 
     // What the g-code parser has now. true: it differs from what we remember.
@@ -141,13 +210,15 @@ namespace {
         }
         // Not while a changer works: the new spindle is selected, the tool number
         // is still the one in the other spindle.
-        if (m.current >= 0 && JobCheck::spindle_for_tool(uint32_t(m.current)) == spindle) put_in(m, spindle, m.current);
+        if (m.current >= 0 && JobCheck::spindle_for_tool(uint32_t(m.current)) == spindle) entry(m, spindle).tool = m.current;
+        m.active = spindle ? name_hash(spindle->name()) : 0;
+        keep_lengths(m);
         const bool tool = m.current != _mem.current;
         const bool diff = tool || m.selected != _mem.selected || memcmp(m.tlo, _mem.tlo, sizeof(m.tlo)) != 0 ||
                           memcmp(m.applied, _mem.applied, sizeof(m.applied)) != 0 ||
-                          memcmp(m.offset, _mem.offset, sizeof(m.offset)) != 0 || m.wcs != _mem.wcs ||
+                          memcmp(m.offset, _mem.offset, sizeof(m.offset)) != 0 || m.wcs != _mem.wcs || m.active != _mem.active ||
                           memcmp(m.g92, _mem.g92, sizeof(m.g92)) != 0 || memcmp(m.in, _mem.in, sizeof(m.in)) != 0;
-        if (tool) _refPending = false;  // a change since: the changer has its own state again
+        if (tool && m.current == 0 && spindle && spindle->changer()) _refPending = false;  // M6 T0 forgets the reference
         if (diff) _mem = m;
         return diff;
     }
@@ -169,6 +240,11 @@ void ToolMemory::init() {
 }
 
 void ToolMemory::from_job(int tool, const float* tlo) {
+    if (_mem.current < 0) {  // no tool in: the record then has the spindle's own number
+        for (const auto& i : _mem.in) {
+            if (i.spindle && i.spindle == _mem.active && i.tool == EMPTY) return;
+        }
+    }
     if (_mem.current == tool && memcmp(_mem.tlo, tlo, sizeof(_mem.tlo)) == 0) return;
     if (_mem.current != tool) _mem.selected = tool;
     _mem.current = tool;
@@ -186,6 +262,10 @@ int ToolMemory::tool_in(Spindles::Spindle* s) {
         if (i.spindle == h) return i.tool;
     }
     return -1;
+}
+
+void ToolMemory::take_out(Spindles::Spindle* s) {
+    _takeOut = s;
 }
 
 void ToolMemory::set_work_area(int wcs) {
@@ -229,6 +309,9 @@ void ToolMemory::poll() {
             gc_ngc_changed(CoordIndex::G92);
             gc_wco_changed();
         }
+        if (_mem.current < 0) {  // the selected spindle has no tool: nothing for M61
+            if (auto* s = by_hash(_mem.active)) gc_select_spindle(s);
+        }
         std::string g = restore_commands();
         if (g.empty()) {
             restore_length();
@@ -255,6 +338,9 @@ void ToolMemory::poll() {
         if (auto* c = changer()) c->set_reference(_mem.ref);
     }
     if (state_is(State::CheckMode)) return;  // nothing really changes there
+    if (Spindles::Spindle* s = _takeOut.exchange(nullptr)) {
+        if (state_is(State::Idle) && !Job::active()) do_take_out(s);
+    }
     if (track()) _dirty = true;
     if (_dirty && standing_still()) {
         _dirty = false;

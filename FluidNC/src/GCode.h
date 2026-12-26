@@ -13,6 +13,10 @@
 #include <cstdint>
 #include <optional>
 
+namespace Spindles {
+    class Spindle;
+}
+
 typedef uint16_t gcodenum_t;
 
 enum class Override : uint8_t {
@@ -363,6 +367,10 @@ void gc_wco_changed();
 // spindle's own offset_mm, which goes away when another spindle is selected.
 void gc_get_tool_offset(float* tlo, float* applied);
 void gc_set_tool_offset(const float* tlo, const float* applied);
+// Selects a spindle that has no tool in: no number to do it with M61
+void gc_select_spindle(Spindles::Spindle* s);
+// The tool of the selected spindle was taken out: no number, no length
+void gc_tool_out();
 void gc_ovr_changed();
 
 extern gc_modal_t modal_defaults;

@@ -127,6 +127,11 @@ namespace Spindles {
         // dpCREATOR: exact tool numbers for this spindle ("2" or "2 9") and the
         // position of its tool point relative to the main spindle (X Y Z mm).
         std::string        _tools_str;
+        // dpCREATOR: the tool offset (X Y Z) while another spindle is selected:
+        // the length of the tool in this one, and the offset_mm in it.
+        float _kept_tlo[3]     = { 0, 0, 0 };
+        float _kept_applied[3] = { 0, 0, 0 };
+        bool  _kept            = false;
         std::vector<float> _offset = { 0.0f, 0.0f, 0.0f };
         bool               ownsTool(uint32_t tool);  // tool is in _tools_str
         // dpCREATOR: what M6 does on this spindle - atc (atc:), macro (m6_macro:), none

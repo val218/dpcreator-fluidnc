@@ -554,6 +554,16 @@ namespace {
         if (s.loaded >= 0) {
             Spindles::Spindle* need = JobCheck::spindle_for_tool(uint32_t(s.loaded));
             const int           in   = ToolMemory::tool_in(need);  // each spindle has its own
+            if (!confirm && in == ToolMemory::EMPTY) {
+                char e[120];
+                snprintf(e, sizeof(e), "line %u needs T%d, but the spindle is empty - put T%d in and select it first", (unsigned)_scan.target,
+                         s.loaded, s.loaded);
+                report_err(e);
+                _r.st = St::Interrupted;
+                scan_stop();
+                report();
+                return;
+            }
             if (!confirm && s.loaded != in && in > 0) {
                 char e[150];
                 snprintf(e, sizeof(e), "line %u needs T%d, but T%d is in the spindle - change to T%d first, or pick a line after the tool change",
@@ -851,8 +861,10 @@ static void stopped_for_tool() {
         // with that spindle's offset_mm, not the laser's next to it.
         auto* need = JobCheck::spindle_for_tool(uint32_t(tool));
         if (need && need != spindle) {
-            const int in = ToolMemory::tool_in(need) >= 0 ? ToolMemory::tool_in(need) : int(need->_tool);
-            if (JobCheck::spindle_for_tool(uint32_t(in)) == need) select = "M61 Q" + std::to_string(in);
+            const int in = ToolMemory::tool_in(need) == -1 ? int(need->_tool) : ToolMemory::tool_in(need);
+            if (in == ToolMemory::EMPTY) {
+                gc_select_spindle(need);
+            } else if (JobCheck::spindle_for_tool(uint32_t(in)) == need) select = "M61 Q" + std::to_string(in);
         }
         addf(g, "G53 G0 Z%.3f", safe_z(int(gc_state.modal.coord_select) - int(CoordIndex::G54)));
         if (!select.empty()) addf(g, "%s", select.c_str());

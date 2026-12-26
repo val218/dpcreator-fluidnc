@@ -56,6 +56,11 @@ namespace ATCs {
 
         bool get_reference(float& z) override;
         void set_reference(float z) override;
+        bool needs_zero() override {
+            float z;
+            return _prev_tool == 0 && !get_reference(z);
+        }
+        void tool_out() override { _prev_tool = 0; }
         const char* measure(Channel* channel) override;
 
         void validate() override {}

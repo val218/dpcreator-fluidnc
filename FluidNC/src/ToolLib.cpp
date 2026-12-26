@@ -202,6 +202,20 @@ bool toollib_command(const char* line, Channel& channel) {
         }
         return true;
     }
+    if (strncasecmp(line, "$Tool/Empty", 11) == 0 && (!line[11] || line[11] == '=')) {
+        Spindles::Spindle* s   = line[11] ? find_spindle(line + 12) : spindle;
+        const char*        why = !s                                              ? "no such spindle" :
+                                 s->isRateAdjusted()                             ? "a laser has no tool to take out" :
+                                 Job::active() || !state_is(State::Idle)         ? "the machine must be Idle" :
+                                 !ToolMemory::restored()                         ? "wait a moment and try again" :
+                                                                                   nullptr;
+        if (why) {
+            channel.print((std::string("[MSG:ToolErr:") + why + "]\n").c_str());
+        } else {
+            ToolMemory::take_out(s);
+        }
+        return true;
+    }
     if (strncasecmp(line, "$Tools/", 7) != 0) return false;
     const char* c = line + 7;
     char        m[160];
@@ -234,7 +248,7 @@ bool toollib_command(const char* line, Channel& channel) {
         }
         for (auto s : Spindles::SpindleFactory::objects()) {
             const int in = ToolMemory::tool_in(s);
-            snprintf(m, sizeof(m), "[MSG:ToolIn:%s:%d]\n", s->name(), in >= 0 ? in : int(s->_tool));
+            snprintf(m, sizeof(m), "[MSG:ToolIn:%s:%d]\n", s->name(), in == ToolMemory::EMPTY ? -1 : in >= 0 ? in : int(s->_tool));
             channel.print(m);
             snprintf(m, sizeof(m), "[MSG:SpindleLabel:%s:%s]\n", s->name(), s->label());
             channel.print(m);

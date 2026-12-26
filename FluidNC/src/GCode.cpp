@@ -19,6 +19,7 @@
 #include "ToolMemory.h"           // work_area()
 #include "Recovery.h"             // recov_tool_wait()
 #include "JobCheck.h"             // spindle_for_tool()
+#include "ToolChangers/atc.h"     // needs_zero()
 #include "MotionControl.h"        // mc_override_ctrl_update
 #include "Machine/UserOutputs.h"  // setAnalogPercent
 #include "Machine/UserInputs.h"   // read digital/analog inputs
@@ -334,6 +335,52 @@ void gc_set_tool_offset(const float* tlo, const float* applied) {
     report_wco_counter = 0;
 }
 
+// Another spindle is selected: every one has its own tool, so its own tool
+// length. (Until 26 Dec 2026 a router bit's measured length stayed on for the
+// laser: out of focus by the difference to the reference bit.)
+static void spindle_changed(Spindles::Spindle* old) {
+    if (old) {
+        gc_get_tool_offset(old->_kept_tlo, old->_kept_applied);
+        old->_kept = true;
+    }
+    if (!spindle->_kept) {
+        for (int i = 0; i < 3; i++) {
+            spindle->_kept_tlo[i] = spindle->_kept_applied[i] = i < int(Axes::_numberAxis) ? -spindle->offsetAxis(i) : 0.0f;
+        }
+    }
+    gc_set_tool_offset(spindle->_kept_tlo, spindle->_kept_applied);
+    allChannels.print(gc_spindle_info().c_str());
+}
+
+void gc_tool_out() {
+    spindle->stop();
+    gc_state.modal.spindle = SpindleState::Disable;
+    gc_state.current_tool  = -1;
+    float none[3];
+    for (int i = 0; i < 3; i++) {
+        none[i] = i < int(Axes::_numberAxis) ? -spindle->offsetAxis(i) : 0.0f;
+    }
+    gc_set_tool_offset(none, none);
+    gc_ovr_changed();
+}
+
+void gc_select_spindle(Spindles::Spindle* s) {
+    if (!s || s == spindle) {
+        return;
+    }
+    Spindles::Spindle* old = spindle;
+    if (old) {
+        old->stop();
+    }
+    spindle = s;
+    Spindles::Spindle::publishToIsr(s);
+    gc_state.modal.spindle = SpindleState::Disable;
+    gc_state.spindle_speed = 0.0;
+    gc_state.current_tool  = -1;
+    spindle_changed(old);
+    gc_ovr_changed();
+}
+
 void gc_ovr_changed() {
     allChannels.notifyOvr();
 
@@ -356,11 +403,18 @@ static int tool_by_hand(uint32_t tool) {
     if (!next) {
         next = spindle;
     }
-    if (!next || next->isRateAdjusted() || strcmp(next->changerKind(), "none") != 0) {
+    if (!next || next->isRateAdjusted()) {
         return -1;
     }
     int in = ToolMemory::tool_in(next);
-    if (in < 0) {
+    if (strcmp(next->changerKind(), "none") != 0) {
+        // atc_manual without a tool in and without a reference has nothing to
+        // compare the new one with: it only goes to the change position. In a
+        // job the operator has to set Z0.
+        const bool first = Job::active() && next->changer() && next->changer()->needs_zero();
+        return first && tool != 0 && in != int(tool) ? int(tool) : -1;
+    }
+    if (in == -1) {  // never told; ToolMemory::EMPTY is told
         in = next->_tool;
     }
     return in == int(tool) ? -1 : int(tool);
@@ -1880,6 +1934,7 @@ Error gc_execute_line(const char* input_line, Channel& channel) {
             Spindles::Spindle* next     = JobCheck::spindle_for_tool(gc_state.selected_tool);
             const bool         still_in = !again && next && next != spindle && ToolMemory::tool_in(next) == int(gc_state.selected_tool);
 
+            Spindles::Spindle* old = spindle;
             Spindles::Spindle::switchSpindle(
                 gc_state.selected_tool, Spindles::SpindleFactory::objects(), spindle, stopped_spindle, new_spindle);
             if (stopped_spindle) {
@@ -1887,7 +1942,7 @@ Error gc_execute_line(const char* input_line, Channel& channel) {
             }
             if (new_spindle) {
                 gc_state.spindle_speed = 0.0;
-                gc_spindle_offset_sync(true);
+                spindle_changed(old);
             }
             log_info("Current T:" << gc_state.current_tool << " Selected T:" << gc_state.selected_tool);
             if (spindle->tool_change(gc_state.selected_tool, false, still_in, &channel)) {
@@ -1908,13 +1963,14 @@ Error gc_execute_line(const char* input_line, Channel& channel) {
         bool stopped_spindle   = false;  // was spindle stopped via the change
         bool new_spindle       = false;  // was the spindle changed
         protocol_buffer_synchronize();   // wait for motion in buffer to finish
+        Spindles::Spindle* old = spindle;
         Spindles::Spindle::switchSpindle(gc_state.selected_tool, Spindles::SpindleFactory::objects(), spindle, stopped_spindle, new_spindle);
         if (stopped_spindle) {
             gc_block.modal.spindle = SpindleState::Disable;
         }
         if (new_spindle) {
             gc_state.spindle_speed = 0.0;
-            gc_spindle_offset_sync(true);
+            spindle_changed(old);
         }
         if (spindle->tool_change(gc_state.selected_tool, false, true, &channel)) {
             deferred_ack = true;

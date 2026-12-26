@@ -35,8 +35,11 @@ namespace ToolMemory {
     // The work area selected outside jobs: 0..8. A job may use others, but it
     // does not change which one the operator has.
     int  work_area();
-    // The tool in each spindle, also in those not selected now. -1: never told.
+    // The tool in each spindle, also in those not selected now. -1: never told;
+    // EMPTY: the operator said that there is none.
+    const int EMPTY = -2;
     int  tool_in(Spindles::Spindle* s);
+    void take_out(Spindles::Spindle* s);  // any task: it is empty now (done by poll(), Idle)
     // A job goes on after a stop: the work area the operator had before it
     void set_work_area(int wcs);
     bool restored();  // the tool is back since the last restart / reset

@@ -95,7 +95,9 @@ namespace ATCs {
         }
 
         try {
-            if (_prev_tool == 0) {  // M6T<anything> from T0 is used for a manual change before zero'ing
+            // M6T<anything> from T0 is used for a manual change before zero'ing. With
+            // a reference (the tool was only taken out) the new one is measured.
+            if (needs_zero()) {
                 move_to_change_location();
                 _macro.addf("G4P0 0.1");
                 _macro.addf("G43.1Z0");
