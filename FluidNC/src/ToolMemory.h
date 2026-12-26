@@ -3,6 +3,7 @@
 // The tool in the spindle (M6, M61), the one picked for the next change (T),
 // the tool length offset and the tool setter's reference are kept in internal
 // flash (NVS), whatever happens: a power cut, a restart, a reset or E-stop.
+// Every spindle has its own: T0 in the router, T1 the laser.
 // Also the active work area (G54..G59.3) and a G92 offset. The work zeros
 // themselves have always been saved (G10, Settings.cpp).
 // FluidNC clears them at each of those (gc_init()): the machine came back on
@@ -22,6 +23,10 @@
 // config.yaml and the tool list is copied to internal flash by ToolLib.
 #pragma once
 
+namespace Spindles {
+    class Spindle;
+}
+
 namespace ToolMemory {
     void init();  // at boot, before the first poll
     void poll();  // protocol task, every pass
@@ -30,5 +35,9 @@ namespace ToolMemory {
     // The work area selected outside jobs: 0..8. A job may use others, but it
     // does not change which one the operator has.
     int  work_area();
+    // The tool in each spindle, also in those not selected now. -1: never told.
+    int  tool_in(Spindles::Spindle* s);
+    // A job goes on after a stop: the work area the operator had before it
+    void set_work_area(int wcs);
     bool restored();  // the tool is back since the last restart / reset
 }

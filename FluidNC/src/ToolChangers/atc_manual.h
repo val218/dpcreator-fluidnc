@@ -44,6 +44,7 @@ namespace ATCs {
         void move_to_safe_z();
         void move_over_toolsetter();
         void ets_probe();
+        void store_reference();
         void reset();
 
         Macro _macro;
@@ -55,6 +56,7 @@ namespace ATCs {
 
         bool get_reference(float& z) override;
         void set_reference(float z) override;
+        const char* measure(Channel* channel) override;
 
         void validate() override {}
 

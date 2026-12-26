@@ -65,8 +65,12 @@ namespace Spindles {
                 break;
             }
         }
+        // Named by a list: that one. (Until 26 Dec 2026 the tool_num rule below
+        // still ran for a tool of the SD list: T2 on the Huanyang (tool_num 0)
+        // went to the PWM output (tool_num 1).)
+        const bool named = candidate != nullptr;
         for (auto s : spindles) {
-            if (candidate && candidate->ownsTool(new_tool)) {
+            if (named) {
                 break;
             }
             if (s->hasToolList()) {

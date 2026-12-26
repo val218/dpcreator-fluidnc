@@ -104,3 +104,19 @@ TEST(ResumeScan, WithoutASetupAsBefore) {
     EXPECT_EQ(s.spindle, 5);
     EXPECT_EQ(s.loaded, -1);
 }
+
+// A job that stopped at its M6 for a tool by hand goes on with the next line:
+// the M6 line itself has been read, the rest of it included.
+TEST(ResumeScan, AfterAManualToolChange) {
+    JobSetup j;
+    j.valid = true;
+    j.tool  = 1;
+    ResumeScan s;
+    s.start(j);
+    for (const char* l : { "G21 G90", "G0 Z5", "M3 S12000", "G1 X10 Y10 F800", "G0 Z5", "M5", "T2 M6 (6 mm)" }) s.feed_line(l);
+    EXPECT_EQ(s.loaded, 2);
+    EXPECT_EQ(s.line, 7u);
+    EXPECT_EQ(s.spindle, 5);
+    EXPECT_FLOAT_EQ(s.pos[2], 5);
+    EXPECT_FLOAT_EQ(s.pos[0], 10);
+}

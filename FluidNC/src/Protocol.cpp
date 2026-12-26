@@ -454,7 +454,7 @@ static void poll_once() {
                         case Error::NoData:
                             break;
                         case Error::Eof:
-                            notifyf("Job done", "%s job sent", channel->name());
+                            if (!recov_tool_pending()) notifyf("Job done", "%s job sent", channel->name());
                             log_debug(channel->name() << " job sent");
                             recov_job_eof(channel);  // finished, not interrupted
                             Job::unnest();

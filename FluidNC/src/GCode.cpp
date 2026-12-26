@@ -17,6 +17,8 @@
 #include "Jog.h"
 #include "Protocol.h"             // protocol_buffer_synchronize
 #include "ToolMemory.h"           // work_area()
+#include "Recovery.h"             // recov_tool_wait()
+#include "JobCheck.h"             // spindle_for_tool()
 #include "MotionControl.h"        // mc_override_ctrl_update
 #include "Machine/UserOutputs.h"  // setAnalogPercent
 #include "Machine/UserInputs.h"   // read digital/analog inputs
@@ -344,6 +346,24 @@ void gc_wco_changed() {
         protocol_buffer_synchronize();
     }
     allChannels.notifyWco();
+}
+
+// The tool M6 needs from the operator, or -1: it is in already, a changer or a
+// macro does it, or it is a laser. A spindle whose tool was never told has its
+// own number in (tool_num).
+static int tool_by_hand(uint32_t tool) {
+    Spindles::Spindle* next = JobCheck::spindle_for_tool(tool);
+    if (!next) {
+        next = spindle;
+    }
+    if (!next || next->isRateAdjusted() || strcmp(next->changerKind(), "none") != 0) {
+        return -1;
+    }
+    int in = ToolMemory::tool_in(next);
+    if (in < 0) {
+        in = next->_tool;
+    }
+    return in == int(tool) ? -1 : int(tool);
 }
 
 // Executes one line of NUL-terminated G-Code.
@@ -1821,10 +1841,44 @@ Error gc_execute_line(const char* input_line, Channel& channel) {
         // The tool that is in already: nothing to do in a job. Asked for by hand,
         // a changer runs again (WebUI "Re-measure", M6 T0 to reset the length).
         const bool again = !Job::active() && spindle && strcmp(spindle->changerKind(), "none") != 0;
+        // No changer: the operator puts the tool in. Until 26 Dec 2026 the job
+        // went on at once with the old one.
+        const int by_hand = state_is(State::CheckMode) ? -1 : tool_by_hand(gc_state.selected_tool);
+        if (by_hand >= 0) {
+            protocol_buffer_synchronize();
+            if (sys.abort()) {
+                return Error::Ok;
+            }
+            spindle->spinDown();
+            config->_coolant->off();
+            gc_state.modal.spindle = SpindleState::Disable;
+            gc_state.modal.coolant = {};
+            gc_block.modal.spindle = SpindleState::Disable;
+            gc_ovr_changed();
+            log_info("Tool change: put in T" << by_hand << ", then Resume");
+            if (Job::active() && recov_tool_wait(by_hand)) {
+                // The job ends here and goes on with the next line; the rest of
+                // this one is read then. Still the old tool.
+                gc_state.selected_tool = gc_state.current_tool >= 0 ? gc_state.current_tool : 0;
+                return Error::Ok;
+            }
+            recov_tool_hold(by_hand);
+            protocol_send_event(&feedHoldEvent);
+            protocol_execute_realtime();  // until cycle start
+            recov_tool_hold(-1);
+            if (sys.abort()) {
+                return Error::Ok;
+            }
+        }
         if (gc_state.selected_tool != gc_state.current_tool || again) {
             bool stopped_spindle = false;   // was spindle stopped via the change
             bool new_spindle     = false;   // was the spindle changed
             protocol_buffer_synchronize();  // wait for motion in buffer to finish
+
+            // Back to a spindle that still has this tool in: only the spindle
+            // is switched, its changer has nothing to do.
+            Spindles::Spindle* next     = JobCheck::spindle_for_tool(gc_state.selected_tool);
+            const bool         still_in = !again && next && next != spindle && ToolMemory::tool_in(next) == int(gc_state.selected_tool);
 
             Spindles::Spindle::switchSpindle(
                 gc_state.selected_tool, Spindles::SpindleFactory::objects(), spindle, stopped_spindle, new_spindle);
@@ -1836,10 +1890,10 @@ Error gc_execute_line(const char* input_line, Channel& channel) {
                 gc_spindle_offset_sync(true);
             }
             log_info("Current T:" << gc_state.current_tool << " Selected T:" << gc_state.selected_tool);
-            if (spindle->tool_change(gc_state.selected_tool, false, false, &channel)) {
+            if (spindle->tool_change(gc_state.selected_tool, false, still_in, &channel)) {
                 deferred_ack = true;
             }
-            if (spindle->_atc_name == "" && spindle->_m6_macro.get().empty()) {  // if neither of these exist we need to set the value here
+            if (still_in || (spindle->_atc_name == "" && spindle->_m6_macro.get().empty())) {  // if neither of these exist we need to set the value here
                 gc_state.current_tool = gc_state.selected_tool;
             }
             report_ovr_counter = 0;  // Set to report change immediately

@@ -22,6 +22,10 @@
 //     state: none | interrupted | scanning | resuming
 //     retractLine / toolLine: suggested restart lines, 0 = not worked out / none
 //   [MSG:RecoveryErr:<text>]
+//   [MSG:ToolWait:<n>:<line>:<spindle>:<description>]  a tool to be put in by hand
+//     line > 0: the job stopped there, Z is up, the machine is Idle: put it in,
+//     set Z0, $Job/Resume=<line> (that says it is in). line 0: in Hold (a job
+//     sent line by line): put it in, cycle start.   [MSG:ToolWait:none]
 #pragma once
 #include <cstdint>
 #include <string>
@@ -32,6 +36,12 @@ void recov_init();                                              // at boot
 void recov_flush();  // polling task, every pass: writes the periodic record handed over during a job
 void recov_poll();                                              // protocol task, every pass
 void recov_job_start(Channel* file, const std::string& path);   // just before Job::nest of an SD file job
+// M6 in a job, on a spindle without a changer: the operator changes the tool.
+// true: the job stops here like an interrupted one and is offered to go on with
+// the next line. false: not a file job of the SD card, the caller holds instead.
+bool recov_tool_wait(int tool);
+void recov_tool_hold(int tool);  // tells the screens: in Hold for this tool; -1: over
+bool recov_tool_pending();       // the running job is ending for recov_tool_wait()
 void recov_job_eof(Channel* ch);                                // a job source reached its end (before unnest)
 bool recov_command(const char* line);                           // $Job/... (protocol task); false = not ours
 

@@ -8,6 +8,10 @@
 #include "GCode.h"
 #include "Spindles/Spindle.h"
 #include "Job.h"
+#include "Machine/Axes.h"
+#include "Machine/Homing.h"
+#include "ToolChangers/atc.h"
+#include "ToolMemory.h"
 #include "Logging.h"
 #include "State.h"  // state_is(): the first read only while standing still
 
@@ -166,6 +170,23 @@ void toollib_poll() {
     load();
 }
 
+std::string toollib_name(uint32_t tool) {
+    if ((!_loaded && !_copy) || !_tools) return "";
+    for (int i = 0; i < _count; i++) {
+        if (_tools[i].n == tool) return _tools[i].desc;
+    }
+    return "";
+}
+
+// Why the tool can not be measured now; nullptr: started
+static const char* measure(Channel& channel) {
+    if (Job::active() || !state_is(State::Idle)) return "the machine must be Idle";
+    auto* changer = spindle ? spindle->changer() : nullptr;
+    if (!changer) return "no tool setter for this spindle (atc_manual in config.yaml)";
+    if (Machine::Axes::homingMask & ~Machine::Homing::homed_since_boot()) return "home the machine first";
+    return changer->measure(&channel);
+}
+
 const char* toollib_spindle_for(uint32_t tool) {
     if ((!_loaded && !_copy) || !_tools) return nullptr;
     for (int i = 0; i < _count; i++) {
@@ -175,6 +196,12 @@ const char* toollib_spindle_for(uint32_t tool) {
 }
 
 bool toollib_command(const char* line, Channel& channel) {
+    if (strcasecmp(line, "$Tool/Measure") == 0) {
+        if (const char* why = measure(channel)) {
+            channel.print((std::string("[MSG:ToolErr:") + why + "]\n").c_str());
+        }
+        return true;
+    }
     if (strncasecmp(line, "$Tools/", 7) != 0) return false;
     const char* c = line + 7;
     char        m[160];
@@ -203,6 +230,11 @@ bool toollib_command(const char* line, Channel& channel) {
             const Tool&        t  = _tools[i];
             Spindles::Spindle* sp = find_spindle(t.spindle);
             snprintf(m, sizeof(m), "[MSG:Tool:%u:%s:%s:%s]\n", (unsigned)t.n, sp ? sp->name() : "?", sp ? sp->changerKind() : "none", t.desc);
+            channel.print(m);
+        }
+        for (auto s : Spindles::SpindleFactory::objects()) {
+            const int in = ToolMemory::tool_in(s);
+            snprintf(m, sizeof(m), "[MSG:ToolIn:%s:%d]\n", s->name(), in >= 0 ? in : int(s->_tool));
             channel.print(m);
         }
         snprintf(m, sizeof(m), "[MSG:ToolCurrent:%d]\n", (int)gc_state.current_tool);

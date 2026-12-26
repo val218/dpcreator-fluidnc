@@ -16,13 +16,18 @@
 //                   [MSG:Tool:<n>:<spindle>:<changer>:<description>] per tool
 //                   [MSG:ToolCurrent:<n>]   [MSG:ToolEnd:<count>]
 //                   changer: atc (the spindle has atc:), macro (m6_macro:), none
+//                   [MSG:ToolIn:<spindle>:<n>] per spindle: the tool in it (api 17)
+//   $Tool/Measure   Idle: measure the tool that is in on the tool setter (atc_manual)
+//                   and set its length; nothing is changed (api 17)
 //   $Tools/Reload   read the file again; every channel gets [MSG:Tools:changed]
 #pragma once
 
 #include <cstdint>
+#include <string>
 
 class Channel;
 
 bool        toollib_command(const char* line, Channel& channel);  // false = not ours
 void        toollib_poll();                                        // protocol loop: first read after boot
+std::string toollib_name(uint32_t tool);                           // its description, empty = not listed
 const char* toollib_spindle_for(uint32_t tool);                    // spindle name of a listed tool, nullptr = not listed

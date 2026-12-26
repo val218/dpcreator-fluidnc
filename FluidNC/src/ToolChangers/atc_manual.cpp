@@ -123,19 +123,11 @@ namespace ATCs {
             }
 
             // if we have not determined the tool setter offset yet, we need to do that.
-            if (!_have_tool_setter_offset) {
+            float ref;
+            if (!get_reference(ref)) {
                 move_over_toolsetter();
                 ets_probe();
-                // save the value of the tool1 ETS Z. A tool that already has a
-                // length (put back after a power cut, Recovery.cpp) is not
-                // tool1: take its length off, or the next one is wrong by it.
-                float len = gc_state.tool_length_offset[Z_AXIS] + (spindle ? spindle->offsetAxis(Z_AXIS) : 0.0f);
-                if (std::fabs(len) < 0.0005f) {
-                    _macro.addf("#<_ets_tool1_z>=[#5063]");
-                } else {
-                    _macro.addf("#<_ets_tool1_z>=[#5063 %c %s]", len < 0 ? '+' : '-', formatFloat(std::fabs(len), 4).c_str());
-                }
-                _have_tool_setter_offset = true;
+                store_reference();
             }
 
             move_to_change_location();
@@ -179,9 +171,50 @@ namespace ATCs {
         return false;
     }
 
+    // The value of the tool1 ETS Z. A tool that already has a length (put back
+    // after a power cut) is not tool1: take its length off, or the next one is
+    // wrong by it.
+    void Manual_ATC::store_reference() {
+        float len = gc_state.tool_length_offset[Z_AXIS] + (spindle ? spindle->offsetAxis(Z_AXIS) : 0.0f);
+        if (std::fabs(len) < 0.0005f) {
+            _macro.addf("#<_ets_tool1_z>=[#5063]");
+        } else {
+            _macro.addf("#<_ets_tool1_z>=[#5063 %c %s]", len < 0 ? '+' : '-', formatFloat(std::fabs(len), 4).c_str());
+        }
+        _have_tool_setter_offset = true;
+    }
+
+    const char* Manual_ATC::measure(Channel* channel) {
+        if (gc_state.modal.plane_select != Plane::XY) return "select G17 first";
+        const bool inch     = gc_state.modal.units == Units::Inches;
+        const bool relative = gc_state.modal.distance == Distance::Incremental;
+        _macro.erase();
+        _macro.addf("M5");
+        _macro.addf("G21");
+        _macro.addf("G90");
+        _macro.addf("#<start_x >= #<_x>");
+        _macro.addf("#<start_y >= #<_y>");
+        move_over_toolsetter();
+        ets_probe();
+        float ref;
+        if (get_reference(ref)) {
+            _macro.addf("#<_my_tlo_z >=[#5063 - #<_ets_tool1_z>]");
+            _macro.addf("G43.1Z#<_my_tlo_z>");
+        } else {
+            store_reference();  // the first one measured: the others are compared with it
+        }
+        move_to_safe_z();
+        _macro.addf("G0X#<start_x>Y#<start_y>");  // Z stays up
+        if (inch) _macro.addf("G20");
+        if (relative) _macro.addf("G91");
+        _macro.run(channel);
+        return nullptr;
+    }
+
     void Manual_ATC::reset() {
         _is_OK                   = true;
         _have_tool_setter_offset = false;
+        global_named_params.erase("_ETS_TOOL1_Z");  // a probe that fails must not leave the old one
         _prev_tool               = gc_state.selected_tool;  // Double check this
         _macro.addf("G43.1Z0");                             // reset the TLO to 0
         _macro.addf("(MSG: TLO Z reset to 0)");             //

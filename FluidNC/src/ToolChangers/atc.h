@@ -45,6 +45,10 @@ namespace ATCs {
         virtual bool get_reference(float& z) { return false; }
         virtual void set_reference(float z) {}
 
+        // Measure the tool that is in, without a change ($Tool/Measure).
+        // nullptr: started; else why not.
+        virtual const char* measure(Channel* channel) { return "this changer does not measure"; }
+
         ATC* _atc;
 
         // Configuration handlers:

@@ -28,6 +28,12 @@ namespace {
     const char*    KEY   = "ToolMemory";
     const uint32_t MAGIC = 0x314C4F54;  // "TOL1"
 
+    const int MAX_SPINDLES = 6;
+    struct In {
+        uint32_t spindle = 0;  // hash of its name in config.yaml; 0: free
+        int32_t  tool    = -1;
+    };
+
     struct Mem {
         uint32_t magic    = MAGIC;
         int32_t  current  = -1;  // in the spindle; -1: never told
@@ -39,6 +45,7 @@ namespace {
         float    ref      = 0;
         int32_t  wcs      = 0;                       // the active work area: 0..8, G54..G59.3
         float    g92[6]   = { 0, 0, 0, 0, 0, 0 };
+        In       in[MAX_SPINDLES];  // the tool in each spindle
     };
     Mem  _mem;
     bool _ready      = false;  // init() ran
@@ -48,6 +55,30 @@ namespace {
     enum class St { Wait, Running, Done } _st = St::Wait;
     uint32_t _restarts = UINT32_MAX;
     Macro    _macro { "tool memory" };
+
+    uint32_t name_hash(const char* s) {
+        uint32_t h = 2166136261u;  // FNV-1a
+        for (; *s; ++s) h = (h ^ uint8_t(*s)) * 16777619u;
+        return h ? h : 1;
+    }
+
+    void put_in(Mem& m, Spindles::Spindle* s, int tool) {
+        if (!s || tool < 0) return;
+        const uint32_t h    = name_hash(s->name());
+        In*            slot = nullptr;
+        for (auto& i : m.in) {
+            if (i.spindle == h) slot = &i;
+        }
+        for (auto& i : m.in) {
+            if (!slot && !i.spindle) slot = &i;
+        }
+        if (!slot) {  // six other names: from spindles no longer in config.yaml
+            for (int k = 1; k < MAX_SPINDLES; k++) m.in[k - 1] = m.in[k];
+            slot = &m.in[MAX_SPINDLES - 1];
+        }
+        slot->spindle = h;
+        slot->tool    = tool;
+    }
 
     int n_g92() { return Machine::Axes::_numberAxis < 6 ? int(Machine::Axes::_numberAxis) : 6; }
 
@@ -108,11 +139,14 @@ namespace {
             m.wcs = int(gc_state.modal.coord_select) - int(CoordIndex::G54);
             for (int i = 0; i < n_g92(); i++) m.g92[i] = gc_state.coord_offset[i];
         }
+        // Not while a changer works: the new spindle is selected, the tool number
+        // is still the one in the other spindle.
+        if (m.current >= 0 && JobCheck::spindle_for_tool(uint32_t(m.current)) == spindle) put_in(m, spindle, m.current);
         const bool tool = m.current != _mem.current;
         const bool diff = tool || m.selected != _mem.selected || memcmp(m.tlo, _mem.tlo, sizeof(m.tlo)) != 0 ||
                           memcmp(m.applied, _mem.applied, sizeof(m.applied)) != 0 ||
                           memcmp(m.offset, _mem.offset, sizeof(m.offset)) != 0 || m.wcs != _mem.wcs ||
-                          memcmp(m.g92, _mem.g92, sizeof(m.g92)) != 0;
+                          memcmp(m.g92, _mem.g92, sizeof(m.g92)) != 0 || memcmp(m.in, _mem.in, sizeof(m.in)) != 0;
         if (tool) _refPending = false;  // a change since: the changer has its own state again
         if (diff) _mem = m;
         return diff;
@@ -142,6 +176,22 @@ void ToolMemory::from_job(int tool, const float* tlo) {
     for (float& a : _mem.applied) a = NAN;
     _known = true;
     _dirty = true;
+}
+
+int ToolMemory::tool_in(Spindles::Spindle* s) {
+    if (!s) return -1;
+    if (s == spindle && gc_state.current_tool >= 0 && restored()) return gc_state.current_tool;  // newer than the last poll
+    const uint32_t h = name_hash(s->name());
+    for (const auto& i : _mem.in) {
+        if (i.spindle == h) return i.tool;
+    }
+    return -1;
+}
+
+void ToolMemory::set_work_area(int wcs) {
+    if (wcs < 0 || wcs > 8 || _mem.wcs == wcs) return;
+    _mem.wcs = wcs;
+    _dirty   = true;
 }
 
 int ToolMemory::work_area() {
