@@ -1799,7 +1799,10 @@ Error gc_execute_line(const char* input_line, Channel& channel) {
     // [5. Select tool ]: NOT SUPPORTED. Only tracks tool value.
     // [M6. Change tool ]:
     if (gc_block.modal.tool_change == ToolChange::Enable) {
-        if (gc_state.selected_tool != gc_state.current_tool) {
+        // The tool that is in already: nothing to do in a job. Asked for by hand,
+        // a changer runs again (WebUI "Re-measure", M6 T0 to reset the length).
+        const bool again = !Job::active() && spindle && strcmp(spindle->changerKind(), "none") != 0;
+        if (gc_state.selected_tool != gc_state.current_tool || again) {
             bool stopped_spindle = false;   // was spindle stopped via the change
             bool new_spindle     = false;   // was the spindle changed
             protocol_buffer_synchronize();  // wait for motion in buffer to finish
