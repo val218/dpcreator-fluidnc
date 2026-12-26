@@ -326,6 +326,18 @@ jobs:
             --title "TEST R3.1 RC1 next after the soak ($SHORT) - not for customers" \
             --notes "After the 20 Dec soak build (769b106): SD card probed before the driver (a hung card fails in about 1 s, never freezes the R3), pendant link black box (\$Pendant/Log). R3: r3-16m-firmware.bin at 0x10000 over USB."
 
+      - name: TEMP publish test build "mpg-state-test"
+        if: github.ref == 'refs/heads/mpg-state' && hashFiles('.github/backtrace.txt') == ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          SHORT=$(git rev-parse --short HEAD)
+          echo "$SHORT $(git log -1 --format=%s)" > out/version.txt
+          gh release delete mpg-state-test -y --cleanup-tag || true
+          gh release create mpg-state-test out/* --prerelease --target "$GITHUB_SHA" \
+            --title "TEST R3 mpg-state ($SHORT, api 16) - not for customers" \
+            --notes "The soaked r3-files e71028f plus: wireless pendant receiver on UART1, Pendant/Type setting, no ESP-NOW (Wi-Fi unchanged). Flash the SmartTabUI 1.0.1 (pendant-wired-test) first. R3: r3-16m-firmware.bin at 0x10000 over USB (keeps config.yaml and settings)."
+
       - name: TEMP publish test build "r3-files-test"
         if: github.ref == 'refs/heads/r3-files' && hashFiles('.github/backtrace.txt') == ''
         env:
