@@ -14,7 +14,7 @@
 // (JobSetup.h), so a power cut before that moment loses nothing.
 //
 // Put back once the machine is Idle after a restart or a reset: M61 Q<n>
-// selects the tool's spindle, G43.1 sets its length, G54.. the work area.
+// selects the tool's spindle, its length is set, G54.. selects the work area.
 // Nothing moves. If the tool was changed by hand while the power was off,
 // tell the R3 (M61 Q<n>).
 //

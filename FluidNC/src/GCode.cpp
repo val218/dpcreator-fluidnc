@@ -313,6 +313,25 @@ void gc_spindle_offset_sync(bool announce) {
     }
 }
 
+void gc_get_tool_offset(float* tlo, float* applied) {
+    for (int i = 0; i < 3; i++) {
+        const bool there = i < int(Axes::_numberAxis);
+        tlo[i]           = there ? gc_state.tool_length_offset[i] : 0.0f;
+        applied[i]       = there ? spindle_off_applied[i] : 0.0f;
+    }
+}
+
+void gc_set_tool_offset(const float* tlo, const float* applied) {
+    for (int i = 0; i < 3 && i < int(Axes::_numberAxis); i++) {
+        gc_state.tool_length_offset[i] = tlo[i];
+        spindle_off_applied[i]         = applied[i];
+    }
+    coords[CoordIndex::TLO]->set(gc_state.tool_length_offset);
+    gc_ngc_changed(CoordIndex::TLO);
+    gc_wco_changed();
+    report_wco_counter = 0;
+}
+
 void gc_ovr_changed() {
     allChannels.notifyOvr();
 

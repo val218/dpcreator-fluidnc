@@ -358,6 +358,11 @@ void gc_sync_position();
 
 void gc_ngc_changed(CoordIndex coord);
 void gc_wco_changed();
+
+// ToolMemory: the tool offset (X Y Z) and the part of it that is the active
+// spindle's own offset_mm, which goes away when another spindle is selected.
+void gc_get_tool_offset(float* tlo, float* applied);
+void gc_set_tool_offset(const float* tlo, const float* applied);
 void gc_ovr_changed();
 
 extern gc_modal_t modal_defaults;
