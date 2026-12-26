@@ -17,6 +17,7 @@
 //                   [MSG:ToolCurrent:<n>]   [MSG:ToolEnd:<count>]
 //                   changer: atc (the spindle has atc:), macro (m6_macro:), none
 //                   [MSG:ToolIn:<spindle>:<n>] per spindle: the tool in it (api 17)
+//                   [MSG:SpindleLabel:<spindle>:<text>] per spindle: what to show for it
 //   $Tool/Measure   Idle: measure the tool that is in on the tool setter (atc_manual)
 //                   and set its length; nothing is changed (api 17)
 //   $Tools/Reload   read the file again; every channel gets [MSG:Tools:changed]

@@ -15,6 +15,8 @@
 namespace Spindles {
     class PWM : public OnOff {
     public:
+        const char* label() override { return "PWM 0-10V"; }
+
         PWM(const char* name) : OnOff(name) {}
 
         // PWM(Pin&& output, Pin&& enable, Pin&& direction, uint32_t minRpm, uint32_t maxRpm) :

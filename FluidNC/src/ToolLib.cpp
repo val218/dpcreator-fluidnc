@@ -236,6 +236,8 @@ bool toollib_command(const char* line, Channel& channel) {
             const int in = ToolMemory::tool_in(s);
             snprintf(m, sizeof(m), "[MSG:ToolIn:%s:%d]\n", s->name(), in >= 0 ? in : int(s->_tool));
             channel.print(m);
+            snprintf(m, sizeof(m), "[MSG:SpindleLabel:%s:%s]\n", s->name(), s->label());
+            channel.print(m);
         }
         snprintf(m, sizeof(m), "[MSG:ToolCurrent:%d]\n", (int)gc_state.current_tool);
         channel.print(m);

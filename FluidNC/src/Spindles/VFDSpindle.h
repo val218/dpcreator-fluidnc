@@ -43,6 +43,8 @@ namespace Spindles {
         volatile bool _syncing;
 
     public:
+        const char* label() override { return "VFD RS485"; }
+
         uint8_t _debug = 1;
 
         VFDSpindle(const char* name, VFD::VFDProtocol* detail) : Spindle(name), detail_(detail) {}

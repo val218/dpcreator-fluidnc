@@ -19,6 +19,8 @@
 namespace Spindles {
     class _10v : public PWM {
     public:
+        const char* label() override { return "0-10V"; }
+
         _10v(const char* name) : PWM(name) {}
 
         _10v(const _10v&)            = delete;

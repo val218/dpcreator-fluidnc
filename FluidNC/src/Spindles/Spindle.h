@@ -137,6 +137,9 @@ namespace Spindles {
 
         // Name is required for the configuration factory to work.
         const char* name() { return _name; }
+        // dpCREATOR: what the operator reads. name() is the section in
+        // config.yaml: "Huanyang" is the protocol, not the machine's spindle.
+        virtual const char* label() { return _name; }
 
         // Configuration handlers:
         void afterParse() override;

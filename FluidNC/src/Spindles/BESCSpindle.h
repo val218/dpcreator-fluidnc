@@ -43,6 +43,8 @@ namespace Spindles {
         uint32_t _max_pulse_us = 2200;  // microseconds
 
     public:
+        const char* label() override { return "BESC"; }
+
         BESC(const char* name) : PWM(name) {}
 
         BESC(const BESC&)            = delete;

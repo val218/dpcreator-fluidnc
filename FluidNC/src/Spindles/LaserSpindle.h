@@ -16,6 +16,8 @@ namespace Spindles {
     // this is the same as a PWM spindle but the M4 compensation is supported.
     class Laser : public PWM {
     public:
+        const char* label() override { return "Laser"; }
+
         Laser(const char* name) : PWM(name) {};
 
         Laser(const Laser&)            = delete;

@@ -172,22 +172,12 @@ probe:
   check_mode_start: true
 
 # ---------------- Spindle ----------------
-# Tool 0 = RS485 VFD on UART2 (main spindle). Select with M6 T0 (default).
-# R3 RS485 terminal J8: A -> VFD RS+ (A), B -> VFD RS- (B), GND -> VFD COM.
-# Huanyang settings: PD001=2, PD002=2, PD163=1 (= modbus_id), PD164=1 (9600), PD165=3 (8N1 RTU).
-# Other VFDs: replace "Huanyang:" with H100, H2A, YL620, NowForever, SiemensV20,
-#   DeltaMS300, FolinnBD600 or MollomG70 (same keys). Add "debug: 1" to log Modbus traffic.
-Huanyang:
-  uart_num: 2
-  modbus_id: 1
-  tool_num: 0
-  spinup_ms: 5000
-  spindown_ms: 5000
-  speed_map: 0=0% 24000=100%
-  off_on_alarm: true
+# Tool 0 = "PWM 0-10V", tools 1 and up = "VFD RS485". One of the two only? Delete
+# the other section: every tool then uses the one that is left. The tool list
+# (WebUI) can give a tool to the other spindle.
 
-# Tool 1 = PWM on GPIO21 (5 V PWM terminal + 0-10 V output), relay K1 (GPIO39) as on/off.
-# Select with M6 T1. For a laser on this output, change "PWM:" to "Laser:" and remove
+# T0 = PWM on GPIO21 (5 V PWM terminal + 0-10 V output), relay K1 (GPIO39) as on/off.
+# For a laser on this output, change "PWM:" to "Laser:" and remove
 # enable_pin/spinup_ms/spindown_ms.
 PWM:
   pwm_hz: 5000
@@ -198,8 +188,36 @@ PWM:
   s0_with_disable: true
   spinup_ms: 2000
   spindown_ms: 2000
-  tool_num: 1
+  tool_num: 0
   speed_map: 0=0.000% 24000=100.000%
+
+# T1 and up = VFD on RS485 (UART2).
+# R3 RS485 terminal J8: A -> VFD RS+ (A), B -> VFD RS- (B), GND -> VFD COM.
+# The section name is the drive's protocol. Huanyang HY: PD001=2, PD002=2,
+# PD163=1 (= modbus_id), PD164=1 (9600), PD165=3 (8N1 RTU).
+# Other VFDs: replace "Huanyang:" with H100, H2A, YL620, NowForever, SiemensV20,
+#   DeltaMS300, FolinnBD600 or MollomG70 (same keys). Add "debug: 1" to log Modbus traffic.
+# Tool change: as below a job stops at M6 for a change by hand and a new Z0.
+#   With a tool setter: remove the # of "atc:" and of the atc_manual section, and
+#   set its positions. With a changer of its own: "m6_macro:" instead of "atc:".
+Huanyang:
+  uart_num: 2
+  modbus_id: 1
+  tool_num: 1
+  spinup_ms: 5000
+  spindown_ms: 5000
+  speed_map: 0=0% 24000=100%
+  off_on_alarm: true
+  # atc: atc_manual
+
+# Change by hand with a tool setter; machine positions (mm), needs homing.
+# atc_manual:
+#   safe_z_mpos_mm: -1.000
+#   probe_seek_rate_mm_per_min: 800.000
+#   probe_feed_rate_mm_per_min: 80.000
+#   change_mpos_mm: 80.000 0.000 -1.000
+#   ets_mpos_mm: 5.000 5.000 -40.000
+#   ets_rapid_z_mpos_mm: -20.000
 
 coolant:
   flood_pin: NO_PIN

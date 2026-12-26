@@ -602,7 +602,7 @@ namespace {
         _resumeMacro.set(g);
         _resumeMacro.run(nullptr);
         char m[128];
-        snprintf(m, sizeof(m), "[MSG:RecoveryInfo:continuing from line %u with T%d %s]\r\n", (unsigned)line, tool, spin ? spin->name() : "");
+        snprintf(m, sizeof(m), "[MSG:RecoveryInfo:continuing from line %u with T%d %s]\r\n", (unsigned)line, tool, spin ? spin->label() : "");
         allChannels.print(m);
         report();  // recovery is over: "none" (the job runs)
     }
