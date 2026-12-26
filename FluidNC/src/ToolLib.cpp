@@ -7,6 +7,8 @@
 #include "Serial.h"
 #include "GCode.h"
 #include "Spindles/Spindle.h"
+#include <atomic>
+#include <mutex>
 #include "Job.h"
 #include "Machine/Axes.h"
 #include "Machine/Homing.h"
@@ -39,7 +41,8 @@ namespace {
     bool          _copy     = false;  // the list in RAM came from the copy
     bool          _copyRead = false;
     std::string   _toCopy;            // a new list to copy, once nothing moves
-    bool          _copyDue = false;
+    std::atomic<bool> _copyDue { false };
+    std::mutex    _copyMx;            // $Tools/Reload is not on the task that writes the copy
 
     void copy(char* d, size_t n, const char* s, size_t len) {
         if (len >= n) len = n - 1;
@@ -95,26 +98,33 @@ namespace {
         parse(text);
         _copy    = false;
         _loaded  = true;
-        _toCopy  = text;
-        _copyDue = true;
+        {
+            std::lock_guard<std::mutex> lk(_copyMx);
+            _toCopy  = text;
+            _copyDue = true;
+        }
         return true;
     }
 
     void write_copy() {
-        _copyDue = false;
+        std::string text;
+        {
+            std::lock_guard<std::mutex> lk(_copyMx);
+            text.swap(_toCopy);
+            _copyDue = false;
+        }
         std::string old;
         bool        same = false;
         try {
             read_text(COPY_PATH, LocalFS, old);
-            same = old == _toCopy;
+            same = old == text;
         } catch (...) {}
         if (!same) {
             try {
                 FileStream f(COPY_PATH, "w", LocalFS);
-                f.write(reinterpret_cast<const uint8_t*>(_toCopy.data()), _toCopy.size());
+                f.write(reinterpret_cast<const uint8_t*>(text.data()), text.size());
             } catch (...) { log_warn("Tool list: no copy in internal flash"); }
         }
-        _toCopy = std::string();
     }
 
     void parse(const std::string& text) {

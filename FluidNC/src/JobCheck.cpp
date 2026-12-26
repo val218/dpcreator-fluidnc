@@ -532,6 +532,10 @@ namespace JobCheck {
             check = "alarm", text = "the machine is not idle";
             return false;
         }
+        if (for_run && !ToolMemory::restored()) {  // right behind a reset
+            check = "tool", text = "the tool is being selected again - press Start once more";
+            return false;
+        }
         if (DpcPosition::lost_axes()) {
             check = "position", text = "position lost on " + DpcPosition::lost_letters() + " - home or set the zero";
             return false;

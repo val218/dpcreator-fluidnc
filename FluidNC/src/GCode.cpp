@@ -345,7 +345,7 @@ static void spindle_changed(Spindles::Spindle* old) {
     }
     if (!spindle->_kept) {
         for (int i = 0; i < 3; i++) {
-            spindle->_kept_tlo[i] = spindle->_kept_applied[i] = i < int(Axes::_numberAxis) ? -spindle->offsetAxis(i) : 0.0f;
+            spindle->_kept_tlo[i] = spindle->_kept_applied[i] = i < int(Axes::_numberAxis) ? 0.0f - spindle->offsetAxis(i) : 0.0f;  // not -0.0
         }
     }
     gc_set_tool_offset(spindle->_kept_tlo, spindle->_kept_applied);
@@ -358,7 +358,7 @@ void gc_tool_out() {
     gc_state.current_tool  = -1;
     float none[3];
     for (int i = 0; i < 3; i++) {
-        none[i] = i < int(Axes::_numberAxis) ? -spindle->offsetAxis(i) : 0.0f;
+        none[i] = i < int(Axes::_numberAxis) ? 0.0f - spindle->offsetAxis(i) : 0.0f;  // not -0.0
     }
     gc_set_tool_offset(none, none);
     gc_ovr_changed();
@@ -1914,7 +1914,7 @@ Error gc_execute_line(const char* input_line, Channel& channel) {
                 // The job ends here and goes on with the next line; the rest of
                 // this one is read then. Still the old tool.
                 gc_state.selected_tool = gc_state.current_tool >= 0 ? gc_state.current_tool : 0;
-                return Error::Ok;
+                return perform_assignments() ? Error::Ok : Error::ParameterAssignmentFailed;
             }
             recov_tool_hold(by_hand);
             protocol_send_event(&feedHoldEvent);

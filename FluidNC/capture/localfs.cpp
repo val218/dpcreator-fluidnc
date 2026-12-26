@@ -1,3 +1,4 @@
+#include <cstdlib>
 #include "Driver/localfs.h"
 #include "Driver/fluidnc_gpio.h"  // pinnum_t
 #include "Logging.h"
@@ -17,7 +18,10 @@ bool localfs_format(const std::string fsname) {
     return false;
 }
 bool localfs_mount() {
-    SD.prefix      = "native_sd";
+    // FLUIDNC_SD=/sd (a link to native_sd): the path as on the board, for code
+    // that looks for "/sd/" (Prepare, recovery, file guards)
+    const char* sd = getenv("FLUIDNC_SD");
+    SD.prefix      = sd ? sd : "native_sd";
     LocalFS.prefix = "native_localfs";
     if (stdfs::is_directory(LocalFS.prefix)) {
         return true;

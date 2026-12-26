@@ -574,7 +574,7 @@ namespace {
                 report();
                 return;
             }
-            if (s.loaded != have || (need && need != spindle)) select = "M61 Q" + std::to_string(s.loaded);
+            if (s.loaded != (need ? in : have) || (need && need != spindle)) select = "M61 Q" + std::to_string(s.loaded);
         }
         std::string g = preamble(s, _scan.dry, select);
         if (_scan.dry) {
@@ -823,7 +823,7 @@ static void track_tool() {
 }
 
 bool recov_tool_wait(int tool) {
-    if (_r.st != St::Running || !_file || Job::channel() != _file || strncasecmp(_r.path.c_str(), "/sd/", 4) != 0) return false;
+    if (_r.st != St::Running || !_file || Job::channel() != _file || _r.path.compare(0, SD.prefix.size(), SD.prefix) != 0) return false;
     _endTool = tool;
     _endLine = uint32_t(_file->lineNumber()) + 1;  // the rest of the M6 line too: the scan reads it (ResumeScan)
     _file->end();

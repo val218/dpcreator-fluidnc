@@ -9,7 +9,7 @@
 #include "Logging.h"
 #include "Machine/Axes.h"
 #include "Machine/Homing.h"
-#include "Machine/Macros.h"
+#include "Report.h"  // report_ovr_counter
 #include "Planner.h"
 #include "Protocol.h"  // protocol_restart_count()
 #include "Serial.h"  // allChannels
@@ -59,9 +59,8 @@ namespace {
     bool _known      = false;  // _mem holds something: not the first start with this firmware
     bool _dirty      = false;
     bool _refPending = false;  // the reference waits for homing: it is a machine position
-    enum class St { Wait, Running, Done } _st = St::Wait;
+    enum class St { Wait, Done } _st = St::Wait;
     uint32_t _restarts = UINT32_MAX;
-    Macro    _macro { "tool memory" };
 
     uint32_t name_hash(const char* s) {
         uint32_t h = 2166136261u;  // FNV-1a
@@ -112,7 +111,7 @@ namespace {
             if (!e.has_len) continue;
             for (int i = 0; i < 3; i++) {
                 const bool same     = e.offset[i] == offset_of(s, i);  // else: offset_mm was changed
-                s->_kept_applied[i] = same ? e.applied[i] : -offset_of(s, i);
+                s->_kept_applied[i] = same ? e.applied[i] : 0.0f - offset_of(s, i);
                 s->_kept_tlo[i]     = e.tlo[i] + s->_kept_applied[i] - e.applied[i];
             }
             s->_kept = true;
@@ -132,7 +131,7 @@ namespace {
         if (s == spindle) {
             gc_tool_out();
         } else {
-            for (int i = 0; i < 3; i++) s->_kept_tlo[i] = s->_kept_applied[i] = -offset_of(s, i);
+            for (int i = 0; i < 3; i++) s->_kept_tlo[i] = s->_kept_applied[i] = 0.0f - offset_of(s, i);
             s->_kept = true;
         }
         if (s->changer()) s->changer()->tool_out();
@@ -160,20 +159,24 @@ namespace {
         }
     }
 
-    // The commands that bring the tool back; empty: it is there already.
-    std::string restore_commands() {
-        std::string        g;
-        bool               m61 = false;
-        const int          wcs    = int(gc_state.modal.coord_select) - int(CoordIndex::G54);
-        if (wcs != _mem.wcs && coords[CoordIndex::G54 + _mem.wcs]) g += std::string(JobSetup::wcs_name(_mem.wcs)) + "\n";
-        Spindles::Spindle* want   = _mem.current >= 0 ? JobCheck::spindle_for_tool(uint32_t(_mem.current)) : nullptr;
-        if (want && (want != spindle || gc_state.current_tool != _mem.current)) {
-            m61 = true;
-            g += "M61 Q" + std::to_string(_mem.current) + "\n";
+    // Tool, spindle and work area as they were. Directly, in one pass of the
+    // protocol task: as a macro (M61, G55...) a Run or a line sent in the same
+    // moment could come first, or be refused because "a job is running".
+    void restore_modal() {
+        const CoordIndex wcs = CoordIndex(int(CoordIndex::G54) + _mem.wcs);
+        if (wcs != gc_state.modal.coord_select && coords[wcs]) {
+            gc_state.modal.coord_select = wcs;
+            coords[wcs]->get(gc_state.coord_system);
+            gc_wco_changed();
         }
-        const int now = m61 ? int(_mem.current) : int(gc_state.selected_tool);
-        if (now != _mem.selected) g += "T" + std::to_string(_mem.selected) + "\n";
-        return g;
+        // No tool in: the spindle that was selected
+        Spindles::Spindle* want = _mem.current >= 0 ? JobCheck::spindle_for_tool(uint32_t(_mem.current)) : by_hash(_mem.active);
+        if (want && want != spindle) gc_select_spindle(want);
+        if (_mem.current > 0 && spindle) spindle->tool_change(uint32_t(_mem.current), false, true, nullptr);  // as M61: the changer knows it
+        gc_state.current_tool  = _mem.current;
+        gc_state.selected_tool = uint32_t(_mem.selected);
+        report_ovr_counter     = 0;
+        gc_ovr_changed();
     }
 
     // The tool length, with the tool's spindle selected. Directly: G43.1 would
@@ -220,7 +223,17 @@ namespace {
                           memcmp(m.g92, _mem.g92, sizeof(m.g92)) != 0 || memcmp(m.in, _mem.in, sizeof(m.in)) != 0;
         if (tool && m.current == 0 && spindle && spindle->changer()) _refPending = false;  // M6 T0 forgets the reference
         if (diff) _mem = m;
-        return diff;
+        bool ref_diff = false;
+        if (!_refPending) {  // also when only the reference is new ($Tool/Measure of the first tool)
+            float         z   = 0;
+            auto*         c   = changer();
+            const int32_t has = c && c->get_reference(z);
+            if (!has) z = 0;
+            ref_diff     = has != _mem.has_ref || z != _mem.ref;
+            _mem.has_ref = has;
+            _mem.ref     = z;
+        }
+        return diff || ref_diff;
     }
 }
 
@@ -309,28 +322,11 @@ void ToolMemory::poll() {
             gc_ngc_changed(CoordIndex::G92);
             gc_wco_changed();
         }
-        if (_mem.current < 0) {  // the selected spindle has no tool: nothing for M61
-            if (auto* s = by_hash(_mem.active)) gc_select_spindle(s);
-        }
-        std::string g = restore_commands();
-        if (g.empty()) {
-            restore_length();
-            _st = St::Done;
-        } else {
-            log_info("Remembered: T" << (_mem.current >= 0 ? _mem.current : _mem.selected) << ", " << JobSetup::wcs_name(_mem.wcs));
-            _st = St::Running;
-            _macro.set(g);
-            _macro.run(nullptr);
-        }
-        return;
-    }
-    if (_st == St::Running) {
-        if (Job::active() || !state_is(State::Idle)) return;
+        restore_modal();
+        restore_length();
         _st = St::Done;
-        if (_mem.current >= 0 && gc_state.current_tool != _mem.current) {
-            log_error("Tool memory: T" << _mem.current << " could not be selected again - tell the R3 which tool is in the spindle");
-        } else {
-            restore_length();
+        if (_mem.current > 0 || _mem.wcs > 0) {
+            log_info("Remembered: T" << (_mem.current >= 0 ? _mem.current : _mem.selected) << ", " << JobSetup::wcs_name(_mem.wcs));
         }
     }
     if (_refPending && bitnum_is_true(Machine::Homing::homed_since_boot(), Z_AXIS)) {
@@ -344,12 +340,6 @@ void ToolMemory::poll() {
     if (track()) _dirty = true;
     if (_dirty && standing_still()) {
         _dirty = false;
-        if (!_refPending) {
-            float z      = 0;
-            auto* c      = changer();
-            _mem.has_ref = c && c->get_reference(z);
-            _mem.ref     = _mem.has_ref ? z : 0;
-        }
         save();
     }
 }

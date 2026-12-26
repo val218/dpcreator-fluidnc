@@ -1,0 +1,589 @@
+#!/usr/bin/env python3
+# Tools on the host build: one tool per spindle, manual change in a job, tool
+# setter, laser and router, power cuts and resets in between (ToolMemory,
+# Recovery, GCode M6/M61, atc_manual, ToolLib).
+#
+#   python3 tools/tool_change_test.py <program> <empty dir> [name of one test]
+import os, re, shutil, signal, subprocess, sys, threading, time
+
+prog, top = os.path.abspath(sys.argv[1]), os.path.abspath(sys.argv[2])
+only = sys.argv[3] if len(sys.argv) > 3 else ""
+AX = """  {a}:
+    steps_per_mm: 100
+    max_rate_mm_per_min: 9000
+    acceleration_mm_per_sec2: 1500
+    max_travel_mm: 300
+{h}    motor0:
+{l}      null_motor:
+"""
+HZ = """    homing:
+      cycle: 1
+      positive_direction: true
+      mpos_mm: 0
+      seek_mm_per_min: 3000
+      feed_mm_per_min: 600
+      settle_ms: 20
+"""
+LZ = "      limit_pos_pin: gpio.5\n      hard_limits: false\n      pulloff_mm: 1\n"
+LASER = "Laser:\n  output_pin: gpio.21\n  tool_num: 0\n  offset_mm: 40 10 -3\n"
+PWM = "PWM:\n  output_pin: gpio.21\n  tool_num: 0\n"
+ROUTER = "Relay:\n  output_pin: gpio.18\n  tool_num: 1\n"
+SETTER = ("probe:\n  pin: gpio.7\natc_manual:\n  safe_z_mpos_mm: -1\n  probe_seek_rate_mm_per_min: 600\n  probe_feed_rate_mm_per_min: 120\n"
+          "  change_mpos_mm: 80 0 -1\n  ets_mpos_mm: 5 5 -80\n  ets_rapid_z_mpos_mm: -30\n")
+JOB2 = """(two tools)
+G21 G90 G17
+T1 M6
+M3 S1000
+G0 Z5
+G0 X0 Y0
+G1 Z1 F600
+G1 X20 F3000
+G0 Z5
+M5
+T2 M6
+M3 S800
+G0 X10 Y5
+G1 Z1 F600
+G1 X30 F3000
+G0 Z5
+M5
+M30
+"""
+fails, count = [], 0
+# With a link /sd -> an empty test folder the paths are as on the board and jobs
+# go through Prepare. Without it Prepare is not part of the test.
+SDLINK = os.path.realpath("/sd") if os.path.islink("/sd") and os.path.realpath("/sd").startswith("/tmp/") else ""
+
+
+def check(ok, what):
+    global count
+    count += 1
+    print(("ok   " if ok else "FAIL ") + what, flush=True)
+    if not ok:
+        fails.append(what)
+
+
+class M:
+    """One machine: a run directory, started and cut off as often as needed."""
+
+    def __init__(self, name, spindles, home=False, extra="", files=None):
+        self.d = os.path.join(top, name)
+        shutil.rmtree(self.d, ignore_errors=True)
+        for s in ("native_localfs", "native_gpio"):
+            os.makedirs(self.d + "/" + s)
+        if SDLINK:  # empty it for this machine
+            for e in os.listdir(SDLINK):
+                q = SDLINK + "/" + e
+                shutil.rmtree(q) if os.path.isdir(q) else os.remove(q)
+            os.symlink(SDLINK, self.d + "/native_sd")
+        os.makedirs(self.d + "/native_sd/.dpc", exist_ok=True)
+        cfg = "name: tools\nboard: host\nspi:\n  miso_pin: gpio.13\n  mosi_pin: gpio.11\n  sck_pin: gpio.12\nsdcard:\n  cs_pin: gpio.10\nstart:\n  must_home: false\n" + extra + "axes:\n"
+        for a in "xyz":
+            z = home and a == "z"
+            cfg += AX.format(a=a, h=HZ if z else "", l=LZ if z else "")
+        open(self.d + "/native_localfs/config.yaml", "w").write(cfg + spindles)
+        for n, t in (files or {}).items():
+            open(self.d + "/native_sd/" + n, "w").write(t)
+        self.p, self.home, self.out, self.mpos, self.state, self.wco = None, home, [], [0, 0, 0], "", [0, 0, 0]
+        self.tip, self.zs = -60.0, []  # machine Z where the tool touches the setter
+        self.on()
+
+    def on(self, trust=True):
+        for f in ("5", "7"):
+            if os.path.exists(self.d + "/native_gpio/" + f):
+                os.remove(self.d + "/native_gpio/" + f)
+        self.lines = []
+        self.alive = True
+        self.p = subprocess.Popen([prog, "-"], cwd=self.d, env=dict(os.environ, **({"FLUIDNC_SD": "/sd"} if SDLINK else {})), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, bufsize=0)
+        threading.Thread(target=self.rd, args=(self.p,), daemon=True).start()
+        threading.Thread(target=self.poll, args=(self.p,), daemon=True).start()
+        self.wait_state("Idle|Alarm", 8)
+        time.sleep(0.6)
+        if self.home:
+            self.cmd("$H", 20)
+        if trust:
+            self.cmd("$DPC/Position/Trust")
+
+    def rd(self, p):
+        for b in iter(p.stdout.readline, b""):
+            l = b.decode(errors="replace").strip()
+            m = re.match(r"<(\w+)[^|>]*\|MPos:([-\d.]+),([-\d.]+),([-\d.]+)", l)
+            if m:
+                self.state, self.mpos = m.group(1), [float(m.group(i)) for i in (2, 3, 4)]
+                w = re.search(r"WCO:([-\d.]+),([-\d.]+),([-\d.]+)", l)
+                if w:
+                    self.wco = [float(w.group(i)) for i in (1, 2, 3)]
+                self.zs.append(self.mpos)
+                over = abs(self.mpos[0] - 5) < 0.5 and abs(self.mpos[1] - 5) < 0.5
+                self.pin(7, over and self.mpos[2] <= self.tip)
+                if self.home:
+                    self.pin(5, self.mpos[2] >= self.limit)
+                continue
+            self.lines.append(l)
+            self.out.append(l)
+
+    limit = 2.0
+
+    def pin(self, n, on):
+        f = self.d + "/native_gpio/%d" % n
+        if on and not os.path.exists(f):
+            open(f, "w").close()
+        elif not on and os.path.exists(f):
+            os.remove(f)
+
+    def poll(self, p):
+        while p.poll() is None and self.p is p:
+            try:
+                p.stdin.write(b"?")
+            except Exception:
+                return
+            time.sleep(0.015)
+
+    def send(self, s):
+        self.p.stdin.write(s.encode())
+
+    def cmd(self, c, wait=3.0):
+        n = len(self.lines)
+        self.send(c + "\n")
+        t = time.time()
+        while time.time() - t < wait:
+            for l in self.lines[n:]:
+                if l == "ok" or l.startswith("error"):
+                    return "\n".join(self.lines[n:])
+            time.sleep(0.01)
+        return "\n".join(self.lines[n:]) + "\n(no answer)"
+
+    def seen(self, pat, wait=5.0, since=0):
+        t = time.time()
+        while True:
+            for l in self.lines[since:]:
+                if re.search(pat, l):
+                    return l
+            if time.time() - t > wait:
+                return ""
+            time.sleep(0.01)
+
+    def wait_state(self, pat, wait=10.0):
+        t = time.time()
+        while time.time() - t < wait:
+            if re.fullmatch(pat, self.state):
+                return True
+            time.sleep(0.01)
+        return False
+
+    def idle(self, wait=20.0):
+        time.sleep(0.25)
+        ok = self.wait_state("Idle", wait)
+        time.sleep(0.25)
+        return ok and self.wait_state("Idle", wait)
+
+    def g(self):
+        m = re.search(r"\[GC:([^\]]*)\]", self.cmd("$G"))
+        return m.group(1) if m else ""
+
+    def tools(self):
+        t = self.cmd("$Tools/List")
+        r = dict(re.findall(r"\[MSG:ToolIn:(\w+):(-?\d+)\]", t))
+        c = re.search(r"\[MSG:ToolCurrent:(-?\d+)\]", t)
+        r["now"] = c.group(1) if c else "?"
+        return r
+
+    def tlo(self):
+        n = len(self.lines)
+        self.send("$#\n")
+        m = re.search(r"\[TLO:([-\d.,]+)\]", self.seen(r"\[TLO:", 3, n))
+        time.sleep(0.1)
+        v = [float(x) for x in m.group(1).split(",")] if m else []
+        return v if len(v) == 3 else [0, 0] + v
+
+    def spindle(self):
+        m = re.search(r"\[MSG:Spindle:(\w+)", self.cmd("$Spindle"))
+        return m.group(1) if m else ""
+
+    def start(self, f):
+        """Prepare, then Run, as the WebUI does"""
+        n = len(self.lines)
+        self.cmd("$Job/Prepare=/" + f)
+        l = self.seen(r"\[MSG:Prepared:(ready|nopendant|failed)", 15, n)
+        if "failed" in l:
+            return "\n".join(self.lines[n:])
+        self.cmd("$SD/Run=/" + f)
+        return "started"
+
+    def finish(self, n, wait=40):
+        """The job begun after line n ran to its M30"""
+        ok = self.seen(r"Pgm End|Program End", wait, n) != ""
+        return self.idle() and ok
+
+    def cut(self):
+        self.p.send_signal(signal.SIGKILL)
+        self.p.wait()
+        time.sleep(0.1)
+
+    def recovery(self):
+        n = len(self.lines)
+        self.send("$Job/Recovery\n")
+        l = self.seen(r"\[MSG:Recovery:", 3, n)
+        time.sleep(0.1)
+        return l, "\n".join(self.lines[n:])
+
+    def done(self):
+        rc = self.p.poll()
+        bad = [l for l in self.out if "AddressSanitizer" in l or "runtime error" in l]
+        check(rc is None and not bad, "%s: still running, no memory fault %s" % (os.path.basename(self.d), bad[:2]))
+        if self.p.poll() is None:
+            self.cut()
+
+
+def t_manual():
+    """The bench test: T1 then T2 on one spindle, changed by hand"""
+    m = M("manual", PWM + ROUTER, files={"two.nc": JOB2})
+    m.cmd("G10 L20 P1 X0 Y0 Z0")
+    m.cmd("M61 Q1")
+    m.cmd("G0 Z20")
+    m.idle()
+    m.start("two.nc")
+    w = m.seen(r"\[MSG:ToolWait:", 25)
+    check(w.startswith("[MSG:ToolWait:2:12:Relay:"), "stops at the T2 M6 for T2, next line 12: " + w)
+    check(m.idle(), "Idle while it waits, not Hold: " + m.state)
+    check(m.mpos[2] >= 9.9, "Z is up: %.2f" % m.mpos[2])
+    t = m.tools()
+    check(t.get("Relay") == "1" and t["now"] == "1", "T1 is still in: %s" % t)
+    l, all_ = m.recovery()
+    check("interrupted:12:0:12:tool change" in l and "RecoveryReady:ok" in all_ and "ToolWait:2:12" in all_, "offered to go on, ready: " + all_.replace("\n", " "))
+    r = m.cmd("$J=G91 Z-3 F1000")
+    check("ok" in r and m.idle(), "jogging works while it waits")
+    m.cmd("G10 L20 P0 Z0")  # the new bit is longer
+    m.cmd("$Job/Resume=5")
+    check(m.seen(r"RecoveryErr:the job waits for T2", 3) != "", "another line is refused")
+    n, k = len(m.lines), len(m.zs)
+    m.cmd("$Job/Resume=12")
+    l = m.seen(r"RecoveryInfo:continuing from line 12", 6, n)
+    check("with T2" in l, "goes on: " + l)
+    check(m.finish(n), "finishes")
+    xs = [p[0] for p in m.zs[k:]]
+    check(max(xs) > 29.5, "cut the second part to X30: %.1f" % max(xs))
+    check(m.recovery()[0].startswith("[MSG:Recovery:none"), "nothing left to recover")
+    check(m.tools().get("Relay") == "2", "T2 is in now: %s" % m.tools())
+    check(m.seen(r"ToolWait:none", 1, n) != "", "ToolWait:none was sent")
+    n = len(m.lines)
+    m.start("two.nc")
+    check(m.seen(r"\[MSG:ToolWait:1:4:", 15, n) != "", "again: T1 is asked for at the first M6")
+    m.cmd("$Job/Discard")
+    check(m.recovery()[0].startswith("[MSG:Recovery:none"), "Discard gives it up")
+    m.done()
+
+
+def t_wait_cut():
+    """Power cut while the job waits for the tool, and while it ran on T1"""
+    m = M("waitcut", PWM + ROUTER, files={"two.nc": JOB2, "long.nc": "G21 G90\nM3 S1000\nG0 Z1\n" + "".join("G1 X%d F900\n" % (i % 2 * 5) for i in range(200)) + "M30\n"})
+    m.cmd("G10 L20 P1 X0 Y0 Z0")
+    m.cmd("M61 Q1")
+    m.idle()
+    m.start("two.nc")
+    check(m.seen(r"\[MSG:ToolWait:2:12", 25) != "", "waits for T2")
+    m.idle()
+    m.cut()
+    m.on()
+    l, a = m.recovery()
+    check("interrupted:12:0:12:tool change" in l and "ToolWait:2:12" in a, "after the power cut it still waits: " + l)
+    t = m.tools()
+    check(t.get("Relay") == "1" and t["now"] == "1" and m.spindle() == "Relay", "T1 in the router, router selected: %s %s" % (t, m.spindle()))
+    m.cmd("G10 L20 P1 X0 Y0 Z0")
+    m.cmd("$Job/Zeroed")
+    n = len(m.lines)
+    m.cmd("$Job/Resume=12")
+    check(m.seen("continuing from line 12 with T2", 6) != "" and m.finish(n), "goes on after the power cut")
+    check(m.tools().get("Relay") == "2", "T2 in")
+    m.cmd("M61 Q1")
+    m.cmd("G0 X0 Y0 Z5")
+    m.idle()
+    m.cmd("$Recovery/Interval=1")
+    m.start("long.nc")
+    time.sleep(5)
+    m.cut()
+    m.on()
+    l, a = m.recovery()
+    ln = int(l.split(":")[3 - 0]) if "interrupted" in l else 0
+    check(ln > 4, "power cut in a job without any T: " + l)
+    m.cmd("G10 L20 P1 X0 Y0 Z0")
+    m.cmd("$Job/Zeroed")
+    n = len(m.lines)
+    m.cmd("$Job/Resume=%d" % ln)
+    r = m.seen("continuing from", 6, n)
+    check("with T1" in r, "back on T1: " + r)
+    time.sleep(3)
+    g = m.g()
+    check("M3" in g and "T1" in g and "S1000" in g, "spindle on, T1, S1000: " + g)
+    m.done()
+
+
+def t_remember():
+    """Tool, work area, G92 over a power cut, a reset and check mode"""
+    m = M("remember", PWM + ROUTER, files={"g55.nc": "G21 G90 G56\nG0 X1\nG0 X0\nM30\n", "g55x.nc": "G21 G90 G56\n" + "G1 X5 F300\nG1 X0\n" * 30})
+    m.cmd("G10 L2 P2 X-7 Y-8 Z-9")
+    m.cmd("M61 Q3")
+    m.cmd("G55")
+    m.cmd("G92 X1")
+    m.idle()
+    time.sleep(0.5)
+    m.cut()
+    m.on()
+    g = m.g()
+    check("G55" in g and "T3" in g, "power cut: G55 and T3 are back: " + g)
+    h = m.cmd("$#")
+    check(re.search(r"G92:6\.000", h) is not None, "G92 X1 (machine 0, G55 at -7: 6) is back: " + str(re.findall(r"\[G92[^\]]*\]", h)))
+    check(m.tools().get("Relay") == "3" and m.spindle() == "Relay", "router with T3: %s" % m.tools())
+    m.send("\x18")
+    time.sleep(1.5)
+    g = m.g()
+    check("G55" in g and "T3" in g, "reset: G55 and T3 are back: " + g)
+    m.cmd("G92.1")
+    n = len(m.lines)
+    m.start("g55.nc")
+    check(m.finish(n), "a short job")
+    check("G55" in m.g(), "the end of a job in G56 goes back to G55: " + m.g())
+    m.start("g55x.nc")
+    time.sleep(2)
+    m.send("\x18")
+    time.sleep(1.5)
+    m.cmd("$X")
+    m.idle()
+    check("G55" in m.g() and "T3" in m.g(), "a job in G56 cut off by a reset: G55 again: " + m.g())
+    m.cmd("$C")
+    m.cmd("M61 Q9")
+    m.cmd("$C")
+    time.sleep(1.5)
+    check("T3" in m.g(), "check mode changes nothing: " + m.g())
+    m.cmd("M61 Q0")
+    check(m.spindle() == "PWM", "T0 is the other spindle: " + m.spindle())
+    m.idle()
+    time.sleep(0.3)
+    m.cut()
+    m.on()
+    t = m.tools()
+    check(t.get("PWM") == "0" and t.get("Relay") == "3" and t["now"] == "0", "each spindle keeps its tool: %s" % t)
+    # a job sent in the very moment a reset ends
+    m.cmd("M61 Q3")
+    m.idle()
+    for i in range(6):
+        n = len(m.lines)
+        m.send("\x18$SD/Run=/g55.nc\n")
+        time.sleep(0.4)
+        m.idle()
+        time.sleep(0.5)
+        if "T3" not in m.g() or "G55" not in m.g():
+            break
+    check("T3" in m.g() and "G55" in m.g(), "Run right behind a reset: still T3 and G55: " + m.g())
+    m.done()
+
+
+def t_lists():
+    """The tool list decides the spindle, also without the SD card"""
+    m = M("lists", PWM + ROUTER, files={".dpc/tools.txt": "0|PWM|0-10V\n1|Relay|6 mm\n2|PWM|on the other one\n5|Relay|3 mm flat\n"})
+    m.cmd("$Tools/Reload")
+    m.cmd("M61 Q2")
+    check(m.spindle() == "PWM", "T2 of the list goes to PWM: " + m.spindle())
+    m.cmd("M61 Q5")
+    check(m.spindle() == "Relay", "T5 to the router: " + m.spindle())
+    m.idle()
+    time.sleep(1)
+    check(os.path.exists(m.d + "/native_localfs/tools_copy.txt"), "copy of the list in internal flash")
+    m.cut()
+    os.remove(m.d + "/native_sd/.dpc/tools.txt")
+    m.on()
+    t = m.cmd("$Tools/List")
+    check("Tool:2:PWM" in t and "3 mm flat" in t, "without the card's list: the copy")
+    m.cmd("M61 Q2")
+    check(m.spindle() == "PWM", "and it still decides: " + m.spindle())
+    check("SpindleLabel:PWM:PWM 0-10V" in t, "labels")
+    m.done()
+
+
+def t_laser():
+    """Engrave with the laser, then cut; offsets and the empty spindle"""
+    job = "G21 G90\nT0 M6\nM4 S500\nG1 X10 F3000\nM5\nT1 M6\nM3 S9000\nG0 X0\nG1 X12 F3000\nM5\nM30\n"
+    m = M("laser", LASER + ROUTER, files={"both.nc": job, "plain.nc": "G21 G90\nM3 S1000\nG1 X3 F600\nM5\nM30\n"})
+    m.cmd("G10 L20 P1 X0 Y0 Z0")
+    m.cmd("M61 Q1")
+    m.cmd("G10 L20 P1 X0 Y0 Z0")
+    m.idle()
+    k = len(m.zs)
+    n = len(m.lines)
+    m.start("both.nc")
+    check(m.finish(n) and m.recovery()[0].startswith("[MSG:Recovery:none"), "laser then router, T1 in: no stop")
+    xs = [p[0] for p in m.zs[k:]]
+    check(abs(min(xs) + 40) < 1 or min(xs) < -29, "the laser part ran at the laser's offset: %.1f..%.1f" % (min(xs), max(xs)))
+    check(abs(m.mpos[0] - 12) < 0.05, "the router part at the router's: %.2f" % m.mpos[0])
+    m.cmd("$Tool/Empty")
+    time.sleep(0.4)
+    check(m.tools().get("Relay") == "-1" and m.spindle() == "Relay", "router empty and still selected: %s" % m.tools())
+    e = " ".join(l for l in m.start("plain.nc").split("\n") if "empty" in l)
+    check(e != "", "a job without a tool change is refused: " + e)
+    m.cut()
+    m.on()
+    check(m.tools().get("Relay") == "-1" and m.spindle() == "Relay", "still empty and selected after a power cut: %s %s" % (m.tools(), m.spindle()))
+    m.cmd("G10 L20 P1 X0 Y0 Z0")
+    n = len(m.lines)
+    m.start("both.nc")
+    w = m.seen(r"\[MSG:ToolWait:1:7:Relay", 15, n)
+    check(w != "", "the router part asks for the bit: " + w)
+    m.idle()
+    check(m.spindle() == "Relay" and abs(m.tlo()[0]) < 0.01, "router selected for Z0, not the laser's offset: %s" % m.tlo())
+    m.cmd("G10 L20 P0 Z0")
+    m.cmd("$Job/Resume=7")
+    check(m.seen("continuing from line 7 with T1", 6, n) != "" and m.finish(n), "goes on")
+    check(m.tools().get("Relay") == "1", "T1 in")
+    r = m.cmd("$Tool/Empty=Laser")
+    check("ToolErr" in r, "a laser can not be empty")
+    m.cmd("M61 Q0")
+    m.cmd("$Tool/Empty=Relay")
+    time.sleep(0.3)
+    check(m.tools().get("Relay") == "-1" and m.spindle() == "Laser", "empty the router while the laser is selected")
+    m.done()
+
+
+def t_setter():
+    """atc_manual: first tool, second tool, measure again, laser in between, power cut"""
+    job = "G21 G90\nT1 M6\nM3 S9000\nG0 X1\nM5\nT3 M6\nM3 S9000\nG0 X2\nM5\nM30\n"
+    m = M("setter", LASER + ROUTER + "  atc: atc_manual\n" + SETTER, home=True, files={"atc.nc": job})
+    m.cmd("M61 Q1")
+    m.cmd("G0 X50 Y50")
+    m.cmd("G10 L20 P1 X0 Y0 Z0")
+    m.idle()
+
+    def change(cmd, tip, n0):
+        """M6 with the operator: the tip changes at the M0, then Resume"""
+        m.send(cmd + "\n")
+        t = time.time()
+        while time.time() - t < 40:
+            if m.state == "Hold" and m.mpos[0] > 79:
+                m.tip = tip
+                time.sleep(0.2)
+                m.send("~")
+                time.sleep(0.3)
+                break
+            time.sleep(0.02)
+        time.sleep(0.5)
+        return m.idle(40)
+
+    m.tip = -60.0
+    check(change("M6 T3", -55.0, 0), "M6 T3 by hand runs through: " + m.state)
+    l = m.tlo()
+    check(abs(l[2] - 5) < 0.3, "T3 is 5 mm longer: TLO %s" % l)
+    check(m.tools().get("Relay") == "3" and m.tools()["now"] == "3", "T3 in: %s" % m.tools())
+    m.cmd("M61 Q0")
+    l0 = m.tlo()
+    check(abs(l0[2] - 3) < 0.01 and abs(l0[0] + 40) < 0.01, "the laser has its own offset only: %s" % l0)
+    time.sleep(0.5)
+    m.cut()  # with the laser selected
+    m.on()
+    check(m.spindle() == "Laser" and abs(m.tlo()[2] - 3) < 0.01, "after the cut: laser, its offset: %s %s" % (m.spindle(), m.tlo()))
+    m.cmd("M61 Q3")
+    l = m.tlo()
+    check(abs(l[2] - 5) < 0.3 and abs(l[0]) < 0.01, "T3's length is back with the router: %s" % l)
+    m.tip = -52.0
+    r = m.cmd("$Tool/Measure")
+    t = time.time()
+    while abs(l[2] - 8) > 0.3 and time.time() - t < 25:
+        l = m.tlo()
+    m.idle(30)
+    check(abs(l[2] - 8) < 0.3, "Measure uses the reference from before the cut: %s %s" % (l, r.replace("\n", " ")))
+    # out, then another one: measured, not taken for the reference
+    m.cmd("$Tool/Empty")
+    time.sleep(0.3)
+    check(change("M6 T4", -58.0, 0), "M6 T4 into the empty spindle")
+    l = m.tlo()
+    check(abs(l[2] - 2) < 0.3, "T4 measured against the reference: %s" % l)
+    # in a job
+    m.cmd("G0 X0 Y0")
+    m.idle()
+    n = len(m.lines)
+    m.start("atc.nc")
+    for tip in (-60.0, -55.0):
+        t = time.time()
+        while time.time() - t < 40 and not (m.state == "Hold" and m.mpos[0] > 79):
+            time.sleep(0.02)
+        m.tip = tip
+        time.sleep(0.2)
+        m.send("~")
+        time.sleep(1.0)
+    check(m.finish(n), "a job with two changes on the setter ends")
+    l = m.tlo()
+    check(m.tools().get("Relay") == "3" and abs(l[2] - 5) < 0.3, "T3 with its length: %s %s" % (m.tools(), l))
+    # forget everything, then a job: nothing to compare with
+    m.send("M6 T0\n")
+    time.sleep(1)
+    m.idle(20)
+    m.done()
+
+
+def t_setter_first():
+    """atc_manual in a job, no tool in and no reference: must stop for the tool"""
+    m = M("setter1", LASER + ROUTER + "  atc: atc_manual\n" + SETTER, home=True, files={"atc.nc": "G21 G90\nT1 M6\nM3 S9000\nG0 X2\nM5\nM30\n"})
+    m.cmd("M61 Q1")
+    m.cmd("G10 L20 P1 X0 Y0 Z0")
+    m.cmd("$Tool/Empty")
+    time.sleep(0.4)
+    m.start("atc.nc")
+    w = m.seen(r"\[MSG:ToolWait:1:3:", 10)
+    check(w != "", "stops for T1: " + w)
+    m.idle()
+    m.cmd("G10 L20 P0 Z0")
+    n = len(m.lines)
+    m.cmd("$Job/Resume=3")
+    check(m.seen("continuing from line 3 with T1", 6) != "" and m.finish(n), "and goes on")
+    m.done()
+
+
+def t_macro():
+    """m6_macro: the tool number follows, not when the macro fails; back without a change"""
+    m = M("macro", PWM + ROUTER + "  m6_macro: G53 G0 X90 & G53 G0 X0\n", files={"m.nc": "G21 G90\nT2 M6\nG0 X1\nT0 M6\nG0 X2\nT2 M6\nG0 X3\nM30\n"})
+    m.cmd("M61 Q1")
+    k = len(m.zs)
+    m.cmd("M6 T5")
+    time.sleep(0.3)
+    m.idle()
+    check(max(p[0] for p in m.zs[k:]) > 89 and m.tools()["now"] == "5", "macro ran, T5 is in: %s" % m.tools())
+    k = len(m.zs)
+    m.cmd("G10 L20 P1 X0 Y0 Z0")
+    n = len(m.lines)
+    m.start("m.nc")
+    m.finish(n)
+    xs = [p[0] for p in m.zs[k:]]
+    n = sum(1 for a, b in zip(xs, xs[1:]) if a < 85 <= b)
+    check(n == 1, "T2, T0, T2: the changer runs once, not for the tool that is still in: %d" % n)
+    m.send("M6 T7\n")
+    time.sleep(0.25)
+    m.send("\x18")
+    time.sleep(1.5)
+    m.cmd("$X")
+    m.idle()
+    check(m.tools().get("Relay") == "2", "a change cut off by a reset: still T2: %s" % m.tools())
+    m.done()
+
+
+def t_hold():
+    """Line by line, no file: holds for the tool"""
+    m = M("hold", PWM + ROUTER)
+    m.cmd("M61 Q1")
+    m.send("M6 T2\n")
+    check(m.seen(r"\[MSG:ToolWait:2:0:Relay", 4) != "" and m.wait_state("Hold", 3), "M6 T2 typed: holds: " + m.state)
+    m.send("~")
+    check(m.seen(r"ToolWait:none", 3) != "" and m.idle(5) and m.tools()["now"] == "2", "cycle start: T2 in: %s" % m.tools())
+    m.send("M6 T3\n")
+    m.wait_state("Hold", 3)
+    m.send("\x18")
+    time.sleep(1.5)
+    m.cmd("$X")
+    m.idle()
+    check(m.tools()["now"] == "2", "reset instead: still T2: %s" % m.tools())
+    m.done()
+
+
+for name, f in list(globals().items()):
+    if name.startswith("t_") and (not only or name == "t_" + only):
+        print("--- %s: %s" % (name[2:], f.__doc__), flush=True)
+        f()
+print("%d checks, %d fails" % (count, len(fails)))
+sys.exit(1 if fails else 0)

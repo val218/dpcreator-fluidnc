@@ -13,6 +13,8 @@
 #    include "MotionControl.h"
 #    include "GCode.h"
 #    include "Job.h"
+#    include "Protocol.h"
+#    include "State.h"
 #else
 #    include "Logging.h"
 #endif
@@ -642,6 +644,13 @@ bool set_named_param(const char* name, float value) {
     std::transform(canonical_name.begin(), canonical_name.end(), canonical_name.begin(), ::toupper);
 #ifndef UNIT_TEST
     if (canonical_name == "_CURRENT_TOOL") {  // dpCREATOR: a tool changer says which tool it has put in
+        // The line is read ahead of the motion: the tool is in when the moves
+        // before it have run, not if a reset or an alarm stopped them.
+        const uint32_t restarts = protocol_restart_count();
+        protocol_buffer_synchronize();
+        if (sys.abort() || protocol_restart_count() != restarts || state_is(State::Alarm) || state_is(State::Critical)) {
+            return true;
+        }
         gc_state.current_tool = int32_t(value);
         report_ovr_counter    = 0;
         gc_ovr_changed();
