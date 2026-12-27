@@ -89,7 +89,7 @@ namespace {
     uint32_t _endLine       = 0;           // ... and goes on here
     std::atomic<uint32_t> _losses { 0 };   // recov_position_lost() calls
     uint32_t _startLosses   = 0;           // ... at the job's start
-    std::atomic<bool> _waitTrust { false };  // nothing moved the machine since the job stopped for a tool
+    std::atomic<bool> _waitTrust { false };  // nothing moved the machine since the job stopped (for a tool, or by a soft stop)
     bool     _waitSent      = false;       // the screens show a ToolWait
     bool     _toolDirty     = false;       // the tool or its length changed: not saved yet
 
@@ -139,9 +139,11 @@ namespace {
     bool     position_ok() { return !_posLost.load(); }
     bool     need_zero();  // the interrupted job ran unhomed (Record::unhomed): $Job/Zeroed first
 
-    // Stopped for a tool by hand: position and zeros are those the job ran with,
-    // homed or not, as long as nothing was lost since.
-    bool wait_trusted() { return _r.wait >= 0 && _waitTrust.load(); }
+    // Stopped for a tool by hand, or by a soft stop that ended without an
+    // alarm: position and zeros are those the job ran with, homed or not, as
+    // long as nothing was lost since. (An Abort on a machine without homing
+    // said "position lost, set the zero again" although it was kept.)
+    bool wait_trusted() { return _waitTrust.load(); }
 
     const char* ready_name() {
         if (state_is(State::Alarm) || state_is(State::ConfigAlarm) || state_is(State::Critical)) return "alarm";
@@ -929,7 +931,8 @@ void recov_poll() {
             _r.st     = St::Interrupted;
             _r.reason = state_is(State::Alarm) ? std::string("alarm ") + std::to_string((int)lastAlarm) : "stopped";
             stats_job_end(_r.reason.c_str(), _r.line);
-            _file     = nullptr;
+            _file      = nullptr;
+            _waitTrust = _r.reason == "stopped" && state_is(State::Idle) && _losses.load() == _startLosses;
             if (!_r.line) _r.line = 1;  // stopped before its first move: from the start
             save();
             report();

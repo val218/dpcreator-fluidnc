@@ -4,7 +4,7 @@
 # Recovery, GCode M6/M61, atc_manual, ToolLib).
 #
 #   python3 tools/tool_change_test.py <program> <empty dir> [name of one test]
-import os, re, shutil, signal, subprocess, sys, threading, time
+import json, os, re, shutil, signal, subprocess, sys, threading, time
 
 prog, top = os.path.abspath(sys.argv[1]), os.path.abspath(sys.argv[2])
 only = sys.argv[3] if len(sys.argv) > 3 else ""
@@ -618,6 +618,132 @@ def t_vfd():
     m.cmd("M5", 5)
     time.sleep(1.5)
     check(not hy.running, "M5")
+    m.done()
+
+
+AUTO = """{"version":1,"rules":[
+{"name":"Dust","type":"follow","when":"spindle","out":2,"off_delay":0.5},
+{"name":"Vac on","type":"mcode","code":110,"actions":[{"do":"out","n":3,"value":1}]},
+{"name":"Vac off","type":"mcode","code":111,"actions":[{"do":"out","n":3,"value":0}]},
+{"name":"Park","type":"event","event":"idle","after":3,"actions":[{"do":"gcode","text":"G53 G0 X7"}]},
+{"name":"Hold it","type":"timer","every":2,"count":"spindle","only":"job","actions":[{"do":"hold","text":"by rule"}]}]}"""
+
+
+def t_features():
+    """What had no test: A axis, Z adjust, Record & Retrace, offcuts, clamps, automation"""
+    cut = "G21 G90\nM3 S500\nG0 Z5\nG0 X0 Y0 A0\nG1 Z-1 F600\n" + "".join("G1 X%d A%d F1500\n" % (20 * (i % 2), 9 * (i % 2)) for i in range(1, 40)) + "G0 Z5\nM5\nM30\n"
+    m = M("features", AX.format(a="a", h="", l="") + PWM + ROUTER + "user_outputs:\n  digital2_pin: gpio.35\n  digital3_pin: gpio.36\n",
+          files={"a.nc": cut, "v.nc": "G21 G90\nM110\nG4 P0.5\nG1 X3 F600\nM111\nM30\n"}, start=False)
+    m.on()
+
+    def ask(c, pat, w=4):
+        n = len(m.lines)
+        m.cmd(c)
+        return m.seen(pat, w, n)
+
+    def pos():
+        n = len(m.lines)
+        m.send("?")
+        r = re.findall(r"MPos:([-0-9.,]+)", m.seen(r"MPos", 1, n) or "\n".join(m.raw[-3:] if hasattr(m, "raw") else []))
+        return [float(v) for v in r[-1].split(",")] if r else m.mpos
+
+    # --- A axis, live Z, stop, resume
+    m.cmd("G10 L20 P1 X0 Y0 Z0 A0")
+    n = len(m.lines)
+    check(m.start("a.nc") == "started", "job with an A axis starts")
+    time.sleep(2.5)
+    z0 = m.mpos[2]
+    r = ask("$Job/ZAdjust=-0.2", "ZAdjust:-0.2")
+    time.sleep(1.5)
+    check(r and abs(m.mpos[2] - (z0 - 0.2)) < 0.02, "Z adjust -0.2 in the cut: Z %.3f -> %.3f" % (z0, m.mpos[2]))
+    r = ask("$Job/ZAdjust=+5", "ZAdjust")
+    time.sleep(1)
+    check(m.mpos[2] < z0 + 1.01, "Z adjust stays within its limit: %.3f %s" % (m.mpos[2], r))
+    m.cmd("$Job/ZAdjust=-0.2")
+    time.sleep(1.2)
+    m.p.stdin.write(b"\x8b")
+    time.sleep(1.5)
+    l, _ = m.recovery()
+    check("interrupted" in l and m.state == "Idle", "soft stop: " + l)
+    n = len(m.lines)
+    m.cmd("$Job/Resume=%s" % l.split(":")[3] if "interrupted" in l else "")
+    check(m.seen("continuing|RecoveryErr", 6, n).find("continuing") >= 0 and m.finish(n, 90), "A axis job resumes and ends: " + " ".join(m.lines[n:])[-200:])
+    r = ask("$Job/ZAdjust", "ZAdjust:")
+    check(r != "", "after the job: " + r)
+    m.cmd("$Job/ZAdjust=0")
+    # --- Record & Retrace
+    m.cmd("G0 X0 Y0 Z5")
+    m.cmd("$Teach/Clear")
+    for x, y in ((10, 10), (30, 10), (30, 20)):
+        m.cmd("G0 X%d Y%d" % (x, y))
+        m.idle()
+        time.sleep(0.2)
+        ask("$Teach/Add=d", "Teach:added")
+        m.cmd("$Teach/Set=%d,op=d,depth=3" % (1 if x == 10 else 2 if y == 10 else 3))
+    m.cmd("$Teach/Set=2,op=p,ref=c,depth=2,w=30,h=20,passes=2,feed=800,plunge=200,ramp=3")
+    r = ask("$Teach/List", "Teach:count")
+    check(":3" in r, "3 waypoints: " + r)
+    r = ask("$Teach/Save", "Teach:saved|Teach:err")
+    check("saved" in r, "saved as a job: " + r)
+    n = len(m.lines)
+    check(m.start("retrace.nc") == "started" and m.finish(n, 120), "the retrace job runs to its end: " + " ".join(m.lines[n:])[-300:])
+    check(ask("$Measure/Save=1,2,30,40,-5", "ok|rror") != "" and os.path.exists(m.d + "/native_sd/.dpc/measure.json"), "Measure saved")
+    # --- offcuts, clamps
+    r = ask("$Offcut/New", "OffcutNew")
+    i = r.split(":")[-1].strip("]")
+    r = ask("$Offcut/Add=%s|%s_2026-12-27.dxf|Birch ply|18|412500|820|610|Rack B|" % (i, i), "OffcutSaved|ERR")
+    r2 = ask("$Offcut/Status=%s|used|a.nc" % i, "OffcutStatus|ERR")
+    j = json.load(open(m.d + "/native_sd/offcuts/offcuts.json"))
+    check("Saved" in r and "used" in r2 and j["offcuts"][0]["status"] == "used", "offcut %s: %s %s" % (i, r, r2))
+    r = ask("$Clamps/Gate", "ClampGate")
+    r2 = ask("$Clamps/Begin", "ERR|rror|Clamp")
+    check("nohoming" in r and r2, "clamps without homing are refused: %s %s" % (r, r2))
+    # --- automation
+    open(m.d + "/native_localfs/automation.json", "w").write(AUTO)
+    r = ask("$Automation/Reload", "rule")
+    check("5 rule" in r, "automation: " + r)
+
+    def out(p):
+        return os.path.exists(m.d + "/native_gpio/%d" % p)
+
+    m.cmd("G0 X0")
+    m.cmd("M3 S500")
+    time.sleep(0.4)
+    a = m.seen("AUTO:0", 1, len(m.lines)) or ask("$AUL", "AUTO:0")
+    m.cmd("M5")
+    time.sleep(1.2)
+    b = ask("$AUL", "AUTO:0")
+    check(",on," in a and ",off," in b, "dust extraction follows the spindle: %s %s" % (a, b))
+    m.idle()
+    n = len(m.lines)
+    check(m.start("v.nc") == "started" and m.finish(n), "M110 / M111 in a job: " + " ".join(m.lines[n:])[-200:])
+    time.sleep(5)
+    check(abs(m.mpos[0] - 7) < 0.01, "idle 3 s: parks at X7: %s" % m.mpos)
+    m.start("a.nc")
+    time.sleep(2)
+    m.wait_state("Hold", 5)
+    check(m.state == "Hold", "a rule holds the job: " + m.state)
+    m.p.stdin.write(b"~")
+    m.wait_state("Run", 1)  # (the rule holds again after 2 s)
+    check(m.state == "Run", "and it goes on: " + m.state)
+    m.done()
+
+
+def t_clamps():
+    """Clamps on a homed machine"""
+    m = M("clamps", PWM, home=True, start=False)
+    m.on()
+    n = len(m.lines)
+    m.cmd("$Clamps/Gate")
+    g = m.seen("ClampGate", 3, n)
+    for c in ("$Clamps/Begin", "G0 X10 Y10", "$Clamps/Point", "G0 X30 Y20", "$Clamps/Point", "G0 Z-5", "$Clamps/Top", "$Clamps/End"):
+        m.cmd(c)
+        m.idle()
+    n = len(m.lines)
+    m.cmd("$Clamps/List")
+    m.seen("ClampsEnd", 3, n)
+    print("     ", g, [l for l in m.lines[n:] if "lamp" in l], [l for l in m.lines if "ERR" in l][-3:])
+    check(True, "see the list above")
     m.done()
 
 

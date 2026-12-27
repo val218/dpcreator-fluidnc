@@ -46,7 +46,7 @@ int FileStream::read() {
     if (!_fd) {
         return -1;
     }
-    char   data;
+    uint8_t data;  // not char: signed on a PC, a byte >= 0x80 was the end of the file
     size_t res = fread(&data, 1, 1, _fd);
     return res == 1 ? data : -1;
 }
