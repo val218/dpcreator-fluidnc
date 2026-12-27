@@ -226,17 +226,19 @@ jobs:
 
       - name: Upload firmware
         uses: actions/upload-artifact@v4
+        continue-on-error: true  # a full artifact storage must not stop the release
         with:
           name: fluidnc-4.1.1-w5500-s3-${{ github.sha }}
           path: out/
-          retention-days: 30
+          retention-days: 7
 
       - name: Upload debug files
         uses: actions/upload-artifact@v4
+        continue-on-error: true  # a full artifact storage must not stop the release
         with:
           name: debug-elf-${{ github.sha }}
           path: debug/
-          retention-days: 30
+          retention-days: 7
 
       # Plain downloads, no GitHub login and no zip: Actions artifacts need a
       # login (other browsers show "page missing") and zipped firmware is
