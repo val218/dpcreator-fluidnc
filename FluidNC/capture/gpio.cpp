@@ -10,7 +10,17 @@
 #include <filesystem>
 #include <string>
 
-void gpio_write(pinnum_t pin, bool value) {}
+// Host build: an output that is high is the file native_out/<pin> (only if the
+// directory native_out exists), so tests can see relays and torches switch.
+void gpio_write(pinnum_t pin, bool value) {
+    std::error_code ec;
+    std::string     f = "native_out/" + std::to_string(int(pin));
+    if (!value) {
+        std::filesystem::remove(f, ec);
+    } else if (std::filesystem::is_directory("native_out", ec)) {
+        if (FILE* o = fopen(f.c_str(), "w")) fclose(o);
+    }
+}
 // Host build: an input reads high while the file native_gpio/<pin> exists, so
 // tests and Motion can drive user inputs, probe, limits ("touch native_gpio/5").
 bool gpio_read(pinnum_t pin) {
