@@ -1,0 +1,24 @@
+name: Decode e7cb4d84
+on:
+  push:
+    branches: [ decode-e7cb4d84 ]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  decode:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Decode
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download 52038090965 -R "$GITHUB_REPOSITORY" -p 'debug-elf-*' -D elf
+          find elf -type f | xargs ls -l
+          pip install -q platformio
+          pio pkg install -g -t "espressif/toolchain-xtensa-esp32s3" > /dev/null 2>&1 || true
+          A=$(find ~/.platformio -name '*esp32s3*addr2line' | head -1); O=$(find ~/.platformio -name '*esp32s3*objdump' | head -1); echo "$A"
+          for e in $(find elf -name '*.elf'); do
+            echo "=== $e"
+            "$A" -pfiaC -e "$e" 0x4037f830 0x4037f7f8 0x40386c59 0x403801d5 0x42098731 0x421c3290 0x42080bf3 0x421c3cfa 0x42080e10 0x42080e74 0x42080f65 0x42081804 0x42066057 0x420d7f75 0x40380c18
+          done
