@@ -1,4 +1,5 @@
 // FwUpdate.cpp - see FwUpdate.h
+#include "TimeStamp.h"
 #include "FwUpdate.h"
 
 #include "Channel.h"
@@ -348,7 +349,7 @@ namespace FwUpdate {
 
     void setup_done() {
         _setupOk = true;
-        _setupAt = millis() | 1;
+        _setupAt = stamp_ms(millis());
     }
 
     // Polling task, on a start on trial: the self-test, as soon as setup is

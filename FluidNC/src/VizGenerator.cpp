@@ -7,6 +7,7 @@
 // is how a job started from the WebUI gets its preview on the pendant.
 // ─────────────────────────────────────────────────────────────────────────────
 
+#include "TimeStamp.h"
 #include "VizGenerator.h"
 #include "Serial.h"     // allChannels
 #include "System.h"
@@ -1370,8 +1371,8 @@ static bool pendant_connected() { return strcmp(pendant_state_name(), "connected
 
 static bool     _prep_pendant = false;  // a pendant was connected: it must show the preview
 static bool     _prep_shown   = false;  // ... and it did ($Viz/Shown)
-static uint32_t _prep_since   = 0;      // Prepare started (millis | 1)
-static uint32_t _prep_quiet   = 0;      // waiting for $Viz/Shown with no preview built or pushed since (millis | 1)
+static uint32_t _prep_since   = 0;      // Prepare started (stamp_ms)
+static uint32_t _prep_quiet   = 0;      // waiting for $Viz/Shown with no preview built or pushed since (stamp_ms)
 static bool     _prep_reasked = false;  // VZJ sent once: the pendant shows it again or says Shown again
 static uint32_t _prep_wait    = 0;      // when the scan finished (memory may need a moment)
 static std::string _prep_check, _prep_text;  // why it failed
@@ -1423,7 +1424,7 @@ static void prep_start(const std::string& p, bool from_pendant) {
     _prep_text.clear();
     _prep_shown   = false;
     _prep_wait    = 0;
-    _prep_since   = millis() | 1;
+    _prep_since   = stamp_ms(millis());
     _prep_quiet   = 0;
     _prep_reasked = false;
     // From the pendant itself it is connected, whatever the link monitor says.
@@ -1462,7 +1463,7 @@ static void prep_poll() {
         if (_b.active || _p.active || _q_len > 0) {
             _prep_quiet = 0;
         } else if (!_prep_quiet) {
-            _prep_quiet = now | 1;
+            _prep_quiet = stamp_ms(now);
         }
         if (_prep_quiet && !_prep_reasked && now - _prep_quiet >= 20000) {
             _prep_reasked = true;
@@ -1476,7 +1477,7 @@ static void prep_poll() {
     std::string check, text;
     if (!JobCheck::machine_ok(check, text, false)) {
         if (check == "memory") {  // a short dip (a page loading): wait up to 15 s
-            if (!_prep_wait) _prep_wait = millis() | 1;
+            if (!_prep_wait) _prep_wait = stamp_ms(millis());
             if (millis() - _prep_wait < 15000) return;
         }
         prep_fail(check, text);

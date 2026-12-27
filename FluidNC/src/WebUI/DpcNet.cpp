@@ -20,6 +20,7 @@
 //    when it connects.
 //  - $DPC/Net/Mode=dhcp|static, $DPC/Net/Static=ip,mask,gw, $DPC/Net/Reset
 //    (DHCP + link-local; passwords and everything else stay), $DPC/Net/Show.
+#include "../TimeStamp.h"
 #include "Config.h"
 
 // Ethernet builds with the WebUI (the R3): this folder is compiled only with
@@ -493,7 +494,7 @@ namespace DpcNet {
         if (_mdnsDone || !current().ip || (_mdnsTry && millis() - _mdnsTry < 5000)) {
             return;
         }
-        _mdnsTry            = millis() | 1;
+        _mdnsTry            = stamp_ms(millis());
         std::string     id  = chip_id();
         std::string     fw  = fw_version();
         std::string     nm  = config ? config->_name : "";

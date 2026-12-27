@@ -200,8 +200,38 @@ namespace {
         restore_kept();
     }
 
+    // Has anything track() looks at changed since the last pass? This runs on
+    // the task that fills the step buffer, every pass of a job: only a few
+    // compares in internal RAM, no tool list (PSRAM), no names.
+    bool something_new() {
+        struct Seen {
+            Spindles::Spindle* sp       = nullptr;
+            int32_t            current  = INT32_MIN;
+            uint32_t           selected = 0;
+            int                wcs      = -1;
+            uint32_t           job      = 2;
+            float              off[6]   = {};
+            float              g92[6]   = {};
+        };
+        static Seen last;
+        Seen        now;
+        now.sp       = spindle;
+        now.current  = gc_state.current_tool;
+        now.selected = gc_state.selected_tool;
+        now.wcs      = int(gc_state.modal.coord_select);
+        now.job      = Job::active();
+        gc_get_tool_offset(now.off, now.off + 3);
+        for (int i = 0; i < n_g92(); i++) now.g92[i] = gc_state.coord_offset[i];
+        const bool same = now.sp == last.sp && now.current == last.current && now.selected == last.selected && now.wcs == last.wcs &&
+                          now.job == last.job && !memcmp(now.off, last.off, sizeof(now.off)) && !memcmp(now.g92, last.g92, sizeof(now.g92));
+        if (same) return false;
+        last = now;
+        return true;
+    }
+
     // What the g-code parser has now. true: it differs from what we remember.
     bool track() {
+        if (!something_new() && (Job::active() || !state_is(State::Idle))) return false;  // Idle: the reference too
         Mem m      = _mem;
         m.current  = gc_state.current_tool;
         m.selected = int32_t(gc_state.selected_tool);

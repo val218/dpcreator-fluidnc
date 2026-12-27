@@ -1,6 +1,7 @@
 // Copyright (c) 2026 - dpCREATOR
 // Use of this source code is governed by a GPLv3 license that can be found in the LICENSE file.
 
+#include "TimeStamp.h"
 #include "MotionStats.h"
 #include "Driver/step_diag.h"  // DPC_STEP_DIAG
 #include "Settings.h"
@@ -245,7 +246,7 @@ namespace MotionStats {
         }
         gapRise(3, t, mask, dir);
     }
-    void IRAM_ATTR zadjInjected() { gap_zinj_ms = now_ms() | 1; }
+    void IRAM_ATTR zadjInjected() { gap_zinj_ms = stamp_ms(now_ms()); }
     // The line of the first underrun at or after ms, -1 none (in the last 16)
     int32_t firstUnderrunLine(uint32_t ms) {
         uint32_t n = under_seq, k = n < uint32_t(UNDER_N) ? n : uint32_t(UNDER_N);

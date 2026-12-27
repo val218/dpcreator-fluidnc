@@ -1,6 +1,7 @@
 // Copyright (c) 2026 - dpCREATOR
 // Use of this source code is governed by a GPLv3 license that can be found in the LICENSE file.
 
+#include "../TimeStamp.h"
 #include "DpcUpdate.h"
 #include "DpcUpSender.h"
 
@@ -97,11 +98,11 @@ namespace DpcUpdate {
             std::lock_guard<std::mutex> l(_devMtx);
             for (auto& d : _devs) {
                 if (d.port == port) {
-                    d.fields = fields, d.seenMs = millis() | 1;
+                    d.fields = fields, d.seenMs = stamp_ms(millis());
                     return;
                 }
             }
-            _devs.push_back({ port, fields, millis() | 1 });
+            _devs.push_back({ port, fields, stamp_ms(millis()) });
         }
         bool devFields(const std::string& port, std::string& fields) {
             std::lock_guard<std::mutex> l(_devMtx);
@@ -129,7 +130,7 @@ namespace DpcUpdate {
             }
         }
         void askAll() {
-            _helloAskedMs = millis() | 1;
+            _helloAskedMs = stamp_ms(millis());
             _askMask      = 0xFFFFFFFFu;
         }
         void askPending() {  // polling task
@@ -391,7 +392,7 @@ namespace DpcUpdate {
             delay_ms(700);  // the device restarts (the pendant also says HELLO by itself when it connects)
             while (millis() - t0 < 30000 && !_abort) {
                 if (!asked || millis() - asked >= 1000) {
-                    asked = millis() | 1;
+                    asked = stamp_ms(millis());
                     askHello(ch);
                 }
                 if (devFields(j->port, now) && !now.empty()) {
@@ -539,7 +540,7 @@ namespace DpcUpdate {
                 }
                 last = now;
                 if (!bootAt) {
-                    bootAt = now | 1;
+                    bootAt = stamp_ms(now);
                 }
                 if (!asked && now - bootAt > 3000 && !_busy) {  // at start, once the devices are up
                     asked = true;

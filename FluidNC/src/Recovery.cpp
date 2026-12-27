@@ -1,4 +1,5 @@
 // Recovery.cpp - see Recovery.h
+#include "TimeStamp.h"
 #include "Recovery.h"
 #include "ResumeScan.h"
 #include "JobSetup.h"
@@ -683,7 +684,7 @@ static bool still_for(uint32_t ms) {
         return false;
     }
     if (!since) {
-        since = now | 1;
+        since = stamp_ms(now);
     }
     return now - since >= ms;
 }
@@ -709,7 +710,7 @@ void recov_flush() {
         return;
     }
     if (!pendingSince) {
-        pendingSince = now | 1;
+        pendingSince = stamp_ms(now);
     }
     // A save into erased partition flash takes well under a millisecond: no
     // need to wait. A save that needs an erase first (no erased room left) or
@@ -850,7 +851,7 @@ static void stopped_for_tool() {
     _r.wait             = tool;
     _r.line = _r.tool = line;
     _r.retract        = 0;
-    _r.reason         = "tool change - put in T" + std::to_string(tool) + ", set Z0, then Resume";
+    _r.reason         = "tool change - put in T" + std::to_string(tool) + ", set Z0, Resume";
     stats_job_end("tool change", line);
     _file = nullptr;
     save();
