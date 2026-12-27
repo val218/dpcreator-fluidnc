@@ -1682,7 +1682,9 @@ void protocol_do_rt_reset() {
         }
     } else if (state_is(State::Sleep)) {
         protocol_do_alarm((void*)ExecAlarm::AbortCycle);
-    } else if (!state_is(State::Alarm)) {
+    } else if (!state_is(State::Alarm) && !state_is(State::ConfigAlarm)) {
+        // ConfigAlarm stays: the set-up ended early and axes, spindles or outputs
+        // are not ready. A reset made it Idle and the next move was taken.
         set_state(State::Idle);
     }
     protocol_do_late_reset();

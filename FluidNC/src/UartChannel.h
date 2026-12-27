@@ -64,6 +64,7 @@ private:
     static constexpr int _ack_timeout = 2000;
 
     objnum_t         _num = 0;
+    bool             _expander_expected = false;  // config.yaml has a pin on it
     std::string      _expander_id;          // the ID reply of an expander on this channel, "" if none
     uint32_t         _rptLastMs = 0, _rptMaxGap = 0, _rptGaps1s = 0;
     ExpanderMonitor* _monitor = nullptr;    // a dpCREATOR IO expander's live state
@@ -126,6 +127,9 @@ public:
 
     objnum_t           num() const { return _num; }
     const std::string& expander_id() const { return _expander_id; }
+
+    // A pin in config.yaml is on this channel: init() then waits for the expander
+    void expectExpander() { _expander_expected = true; }
     ExpanderMonitor*   monitor() { return _monitor; }
     // A dpCREATOR IO16 at this firmware version or newer ("dpCREATOR IO16 v1.3.0")
     bool expanderAtLeast(int major, int minor, int patch) const;

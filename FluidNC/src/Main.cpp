@@ -31,6 +31,7 @@
 #    include "DpcoreVersion.h"  // DPCORE_VERSION: the name/version the operator sees
 #    include "Recovery.h"      // job recovery
 #    include "ToolMemory.h"
+#    include "Spindles/NullSpindle.h"
 #    include "ZAdjust.h"       // live Z adjust
 #    include "Rewind.h"        // handwheel rewind
 #    include "Stats.h"         // job history, hour counters
@@ -53,6 +54,7 @@ void setup() {
     set_state(State::Starting);
 
     bool modules_started = false;
+    bool spindles_ready  = false;
     try {
         timing_init();
 
@@ -185,6 +187,7 @@ void setup() {
             for (auto const& spindle : spindles) {
                 spindle->init();
             }
+            spindles_ready = true;
             bool stopped_spindle, new_spindle;
             Spindles::Spindle::switchSpindle(0, spindles, spindle, stopped_spindle, new_spindle);
             gc_spindle_offset_sync(false);  // dpCREATOR: the default spindle's offset_mm
@@ -219,6 +222,17 @@ void setup() {
                 } catch (std::exception& ex2) { log_error("Module " << module->name() << ": " << ex2.what()); }
             }
         }
+    }
+
+    // A mistake in config.yaml, or an IO16 that does not answer, ends the set-up
+    // before the spindles got their pins, tasks and queues, but "spindle" already
+    // points to the first one. A reset stops the spindle: with a VFD that waited
+    // on a queue that did not exist, and the R3 crashed and restarted (bench
+    // 27 Dec 2026). The machine is locked here; what is stopped is nothing.
+    if (!spindles_ready) {
+        static Spindles::Null none("NoSpindle");
+        spindle = &none;
+        Spindles::Spindle::publishToIsr(spindle);
     }
 
     poll_gpios();  // Initial poll to send events for initial pin states

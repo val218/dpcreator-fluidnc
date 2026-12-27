@@ -757,6 +757,67 @@ def io16(m, *args):
 IO16 = "uart1:\n  txd_pin: gpio.1\n  rxd_pin: gpio.2\n  baud: 1000000\n  mode: 8N1\nuart_channel1:\n  uart_num: 1\n  report_interval_ms: 75\n  message_level: Info\n"
 
 
+def t_io16_start():
+    """IO16 missing or late at power-on, and a wrong config.yaml, on a machine with a VFD"""
+    import signal
+    vfd = "Huanyang:\n  uart_num: 1\n  modbus_id: 1\n  tool_num: 0\n  speed_map: 0=0% 24000=100%\n  off_on_alarm: true\n"
+    outs = "user_outputs:\n  digital2_pin: uart_channel1.17\n"
+
+    def locked(m, what):
+        for k in ("\x18", "$X\n", "M3 S1000\n", "G0 X5\n", "\x18", "$Tools/List\n"):
+            try:
+                m.send(k)
+            except BrokenPipeError:
+                break
+            time.sleep(1)
+        ok = m.p.poll() is None
+        n = len(m.lines)
+        if ok:
+            m.send("$I\n")
+        check(ok and "VER" in m.seen("VER", 2, n) and m.mpos[0] == 0, what + ": reset does not crash it, nothing moves (%s)" % m.p.poll())
+        m.cut()
+
+    m = M("noio16", vfd + outs, start=False, extra=IO16)
+    t = time.time()
+    m.on(trust=False)
+    m.seen("does not answer", 10)
+    print("      said so after %.1f s" % (time.time() - t))
+    time.sleep(3)  # the rest of the start-up
+    locked(m, "IO16 missing")
+
+    m = M("badcfg", vfd + "nonsense:\n  key: 1\n" + outs.replace("uart_channel1.17", "gpio.99"), start=False)
+    m.on(trust=False)
+    time.sleep(2)
+    locked(m, "mistake in config.yaml")
+
+    m = M("nouart", vfd + outs, start=False, extra="uart_channel1:\n  uart_num: 0\n")
+    m.on(trust=False)
+    time.sleep(2)
+    locked(m, "pin on a channel without its uart")
+
+    m = M("late", PWM + outs, start=False, extra=IO16)
+    sim = io16(m.d)
+    os.kill(sim.pid, signal.SIGSTOP)
+    threading.Timer(2.5, lambda: os.kill(sim.pid, signal.SIGCONT)).start()
+    m.on(trust=False)
+    n = m.seen("IO Expander started|does not answer", 10, 0)
+    time.sleep(3)
+    m.send("?")
+    time.sleep(0.4)
+    n = len(m.lines)
+    m.send("$Expander/State\n")
+    r = m.seen("RPTGAP", 3, n)
+    check(m.state == "Idle" and "IO16 v" in r, "IO16 starts 2.5 s late: the machine starts: %s %s" % (m.state, r[-160:]))
+    m.cmd("M64 P2")
+    time.sleep(0.3)
+    n = len(m.lines)
+    m.cmd("$EXP")
+    r = m.seen(r"\[EXP:1,", 2, n)
+    check("OUT=0001" in r or "OUT=0002" in r, "and its output switches: " + r[-120:])
+    sim.kill()
+    m.done()
+
+
 def t_knife():
     """A knife on an IO16 output (Relay with enable_pin), next to the PWM spindle"""
     m = M("knife", PWM + "Relay:\n  enable_pin: uart_channel1.17\n  tool_num: 9\n  tools: 9\n  off_on_alarm: true\n  offset_mm: 60 0 0\n", start=False, extra=IO16,
@@ -809,7 +870,7 @@ def t_knife():
     # the IO16 is not there at the next start
     os.remove(m.d + "/native_uart1") if os.path.exists(m.d + "/native_uart1") else None
     m.on(trust=False)
-    time.sleep(3)
+    time.sleep(10)  # it waits 6 s for it
     check(m.p.poll() is None and m.state == "Alarm", "IO16 missing: locked, still running: " + m.state)
     t = "\n".join(m.lines)
     check("does not answer" in t and "HTTP started" in t, "says so, and the web server runs")

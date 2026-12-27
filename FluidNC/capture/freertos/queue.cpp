@@ -1,3 +1,4 @@
+#include <cstdlib>
 #include "queue.h"
 
 #include <cstring>
@@ -27,6 +28,7 @@ static void advance(QueueHandle_t xQueue, size_t& index) {
 }
 
 BaseType_t xQueueGenericReceive(QueueHandle_t xQueue, void* const pvBuffer, TickType_t xTicksToWait, const BaseType_t xJustPeek) {
+    if (!xQueue) abort();  // as configASSERT on the board
     std::unique_lock<std::mutex> lock(xQueue->mutex);
 
     if (xQueue->count == 0) {
@@ -58,6 +60,7 @@ BaseType_t xQueueGenericSendFromISR(QueueHandle_t     xQueue,
                                     const void* const pvItemToQueue,
                                     BaseType_t* const pxHigherPriorityTaskWoken,
                                     const BaseType_t  xCopyPosition) {
+    if (!xQueue) abort();  // as configASSERT on the board
     std::lock_guard<std::mutex> lock(xQueue->mutex);
 
     if (xQueue->count == xQueue->numberItems) {
@@ -72,6 +75,7 @@ BaseType_t xQueueGenericSendFromISR(QueueHandle_t     xQueue,
 }
 
 BaseType_t xQueueGenericReset(QueueHandle_t xQueue, BaseType_t xNewQueue) {
+    if (!xQueue) abort();  // as configASSERT on the board
     std::lock_guard<std::mutex> lock(xQueue->mutex);
 
     xQueue->writeIndex = xQueue->readIndex = 0;
@@ -80,6 +84,7 @@ BaseType_t xQueueGenericReset(QueueHandle_t xQueue, BaseType_t xNewQueue) {
 }
 
 BaseType_t xQueueGenericSend(QueueHandle_t xQueue, const void* const pvItemToQueue, TickType_t xTicksToWait, BaseType_t xCopyPosition) {
+    if (!xQueue) abort();  // as configASSERT on the board
     std::unique_lock<std::mutex> lock(xQueue->mutex);
 
     if (xQueue->count == xQueue->numberItems) {

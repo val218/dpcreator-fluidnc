@@ -141,6 +141,13 @@ void UartChannel::handle() {
 // device that keeps transmitting cannot stall startup.
 static const uint32_t expander_id_timeout_ms = 100;
 
+// With a pin of config.yaml on this channel there must be an expander. It gets
+// its 24 V together with the R3 and may start slower; one question and 100 ms
+// were not enough: the pin set-up then ended the start and locked the machine
+// (bench 27 Dec 2026, R3 Monitor as IO16). Ask again until it answers.
+static const uint32_t expander_start_ms = 6000;
+static const uint32_t expander_ask_ms   = 250;
+
 static const char*  expander_prefix = "(EXP,";
 static const size_t prefix_len      = 5;
 
@@ -154,9 +161,16 @@ void UartChannel::getExpanderId() {
     size_t   len            = 0;
     bool     maybe_expander = true;
     uint32_t start          = millis();
-    while ((millis() - start) < expander_id_timeout_ms) {
+    uint32_t asked          = start;
+    uint32_t limit          = _expander_expected ? expander_start_ms : expander_id_timeout_ms;
+    while ((millis() - start) < limit) {
         size_t got = _uart->timedReadBytes(buf + len, sizeof(buf) - 1 - len, 10);
         if (!got) {
+            if (_expander_expected && (millis() - asked) >= expander_ask_ms) {
+                len   = 0;
+                asked = millis();
+                out("ID", "EXP:");
+            }
             continue;
         }
         len += got;
@@ -170,10 +184,19 @@ void UartChannel::getExpanderId() {
             auto pos = len >= prefix_len ? strrchr(buf, ')') : nullptr;
             if (pos) {
                 *pos = '\0';
+                if (char* next = strstr(buf, ")(EXP,")) {
+                    *next = '\0';  // answers to more than one question
+                }
                 print("ok\n");
                 log_info("IO Expander " << &buf[prefix_len]);
                 _peer_spoke  = true;
                 _expander_id = &buf[prefix_len];
+                if (asked != start) {  // answers to the earlier questions
+                    log_info("IO Expander started " << (millis() - start) << " ms after the first question");
+                    char     rest[64];
+                    uint32_t from = millis();
+                    while ((millis() - from) < 1000 && _uart->timedReadBytes(rest, sizeof(rest), 100)) {}
+                }
                 startMonitor();
                 return;
             }
@@ -183,6 +206,14 @@ void UartChannel::getExpanderId() {
                 continue;
             }
             maybe_expander = false;
+        }
+
+        // What an expander sends while it starts (its restart message would be
+        // an Expander Reset alarm) is no input.
+        if (_expander_expected) {
+            len            = 0;
+            maybe_expander = true;
+            continue;
         }
 
         // Not an expander reply, so it belongs to whatever else is on the port,
@@ -196,7 +227,9 @@ void UartChannel::getExpanderId() {
     }
     // Timed out part way through something that still looked like a reply.  It
     // was not one, so it is input like any other.
-    queueInput(buf, len);
+    if (!_expander_expected) {
+        queueInput(buf, len);
+    }
 }
 
 // A dpCREATOR IO expander reports its live I/O state when asked to with
@@ -330,7 +363,7 @@ void UartChannel::queueInput(const char* buf, size_t len) {
 }
 
 size_t UartChannel::write(uint8_t c) {
-    if (off()) {
+    if (off() || !_uart) {
         return 1;
     }
     _last_tx_ms = millis();
@@ -338,7 +371,7 @@ size_t UartChannel::write(uint8_t c) {
 }
 
 size_t UartChannel::write(const uint8_t* buffer, size_t length) {
-    if (off()) {
+    if (off() || !_uart) {  // no uartN section: a pin on this channel is a config error, not a crash
         return length;
     }
     _last_tx_ms = millis();
@@ -574,6 +607,9 @@ bool UartChannel::setAttr(pinnum_t index, bool* value, const std::string& attrSt
 // channel itself; on any other task the polling task reads the answer, and
 // polling here as well would have two tasks decoding the same bytes.
 bool UartChannel::sendAcked(const std::string& s, uint32_t timeout_ms) {
+    if (!_uart) {
+        return false;
+    }
     const bool poll_here = !pollingTask || xTaskGetCurrentTaskHandle() == pollingTask;
     _ackwait             = 1;
     out(s, "EXP:");
