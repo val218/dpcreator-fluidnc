@@ -817,6 +817,32 @@ def t_io16_start():
     sim.kill()
     m.done()
 
+    m = M("busy", PWM + outs, start=False, extra=IO16)
+    sim = io16(m.d, "--busy")
+    m.on(trust=False)
+    time.sleep(9)
+    m.send("?")
+    time.sleep(0.4)
+    n = len(m.lines)
+    m.send("$Expander/State\n")
+    r = m.seen("RPTGAP|No IO expander", 3, n)
+    check(m.state == "Idle" and "IO16 v" in r, "IO16 was not switched off, its answer stands between other bytes: known: %s %s" % (m.state, r[-90:]))
+    sim.kill()
+    m.done()
+
+    m = M("noid", PWM + outs, start=False, extra=IO16)
+    sim = io16(m.d, "--id", "")
+    m.on(trust=False)
+    time.sleep(10)
+    m.send("$X\n")
+    time.sleep(0.5)
+    m.send("?")
+    time.sleep(0.4)
+    t = "\n".join(m.lines)
+    check(m.state in ("Alarm", "ConfigAlarm") and "did not say what it is" in t, "an expander that takes the pins but gives no ID: says so and stays locked: " + m.state)
+    sim.kill()
+    m.cut()
+
 
 def t_knife():
     """A knife on an IO16 output (Relay with enable_pin), next to the PWM spindle"""

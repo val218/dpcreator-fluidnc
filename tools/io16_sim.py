@@ -43,6 +43,7 @@ class IO16:
     def __init__(self, fd, inputs_path, quiet, ident=ID):
         self.fd = fd
         self.id = ident
+        self.busy = False  # other bytes stand around the ID answer
         self.inputs_path = inputs_path
         self.quiet = quiet
         self.reset()
@@ -139,7 +140,9 @@ class IO16:
         p = s[5:]
         self.log("<-", s)
         if p.startswith("ID]"):
-            self.send(("(EXP,%s)" % self.id).encode())
+            if self.id:
+                front = b"".join(cp(0xA000 + (i << 8) + 0x5A) for i in range(5)) if self.busy else b""
+                self.send(front + ("(EXP,%s)" % self.id).encode() + front)
         elif p.startswith("io."):
             self.config(p[3:].rstrip("]"))
         elif p.startswith("MON=1]"):
@@ -216,6 +219,7 @@ def main():
     ap.add_argument("--inputs", default=None, help="start value of the inputs, hex (bit 0 = IN1)")
     ap.add_argument("--quiet", action="store_true")
     ap.add_argument("--id", default=ID, help="ID reply (anything not starting with 'dpCREATOR IO' gets no monitor)")
+    ap.add_argument("--busy", action="store_true", help="keeps sending state frames, as one that was not switched off with the controller")
     a = ap.parse_args()
 
     master, slave = pty.openpty()
@@ -232,6 +236,7 @@ def main():
     global SIM, SIM_DIR
     SIM_DIR = a.dir
     sim = SIM = IO16(master, inputs_path, a.quiet, a.id)
+    sim.busy = a.busy
     while True:
         r, _, _ = select.select([master], [], [], 0.01)
         if r:

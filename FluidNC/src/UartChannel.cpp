@@ -176,6 +176,28 @@ void UartChannel::getExpanderId() {
         len += got;
         buf[len] = '\0';
 
+        // An IO16 that kept its power while the R3 restarted goes on sending its
+        // input changes and state frames, so the answer can stand behind other
+        // bytes. Taken from the first byte on, it was never recognized then: the
+        // R3 ran for the rest of the day without the IO16's state and faults and
+        // said nothing (bench 28 Dec 2026).
+        if (_expander_expected) {
+            size_t at = 0;
+            while (at < len && strncmp(buf + at, expander_prefix, std::min(len - at, prefix_len)) != 0) {
+                ++at;
+            }
+            len -= at;
+            memmove(buf, buf + at, len + 1);
+            if (!len) {
+                // still ask again: a device that never stops sending would keep us here
+                if ((millis() - asked) >= expander_ask_ms) {
+                    asked = millis();
+                    out("ID", "EXP:");
+                }
+                continue;
+            }
+        }
+
         if (maybe_expander) {
             size_t matchable = len < prefix_len ? len : prefix_len;
             maybe_expander   = strncmp(buf, expander_prefix, matchable) == 0;
@@ -229,7 +251,11 @@ void UartChannel::getExpanderId() {
     // was not one, so it is input like any other.
     if (!_expander_expected) {
         queueInput(buf, len);
+        return;
     }
+    // Never start without a word: the pins may even be accepted afterwards, but
+    // nobody would watch the expander.
+    log_config_error("The I/O expander (IO16) on " << name() << " did not say what it is - check its power and cable, then restart");
 }
 
 // A dpCREATOR IO expander reports its live I/O state when asked to with
