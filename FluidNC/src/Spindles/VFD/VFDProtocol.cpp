@@ -146,6 +146,7 @@ namespace Spindles {
             bool          safetyPollingEnabled = impl->safety_polling();
             uint32_t      last_sent            = 0;  // ms of the last transaction
             std::string   why;
+            bool          stop_unanswered      = false;
 
             active = instance;
 
@@ -153,6 +154,8 @@ namespace Spindles {
                 std::atomic_thread_fence(std::memory_order_seq_cst);  // read fence for settings
                 response_parser parser   = nullptr;
                 bool            presence = false;  // an "are you there" poll
+                bool            is_stop  = false;  // this transaction switches the spindle off
+                bool            is_speed = false;  // ... sets the speed
 
                 // First check if we should ask the VFD for the speed parameters as part of the initialization.
                 if (pollidx < 0) {
@@ -176,9 +179,12 @@ namespace Spindles {
                             continue;  // main loop
                         }
                         cmd.critical = speed == 0;
+                        is_speed     = true;
                     } else if (have_mode && mode_pending.exchange(false)) {
                         bool critical = mode_critical.load();
-                        if (!impl->prepareSetModeCommand(SpindleState(want_mode.load()), cmd, instance)) {
+                        auto mode     = SpindleState(want_mode.load());
+                        is_stop       = mode == SpindleState::Disable;
+                        if (!impl->prepareSetModeCommand(mode, cmd, instance)) {
                             continue;  // main loop
                         }
                         cmd.critical = critical;
@@ -317,6 +323,25 @@ namespace Spindles {
                 last_sent = xTaskGetTickCount() * portTICK_PERIOD_MS;
                 if (retry_count == instance->_retries) {
                     transaction_done(false, why);
+                    // The drive did not take the command. A stop is asked for
+                    // again until it answers: it used to be given up, and with
+                    // the RS485 cable back the spindle ran on at full speed
+                    // while the R3 took it for stopped and sent no second M5.
+                    // A start is never repeated: nothing may start to turn
+                    // because a cable is plugged in. A newer request wins.
+                    if (is_stop) {
+                        if (!stop_unanswered) {
+                            stop_unanswered = true;
+                            log_error("The spindle did not answer the STOP (" << why << ") - it may still turn; the R3 keeps asking");
+                        }
+                        mode_pending.store(true);  // want_mode: this stop, or what was asked for since
+                    }
+                    if (is_speed && !speed_pending.load()) {
+                        instance->_current_dev_speed = -1;  // unknown: the next S is sent even if it is the same
+                    }
+                } else if (is_stop && stop_unanswered) {
+                    stop_unanswered = false;
+                    log_info("The spindle answered the STOP");
                 }
 
 #if 0

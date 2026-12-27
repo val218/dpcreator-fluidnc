@@ -583,6 +583,44 @@ def t_hold():
     m.done()
 
 
+def t_vfd():
+    """A Huanyang on RS485: speeds, and the cable off at M5, M3 and S"""
+    from huanyang_sim import Huanyang
+    m = M("vfd", PWM + "uart1:\n  txd_pin: gpio.1\n  rxd_pin: gpio.2\n  rts_pin: gpio.14\n  baud: 9600\n  mode: 8N1\n"
+          "Huanyang:\n  uart_num: 1\n  modbus_id: 1\n  tool_num: 1\n  speed_map: 0=0% 24000=100%\n  off_on_alarm: true\n", start=False)
+    hy = Huanyang(m.d, uart=1)
+    m.on()
+    time.sleep(3)
+    m.cmd("M61 Q1")
+    m.cmd("M3 S12000", 8)
+    check(hy.running and abs(hy.rpm - 12000) < 200, "M3 S12000 waits for the speed: %d" % hy.rpm)
+    m.cmd("S18000", 8)
+    check(abs(hy.rpm - 18000) < 200, "S18000: %d" % hy.rpm)
+    hy.connected = False
+    m.cmd("M5", 5)
+    time.sleep(3)
+    check(m.seen("did not answer the STOP", 1) != "" and hy.running, "cable off at M5: said so")
+    hy.connected = True
+    time.sleep(3)
+    check(not hy.running and hy.rpm == 0, "cable back: the spindle stops: %s %d" % (hy.running, hy.rpm))
+    hy.connected = False
+    m.send("M3 S7000\n")
+    m.wait_state("Alarm", 6)
+    check(m.state == "Alarm", "cable off at M3: alarm: " + m.state)
+    hy.connected = True
+    time.sleep(4)
+    check(not hy.running, "cable back: nothing starts by itself")
+    m.send("\x18")
+    time.sleep(1.5)
+    m.cmd("$X")
+    m.cmd("M3 S6000", 8)
+    check(hy.running and abs(hy.rpm - 6000) < 200, "M3 S6000 works again: %d" % hy.rpm)
+    m.cmd("M5", 5)
+    time.sleep(1.5)
+    check(not hy.running, "M5")
+    m.done()
+
+
 def io16(m, *args):
     p = subprocess.Popen([sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "io16_sim.py"), "--dir", m, "--uart", "1", "--inputs", "0000"] + list(args),
                          stdout=open(m + "/io16.log", "w"), stderr=subprocess.STDOUT)
