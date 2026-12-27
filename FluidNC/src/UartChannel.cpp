@@ -255,7 +255,7 @@ void UartChannel::getExpanderId() {
     }
     // Never start without a word: the pins may even be accepted afterwards, but
     // nobody would watch the expander.
-    log_config_error("The I/O expander (IO16) on " << name() << " did not say what it is - check its power and cable, then restart");
+    log_config_error("The I/O expander (IO16) on " << name() << " does not answer - check its power and cable, then restart");
 }
 
 // A dpCREATOR IO expander reports its live I/O state when asked to with

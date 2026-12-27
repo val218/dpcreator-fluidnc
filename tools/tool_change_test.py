@@ -839,7 +839,7 @@ def t_io16_start():
     m.send("?")
     time.sleep(0.4)
     t = "\n".join(m.lines)
-    check(m.state in ("Alarm", "ConfigAlarm") and "did not say what it is" in t, "an expander that takes the pins but gives no ID: says so and stays locked: " + m.state)
+    check(m.state in ("Alarm", "ConfigAlarm") and "does not answer" in t, "an expander that takes the pins but gives no ID: says so and stays locked: " + m.state)
     sim.kill()
     m.cut()
 
