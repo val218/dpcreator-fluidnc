@@ -9,6 +9,8 @@
 //   $DPC/Config/Backup    the active config -> /sd/.dpc/config.backup.yaml (a header line with the time)
 //   $DPC/Config/Restore   /sd/.dpc/config.backup.yaml -> the active config (takes effect at the next start)
 #include "DpcUpdate.h"
+#include "../PsramAlloc.h"
+#include <strings.h>
 
 #include "Channel.h"
 #include "Config.h"
@@ -47,10 +49,44 @@ namespace DpcUpdate {
 
         // ---------------------------------------------------------------- config.yaml, the simple way
         // Every "key: value" with its path ("axes/y/motor1/standard_stepper/step_pin").
+        // The storage is in PSRAM: as std::map and std::set of std::string the 300
+        // lines of a usual config.yaml took all of the ~35 KB of internal RAM that
+        // are free with the WebUI open (bench 27 Dec 2026: lowest 0 KB, the SPI
+        // reserve spent). Paths are compared without case, as the configuration
+        // parser does ("X:" and "x:" are the same axis).
+        class Table {
+            struct Entry {
+                PsramString path, value;
+            };
+            std::vector<Entry, PsramAlloc<Entry>> _e;
+
+            const Entry* find(const std::string& path) const {
+                for (auto it = _e.rbegin(); it != _e.rend(); ++it) {  // the last one wins
+                    if (it->path.size() == path.size() && strcasecmp(it->path.c_str(), path.c_str()) == 0) {
+                        return &*it;
+                    }
+                }
+                return nullptr;
+            }
+
+        public:
+            void        add(const std::string& path, const std::string& value) { _e.push_back({ PsramString(path.c_str()), PsramString(value.c_str()) }); }
+            bool        count(const std::string& path) const { return find(path) != nullptr; }
+            std::string operator[](const std::string& path) const {
+                auto e = find(path);
+                return e ? std::string(e->value.c_str()) : std::string();
+            }
+            size_t      size() const { return _e.size(); }
+            // the path as the file spells it: a fix is written to that key
+            std::string spelled(const std::string& path) const {
+                auto e = find(path);
+                return e ? std::string(e->path.c_str()) : path;
+            }
+            std::string path(size_t i) const { return _e[i].path.c_str(); }
+        };
         struct Yaml {
-            std::map<std::string, std::string> leaf;      // path -> value
-            std::set<std::string>              sections;  // paths of keys with children / no value
-            std::vector<std::string>           order;     // leaf paths in file order
+            Table leaf;      // path -> value, in file order
+            Table sections;  // paths of keys with children / no value
         };
         std::string trim(const std::string& s) {
             size_t a = s.find_first_not_of(" \t\r"), b = s.find_last_not_of(" \t\r");
@@ -95,11 +131,10 @@ namespace DpcUpdate {
                 }
                 path += key;
                 if (val.empty()) {
-                    y.sections.insert(path);
+                    y.sections.add(path, "");
                     stack.push_back({ ind, key });
                 } else {
-                    y.leaf[path] = val;
-                    y.order.push_back(path);
+                    y.leaf.add(path, val);
                 }
             }
             return true;
@@ -183,13 +218,16 @@ namespace DpcUpdate {
             Yaml y;
             parseYaml(text, y);
             auto add = [&](const char* level, const std::string& path, const std::string& msg, const std::string& fp = "", const std::string& fv = "") {
-                out.push_back({ level, path, msg, fp, fv });
+                if (out.size() < 40) {  // more help nobody, and they cost internal RAM
+                    out.push_back({ level, path, msg, fp, fv });
+                }
             };
             bool r31 = isR31();
 
             // ---- pins: on this R3, used for what they are, once
             std::map<int, std::vector<std::string>> used;
-            for (auto& p : y.order) {
+            for (size_t i = 0; i < y.leaf.size(); i++) {
+                std::string p = y.leaf.path(i);
                 std::string k = lastKey(p);
                 if (!(k == "pin" || (k.size() > 4 && k.compare(k.size() - 4, 4, "_pin") == 0))) {
                     continue;
@@ -278,6 +316,7 @@ namespace DpcUpdate {
                 if (!y.sections.count(a)) {
                     continue;
                 }
+                a             = y.sections.spelled(a);
                 bool anyLimit = false;
                 std::string lim[2];
                 for (int m = 0; m < 2; m++) {
@@ -285,8 +324,9 @@ namespace DpcUpdate {
                     if (!y.sections.count(mp)) {
                         continue;
                     }
-                    for (auto& p : y.order) {
-                        if (p.compare(0, mp.size() + 1, mp + "/") == 0 && lastKey(p).find("limit_") == 0 && gpioOf(y.leaf[p]) >= 0) {
+                    for (size_t i = 0; i < y.leaf.size(); i++) {
+                        std::string p = y.leaf.path(i);
+                        if (strncasecmp(p.c_str(), (mp + "/").c_str(), mp.size() + 1) == 0 && lastKey(p).find("limit_") == 0 && gpioOf(y.leaf[p]) >= 0) {
                             anyLimit = true;
                             lim[m]   = y.leaf[p];
                         }

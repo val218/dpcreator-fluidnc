@@ -101,6 +101,16 @@ cases = [
     ("W5500 CS used for the SD card", r3.replace("  cs_pin: gpio.10", "  cs_pin: gpio.14").replace("  cs_pin: gpio.14\n  int_pin", "  cs_pin: gpio.10\n  int_pin"),
      lambda j: has(j, "sdcard/cs_pin", "error", "W5500 CS")),
 ]
+# the axes in capitals ("X:"), as the WebUI and many configs write them, are checked too
+up = re.sub(r"(?m)^  ([xyz]):", lambda m: "  " + m.group(1).upper() + ":", r3)
+assert "\n  X:" in up and "\n  Y:" in up
+cases += [
+    ("axes in capitals: no problems in the example", up, lambda j: [p for p in j["problems"] if p["path"]] == []),
+    ("axes in capitals: homing without a limit pin", up.replace("      limit_all_pin: gpio.47:low         # LIM_X (optocoupler)", "      limit_all_pin: NO_PIN"),
+     lambda j: has(j, "axes/X/homing/cycle", "error", "homing on x without a limit pin", {"path": "axes/X/homing/cycle", "value": "0"})),
+    ("axes in capitals: Y2 without its own limit", up.replace("      limit_all_pin: gpio.38:low         # LIM_A  (Y2)", "      limit_all_pin: NO_PIN"),
+     lambda j: has(j, "axes/Y/motor1/limit_all_pin", "warn", "square the gantry")),
+]
 for name, text, test in cases:
     j, out = validate(text)
     check(j is not None and test(j), "validate: " + name, (j or {}).get("problems", out))
