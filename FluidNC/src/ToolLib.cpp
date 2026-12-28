@@ -14,6 +14,7 @@
 #include "Machine/Homing.h"
 #include "ToolChangers/atc.h"
 #include "ToolMemory.h"
+#include "ToolLen.h"
 #include "Logging.h"
 #include "State.h"  // state_is(): the first read only while standing still
 
@@ -181,6 +182,7 @@ void toollib_poll() {
 }
 
 std::string toollib_name(uint32_t tool) {
+    if (!_loaded && !_copy) load_copy();
     if ((!_loaded && !_copy) || !_tools) return "";
     for (int i = 0; i < _count; i++) {
         if (_tools[i].n == tool) return _tools[i].desc;
@@ -226,6 +228,7 @@ bool toollib_command(const char* line, Channel& channel) {
         }
         return true;
     }
+    if (ToolLen::command(line, channel)) return true;
     if (strncasecmp(line, "$Tools/", 7) != 0) return false;
     const char* c = line + 7;
     char        m[160];
@@ -263,6 +266,7 @@ bool toollib_command(const char* line, Channel& channel) {
             snprintf(m, sizeof(m), "[MSG:SpindleLabel:%s:%s]\n", s->name(), s->label());
             channel.print(m);
         }
+        ToolLen::list(channel);
         snprintf(m, sizeof(m), "[MSG:ToolCurrent:%d]\n", (int)gc_state.current_tool);
         channel.print(m);
         snprintf(m, sizeof(m), "[MSG:ToolEnd:%d]\n", _tools ? _count : 0);

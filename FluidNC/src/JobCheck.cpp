@@ -3,6 +3,7 @@
 
 #include "GCode.h"           // gc_state, CoordIndex
 #include "ToolLib.h"         // toollib_spindle_for
+#include "ToolLen.h"
 #include "ToolMemory.h"      // tool_in
 #include "Settings.h"        // coords[]: stored work offsets
 #include "Limit.h"           // limitsMinPosition / limitsMaxPosition: the work area
@@ -462,7 +463,13 @@ namespace JobCheck {
                     coords[CoordIndex::G54 + s]->get(wcs);
                 }
                 for (int a = 0; a < N_AX; ++a) off[a] = wcs[a] + gc_state.coord_offset[a];
-                if (!g49) off[2] += gc_state.tool_length_offset[2];
+                if (!g49) {
+                    off[2] += gc_state.tool_length_offset[2];
+                } else {  // what G49 leaves: the spindle's offset_mm and a saved tool length
+                    float tlo[3], applied[3];
+                    gc_get_tool_offset(tlo, applied);
+                    off[2] += applied[2];
+                }
             }
             for (int a = 0; a < N_AX && a < (int)naxes; ++a) {
                 if (!b.used[a] || !travel_known(a)) continue;
@@ -548,6 +555,12 @@ namespace JobCheck {
         // A spindle start before any M6: with the tool that is in - there is none
         if (_s.spin_before_m6 && ToolMemory::tool_in(spindle) == ToolMemory::EMPTY) {
             check = "tool", text = std::string("the spindle (") + spindle->label() + ") is empty - put a tool in and select it";
+            return false;
+        }
+        // The tool in has a saved length, but the Z0 is another tool's
+        if (spindle && ToolLen::use(ToolMemory::tool_in(spindle), -1) == ToolLen::Use::Zero) {
+            check = "tool", text = "Z0 was set with a tool without a saved length - set Z0 again with T" +
+                                   std::to_string(ToolMemory::tool_in(spindle));
             return false;
         }
         if (ram_tight()) {

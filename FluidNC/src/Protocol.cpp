@@ -12,6 +12,7 @@
 #include "FwUpdate.h"
 #include "Protocol.h"
 #include "ToolLib.h"
+#include "ToolLen.h"
 #include "ToolMemory.h"
 #include "ShopData.h"
 #include "MotionStats.h"
@@ -697,6 +698,7 @@ void protocol_main_loop() {
         stats_save_if_due();  // hour counters to the SD card now and then
         wd_mark(WD_PROTO, "toollib_poll (SD)");
         toollib_poll();  // the tool list, once after boot
+        ToolLen::poll();  // saved tool lengths ($Tool/Touch)
         ToolMemory::poll();  // the tool in the spindle: back after a restart or reset (needs the tool list), saved when it changes
         shopdata_poll();  // an alarm: clamp marks need a new homing
         wd_mark(WD_PROTO, "main loop");

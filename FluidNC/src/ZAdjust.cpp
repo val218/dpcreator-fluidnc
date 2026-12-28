@@ -1,6 +1,7 @@
 // ZAdjust.cpp - see ZAdjust.h
 #include "ZAdjust.h"
 
+#include "ToolLen.h"
 #include "Job.h"
 #include "Planner.h"
 #include "Protocol.h"
@@ -223,6 +224,7 @@ bool zadj_command(const char* line, Channel& channel, bool on_protocol_task, boo
         coords[_endedWcs]->get(d);
         d[Z_AXIS] += _ended;  // the job ran this much higher (+) / lower (-)
         coords[_endedWcs]->set(d);
+        ToolLen::zero_set(int(_endedWcs) - int(CoordIndex::G54), d[Z_AXIS]);
         if (gc_state.modal.coord_select == _endedWcs) copyAxes(gc_state.coord_system, d);
         gc_wco_changed();
         gc_ngc_changed(_endedWcs);

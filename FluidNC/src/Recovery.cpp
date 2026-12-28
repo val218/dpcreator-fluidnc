@@ -3,6 +3,7 @@
 #include "Recovery.h"
 #include "ResumeScan.h"
 #include "JobSetup.h"
+#include "ToolLen.h"
 #include "ToolMemory.h"
 #include "JobCheck.h"  // spindle_for_tool()
 #include "Spindles/Spindle.h"
@@ -188,6 +189,7 @@ namespace {
         allChannels.print(m.c_str());
         if (_r.wait >= 0 && s != St::None) {
             tool_wait_msg(_r.wait, _r.line);
+            ToolLen::wait_report(false);
         } else if (_waitSent) {
             tool_wait_msg(-1, 0);
         }
@@ -554,6 +556,17 @@ namespace {
         std::string select;
         const int   have    = gc_tool();
         const bool  confirm = _scan.confirm;  // it waited for this tool: Resume says that it is in
+        // Its length is saved, but the Z0 of the file's work area is that of a tool without one
+        if (ToolLen::use(s.loaded >= 0 ? s.loaded : have, JobSetup::wcs_index(s.wcs.c_str())) == ToolLen::Use::Zero) {
+            char e[130];
+            snprintf(e, sizeof(e), "the Z0 of %s was set with a tool without a saved length: set Z0 with T%d first", s.wcs.c_str(),
+                     s.loaded >= 0 ? s.loaded : have);
+            report_err(e);
+            _r.st = St::Interrupted;
+            scan_stop();
+            report();
+            return;
+        }
         if (s.loaded >= 0) {
             Spindles::Spindle* need = JobCheck::spindle_for_tool(uint32_t(s.loaded));
             const int           in   = ToolMemory::tool_in(need);  // each spindle has its own
@@ -579,7 +592,10 @@ namespace {
             }
             if (s.loaded != (need ? in : have) || (need && need != spindle)) select = "M61 Q" + std::to_string(s.loaded);
             // At once: a stop before the M61 has run must not bring the old one back
-            if (confirm && !_scan.dry) ToolMemory::put_in(need, s.loaded);
+            if (confirm && !_scan.dry) {
+                ToolMemory::put_in(need, s.loaded);
+                ToolLen::sync();
+            }
         }
         std::string g = preamble(s, _scan.dry, select);
         if (_scan.dry) {
@@ -835,6 +851,10 @@ bool recov_tool_wait(int tool) {
     return true;
 }
 
+int recov_wait_tool() {
+    return _r.st == St::None || _r.st == St::Running ? -1 : _r.wait;
+}
+
 bool recov_tool_pending() {
     return _endTool >= 0;
 }
@@ -853,7 +873,10 @@ static void stopped_for_tool() {
     _r.wait             = tool;
     _r.line = _r.tool = line;
     _r.retract        = 0;
-    _r.reason         = "tool change - put in T" + std::to_string(tool) + ", set Z0, Resume";
+    const float before = safe_z(int(gc_state.modal.coord_select) - int(CoordIndex::G54));  // of the tool still in
+    ToolLen::sync();  // from here on it is the length of the tool that is put in
+    const bool saved = ToolLen::use(tool, -1) == ToolLen::Use::Take;
+    _r.reason         = "tool change - put in T" + std::to_string(tool) + (saved ? ", Resume" : ", set Z0, Resume");
     stats_job_end("tool change", line);
     _file = nullptr;
     save();
@@ -871,7 +894,7 @@ static void stopped_for_tool() {
                 gc_select_spindle(need);
             } else if (JobCheck::spindle_for_tool(uint32_t(in)) == need) select = "M61 Q" + std::to_string(in);
         }
-        addf(g, "G53 G0 Z%.3f", safe_z(int(gc_state.modal.coord_select) - int(CoordIndex::G54)));
+        addf(g, "G53 G0 Z%.3f", std::max(before, safe_z(int(gc_state.modal.coord_select) - int(CoordIndex::G54))));
         if (!select.empty()) addf(g, "%s", select.c_str());
         if (gc_state.modal.units == Units::Inches) addf(g, "G20");
         _resumeMacro.set(g);

@@ -42,6 +42,7 @@ void recov_job_start(Channel* file, const std::string& path);   // just before J
 // the next line. false: not a file job of the SD card, the caller holds instead.
 bool recov_tool_wait(int tool);
 void recov_tool_hold(int tool);  // tells the screens: in Hold for this tool; -1: over
+int  recov_wait_tool();          // the tool an ended job waits for (put in by hand), -1: none
 bool recov_tool_pending();       // the running job is ending for recov_tool_wait()
 void recov_job_eof(Channel* ch);                                // a job source reached its end (before unnest)
 bool recov_command(const char* line);                           // $Job/... (protocol task); false = not ours

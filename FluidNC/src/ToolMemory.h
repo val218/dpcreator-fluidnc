@@ -43,5 +43,6 @@ namespace ToolMemory {
     void take_out(Spindles::Spindle* s);  // any task: it is empty now (done by poll(), Idle)
     // A job goes on after a stop: the work area the operator had before it
     void set_work_area(int wcs);
+    int  to_restore(Spindles::Spindle* s);  // the tool that will be in it once restored
     bool restored();  // the tool is back since the last restart / reset
 }

@@ -16,6 +16,7 @@
 #include "Serial.h"  // allChannels
 #include "Jog.h"
 #include "Protocol.h"             // protocol_buffer_synchronize
+#include "ToolLen.h"
 #include "ToolMemory.h"           // work_area()
 #include "Recovery.h"             // recov_tool_wait()
 #include "JobCheck.h"             // spindle_for_tool()
@@ -289,7 +290,7 @@ std::string gc_spindle_info() {
              spindle->isRateAdjusted() ? "laser" : "spindle",
              spindle->offsetAxis(0),
              spindle->offsetAxis(1),
-             spindle->offsetAxis(2),
+             spindle->offsetAxis(2) + spindle->_tool_len,  // offset_mm alone
              spindle->_tools_str.c_str());
     return b;
 }
@@ -1950,6 +1951,7 @@ Error gc_execute_line(const char* input_line, Channel& channel) {
             }
             if (still_in || (spindle->_atc_name == "" && spindle->_m6_macro.get().empty())) {  // if neither of these exist we need to set the value here
                 gc_state.current_tool = gc_state.selected_tool;
+                ToolLen::sync();
             }
             report_ovr_counter = 0;  // Set to report change immediately
             gc_ovr_changed();
@@ -1976,6 +1978,7 @@ Error gc_execute_line(const char* input_line, Channel& channel) {
             deferred_ack = true;
         }
         gc_state.current_tool = gc_block.values.q;
+        ToolLen::sync();
         report_ovr_counter    = 0;  // Set to report change immediately
         gc_ovr_changed();
     }
@@ -2149,6 +2152,9 @@ Error gc_execute_line(const char* input_line, Channel& channel) {
         case NonModal::SetCoordinateData:
             coords[coord_select]->set(coord_data);
             gc_wco_changed();
+            if (bitnum_is_true(axis_words, Z_AXIS)) {
+                ToolLen::zero_set(int(coord_select) - int(CoordIndex::G54), coord_data[Z_AXIS]);
+            }
             // Update system coordinate system if currently active.
             if (gc_state.modal.coord_select == coord_select) {
                 copyAxes(gc_state.coord_system, coord_data);

@@ -132,13 +132,15 @@ namespace Spindles {
         float _kept_tlo[3]     = { 0, 0, 0 };
         float _kept_applied[3] = { 0, 0, 0 };
         bool  _kept            = false;
+        float _tool_len        = 0;  // saved length of the tool in it (ToolLen.h), 0: none
         std::vector<float> _offset = { 0.0f, 0.0f, 0.0f };
         bool               ownsTool(uint32_t tool);  // tool is in _tools_str
         // dpCREATOR: what M6 does on this spindle - atc (atc:), macro (m6_macro:), none
         ATCs::ATC*  changer() const { return _atc; }
         const char* changerKind() const { return _atc ? "atc" : (!_m6_macro._gcode.empty() ? "macro" : "none"); }
         bool               hasToolList();
-        float              offsetAxis(int axis) { return axis < (int)_offset.size() ? _offset[axis] : 0.0f; }
+        // offset_mm, for Z with the saved length of its tool: a longer tool sits higher
+        float              offsetAxis(int axis) { return (axis < (int)_offset.size() ? _offset[axis] : 0.0f) - (axis == 2 ? _tool_len : 0.0f); }
 
         // Name is required for the configuration factory to work.
         const char* name() { return _name; }

@@ -4,6 +4,7 @@
 // Use of this source code is governed by a GPLv3 license that can be found in the LICENSE file.
 
 #include "MotionControl.h"
+#include "ToolLen.h"
 #include "Rewind.h"  // rewind_moving()
 #include "ArcSegments.h"
 
@@ -421,12 +422,17 @@ GCUpdatePos mc_probe_cycle(float* target, plan_line_data_t* pl_data, bool away, 
             coords[gc_state.modal.coord_select]->get(coord_data);  // get a copy of the current coordinate offsets
             for (axis_t axis = X_AXIS; axis < n_axis; axis++) {    // find the axis specified. There should only be one.
                 if (offsetAxis & (1 << axis)) {
-                    coord_data[axis] = probe_contact[axis] - offset;
+                    // as G10 L20: with a tool length or G92 active the work
+                    // position has to become `offset` too
+                    coord_data[axis] = probe_contact[axis] - offset - gc_state.coord_offset[axis] - gc_state.tool_length_offset[axis];
                     break;
                 }
             }
             log_info("Probe offset applied:");
             coords[gc_state.modal.coord_select]->set(coord_data);  // save it
+            if (offsetAxis & (1 << Z_AXIS)) {
+                ToolLen::zero_set(int(gc_state.modal.coord_select) - int(CoordIndex::G54), coord_data[Z_AXIS]);
+            }
             copyAxes(gc_state.coord_system, coord_data);
             report_wco_counter = 0;
         }

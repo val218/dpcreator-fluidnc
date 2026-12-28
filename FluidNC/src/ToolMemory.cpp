@@ -1,5 +1,6 @@
 // ToolMemory.cpp - see ToolMemory.h
 #include "ToolMemory.h"
+#include "ToolLen.h"
 
 #include "Driver/NVS.h"
 #include "GCode.h"  // gc_state
@@ -278,6 +279,7 @@ void ToolMemory::init() {
         if (ok) _mem = m;
         _known = ok;
     }
+    ToolLen::init();
     _refPending = _mem.has_ref != 0;
     _ready      = true;
 }
@@ -300,6 +302,15 @@ void ToolMemory::from_job(int tool, const float* tlo) {
 int ToolMemory::tool_in(Spindles::Spindle* s) {
     if (!s) return -1;
     if (s == spindle && gc_state.current_tool >= 0 && restored()) return gc_state.current_tool;  // newer than the last poll
+    const uint32_t h = name_hash(s->name());
+    for (const auto& i : _mem.in) {
+        if (i.spindle == h) return i.tool;
+    }
+    return -1;
+}
+
+int ToolMemory::to_restore(Spindles::Spindle* s) {
+    if (_mem.current >= 0 && JobCheck::spindle_for_tool(uint32_t(_mem.current)) == s) return _mem.current;  // from a job's record too
     const uint32_t h = name_hash(s->name());
     for (const auto& i : _mem.in) {
         if (i.spindle == h) return i.tool;
@@ -362,6 +373,7 @@ void ToolMemory::poll() {
             gc_ngc_changed(CoordIndex::G92);
             gc_wco_changed();
         }
+        ToolLen::sync(true);  // the saved length of that tool is part of the offset
         restore_modal();
         restore_length();
         _st = St::Done;
