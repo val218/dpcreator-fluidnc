@@ -80,7 +80,11 @@ All times are in seconds (decimals allowed). At most 32 rules, 32 actions each,
   before it, inside a job too. No `gcode` actions; `wait_input` needs a `timeout`.
   Unknown M1xx codes stay errors.
 - **event** – `event`: `spindle_on`, `spindle_off`, `job_start`, `job_end`,
-  `alarm`, `idle` (with `after`: Idle for that long, once per idle period).
+  `job_done`, `alarm`, `idle` (with `after`: Idle for that long, once per idle period).
+  `job_end` comes after everything that moved: a typed move, a macro, a stopped
+  job, a stop for a tool change. `job_done` (api 18) comes only when a job from
+  the SD card ran to its end and the machine is Idle - use it for anything that
+  moves the machine.
 - **timer** – every `every` seconds (≥ 1) of `count`: `always` (default),
   `motion`, `spindle`, `job`. The count starts at 0 at power-up.
 - **manual** – only `$Automation/Run=<n>`.
@@ -104,6 +108,7 @@ expander reports it (1 = 24 V present) – it needs no config.yaml entry.
 | `wait_input` | `input`, `value` 0/1, `timeout`, `on_timeout`, `text` | `on_timeout`: `stop` (default; the rule ends with a message), `continue`, `hold` (feed hold) |
 | `msg` | `text` | |
 | `hold` | `text` | feed hold, resumable with cycle start |
+| `park` | `x`, `y` (optional, machine mm) | api 18. Idle only: Z up to the safe height, then X/Y. X/Y only when X, Y and Z are homed and the position is inside the machine; otherwise only Z |
 | `gcode` | `text` | Idle only; `&`-separated lines or `$SD/Run=/file.nc`, like a FluidNC macro |
 
 Outputs must be in `user_outputs:` (digital0_pin–digital15_pin) in config.yaml.

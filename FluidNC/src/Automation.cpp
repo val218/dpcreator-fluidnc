@@ -12,15 +12,19 @@
 // inline in the G-code, after the moves before them (like M62/M66).
 #include "Automation.h"
 #include "AutomationEngine.h"
+#include "DpcPosition.h"
 #include "ExpanderMonitor.h"
 #include "FileStream.h"
 #include "GCode.h"
 #include "Job.h"
 #include "Logging.h"
+#include "Limit.h"
+#include "Machine/Homing.h"
 #include "Machine/MachineConfig.h"
 #include "Machine/Macros.h"
 #include "Modbus/ModbusBus.h"
 #include "Protocol.h"
+#include "Recovery.h"
 #include "Settings.h"
 #include "State.h"
 #include "System.h"
@@ -115,6 +119,36 @@ namespace {
             }
             protocol_send_event(&gcodeEvent, new std::string(text));
             return true;
+        }
+        uint32_t jobsDone() override { return recov_jobs_done(); }
+        bool     park(const Automation::Action& a) override {
+            if (!idle()) {
+                return false;
+            }
+            // Up first, never down (_dpc_safe_z). X/Y are machine positions: they
+            // mean something only when X, Y and Z were homed and nothing was lost.
+            std::string g = "G21&G53 G0 Z#<_dpc_safe_z>";
+            if (a.has_x || a.has_y) {
+                const uint32_t need = (1u << X_AXIS) | (1u << Y_AXIS) | (1u << Z_AXIS);
+                const bool     ok   = (Machine::Homing::homed_since_boot() & need) == need && !(DpcPosition::lost_axes() & need);
+                const bool     in   = (!a.has_x || inside(X_AXIS, a.x)) && (!a.has_y || inside(Y_AXIS, a.y));
+                if (ok && in) {
+                    char b[80];
+                    int  n = snprintf(b, sizeof(b), "&G53 G0");
+                    if (a.has_x) n += snprintf(b + n, sizeof(b) - n, " X%.3f", a.x);
+                    if (a.has_y) snprintf(b + n, sizeof(b) - n, " Y%.3f", a.y);
+                    g += b;
+                } else {
+                    log_info("Automation: parking lifts Z only - " << (ok ? "the position is outside the machine" : "the machine is not homed"));
+                }
+            }
+            if (gc_state.modal.units == Units::Inches) {
+                g += "&G20";
+            }
+            return gcode(g);
+        }
+        static bool inside(axis_t axis, float v) {
+            return v >= limitsMinPosition(axis) - 0.001f && v <= limitsMaxPosition(axis) + 0.001f;
         }
         bool sleep(uint32_t ms) override {
             uint32_t start = millis();

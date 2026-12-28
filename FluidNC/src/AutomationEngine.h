@@ -39,11 +39,11 @@ namespace Automation {
 
     enum class Type : uint8_t { Follow, Input, MCode, Event, Timer, Manual };
     enum class Cond : uint8_t { Spindle, Job, Motion, Idle, Input };
-    enum class Ev : uint8_t { SpindleOn, SpindleOff, JobStart, JobEnd, Alarm, Idle };
+    enum class Ev : uint8_t { SpindleOn, SpindleOff, JobStart, JobEnd, JobDone, Alarm, Idle };
     enum class Count : uint8_t { Always, Motion, Spindle, Job };
     enum class When : uint8_t { Always, Job, Idle };
     enum class Edge : uint8_t { Rise, Fall, Change };
-    enum class Act : uint8_t { Out, Toggle, Pulse, Pwm, Wait, WaitIn, Msg, Hold, GCode };
+    enum class Act : uint8_t { Out, Toggle, Pulse, Pwm, Wait, WaitIn, Msg, Hold, GCode, Park };
     enum class OnTimeout : uint8_t { Stop, Continue, Hold };
 
     struct Action {
@@ -54,6 +54,8 @@ namespace Automation {
         Src         src;        // wait_input
         std::string text;       // msg, hold, gcode
         OnTimeout   on_timeout = OnTimeout::Stop;
+        bool        has_x = false, has_y = false;  // park: machine position, mm
+        float       x = 0, y = 0;
     };
 
     // What the engine needs from the board.
@@ -72,6 +74,11 @@ namespace Automation {
         virtual void     message(const std::string& text)  = 0;
         virtual void     hold(const std::string& text)     = 0;  // feed hold
         virtual bool     gcode(const std::string& text)    = 0;  // false: not Idle, not run
+        // Counts the jobs of the SD card that ran to their end (event job_done):
+        // not a stopped one, a tool change, an alarm, a macro or a typed move.
+        virtual uint32_t jobsDone() { return 0; }
+        // Z to the safe height, then X/Y if the machine is homed. False: not Idle.
+        virtual bool     park(const Action& a) { return false; }
         virtual bool     sleep(uint32_t ms) { return false; }    // inline (M-code) waits; false = reset
     };
 
@@ -141,6 +148,9 @@ namespace Automation {
         uint32_t          _last = 0;
         bool              _sp = false, _job = false, _alarm = false, _idle = false;
         uint32_t          _idle_since = 0;
+        uint32_t          _done       = 0;      // Env::jobsDone() seen
+        bool              _done_wait  = false;  // a job is done, not Idle yet
+        uint32_t          _done_since = 0;
 
         bool whenOk(Env& env, const Rule& r) const;
         void start(Rule& r);

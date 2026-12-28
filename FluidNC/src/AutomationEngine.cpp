@@ -128,6 +128,24 @@ namespace Automation {
             } else if (d == "hold") {
                 a.act  = Act::Hold;
                 a.text = o.str("text");
+            } else if (d == "park") {
+                if (inline_only) {
+                    err = "park is not allowed in an M-code";
+                    return false;
+                }
+                a.act = Act::Park;
+                for (int i = 0; i < 2; i++) {
+                    auto v = o.get(i ? "y" : "x");
+                    if (!v) {
+                        continue;
+                    }
+                    if (!isNum(v)) {
+                        err = "park \"x\" and \"y\" are machine positions in mm";
+                        return false;
+                    }
+                    (i ? a.has_y : a.has_x) = true;
+                    (i ? a.y : a.x)         = float(o.num(i ? "y" : "x"));
+                }
             } else if (d == "gcode") {
                 if (inline_only) {
                     err = "gcode is not allowed in an M-code";
@@ -214,6 +232,8 @@ namespace Automation {
                     r.ev = Ev::JobStart;
                 } else if (e == "job_end") {
                     r.ev = Ev::JobEnd;
+                } else if (e == "job_done") {
+                    r.ev = Ev::JobDone;
                 } else if (e == "alarm") {
                     r.ev = Ev::Alarm;
                 } else if (e == "idle") {
@@ -392,6 +412,11 @@ namespace Automation {
                         env.message(r.name + ": G-code skipped (not Idle)");
                     }
                     break;
+                case Act::Park:
+                    if (!env.park(a)) {
+                        env.message(r.name + ": parking skipped (not Idle)");
+                    }
+                    break;
                 case Act::Pulse:
                     if (r.phase == 0) {
                         env.output(a.n, true);
@@ -499,6 +524,7 @@ namespace Automation {
                     break;
                 }
                 case Act::GCode:
+                case Act::Park:
                     break;  // refused by load()
             }
         }
@@ -518,6 +544,8 @@ namespace Automation {
             _init = true;
             _sp = sp, _job = job, _alarm = al, _idle = idle;
             _idle_since = now;
+            _done       = env.jobsDone();
+            _done_wait  = false;
             for (auto& r : _rules) {
                 r.running   = false;
                 r.cond_last = false;
@@ -549,6 +577,21 @@ namespace Automation {
         }
         if (idle && !_idle) {
             _idle_since = now;
+        }
+        // A job ran to its end: once the machine is Idle. Someone was faster (a new
+        // job, a jog) or an alarm came: the machine must not move by itself then.
+        if (env.jobsDone() != _done) {
+            _done       = env.jobsDone();
+            _done_wait  = true;
+            _done_since = now;
+        }
+        if (_done_wait) {
+            if (al || now - _done_since > 3000) {
+                _done_wait = false;
+            } else if (idle) {
+                _done_wait = false;
+                fire(Ev::JobDone);
+            }
         }
         _sp = sp, _job = job, _alarm = al, _idle = idle;
 

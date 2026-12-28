@@ -119,11 +119,15 @@ class M:
                 self.pin(7, over and self.mpos[2] <= self.tip)
                 if self.home:
                     self.pin(5, self.mpos[2] >= self.limit)
+                if self.homexy:
+                    self.pin(8, self.mpos[0] <= -2)
+                    self.pin(9, self.mpos[1] <= -2)
                 continue
             self.lines.append(l)
             self.out.append(l)
 
     limit = 2.0
+    homexy = False
 
     def pin(self, n, on):
         f = self.d + "/native_gpio/%d" % n
@@ -968,6 +972,112 @@ def t_stops():
     m.cmd("$Job/Resume=%d" % ln)
     r = m.seen("continuing|RecoveryErr", 6, n)
     check("with T2" in r and m.finish(n), "and goes on with T2: %s | %s" % (r, " ".join(m.lines[n:])[-300:]))
+    m.done()
+
+
+def t_park():
+    """Automation job_done + park: parks after a finished job and after nothing else"""
+    rule = '{"version":1,"rules":[{"name":"Park","type":"event","event":"job_done","actions":[{"do":"park","x":90,"y":60}]}]}'
+    job = "G21 G90\nM3 S1000\nG0 X20 Y10 Z-20\nG1 X40 F3000\nG1 X20\nM5\nM30\n"
+    long = "G21 G90\nM3 S1000\nG0 Z-20\n" + "G1 X40 F1500\nG1 X20\n" * 30 + "M5\nM30\n"
+    files = {"j.nc": job, "long.nc": long, "t.nc": "G21 G90\nT0 M6\nG1 X10 F3000\nT5 M6\nG1 X30\nM30\n",
+             "in.nc": "G20 G90\nG0 X1 Z-1\nM2\n", "far.nc": job, ".dpc/m.nc": "G90\nG0 X33\nG0 X30\n"}
+
+    def machine(name, home):
+        m = M(name, PWM + ROUTER, home=home, files=files, start=False)
+        if home:  # X and Y with switches too
+            m.homexy = True
+            p = m.d + "/native_localfs/config.yaml"
+            c = open(p).read()
+            hz = HZ.replace("cycle: 1", "cycle: 2").replace("positive_direction: true", "positive_direction: false")
+            for a, pin in ("x", 8), ("y", 9):
+                b, e = c.split("  %s:\n" % a, 1)
+                e = e.replace("    motor0:\n", hz + "    motor0:\n" + LZ.replace("limit_pos_pin: gpio.5", "limit_neg_pin: gpio.%d" % pin), 1)
+                c = b + "  %s:\n" % a + e
+            open(p, "w").write(c)
+        open(m.d + "/native_localfs/automation.json", "w").write(rule)
+        m.on()
+        return m
+
+    def at(m, x, y, z, wait=6):
+        t = time.time()
+        while time.time() - t < wait:
+            if m.state == "Idle" and all(v is None or abs(p - v) < 0.02 for p, v in zip(m.mpos, (x, y, z))):
+                time.sleep(0.5)  # and stays there
+                return m.state == "Idle" and all(v is None or abs(p - v) < 0.02 for p, v in zip(m.mpos, (x, y, z)))
+            time.sleep(0.02)
+        return False
+
+    m = machine("park", True)
+    r = m.cmd("$Automation/List")
+    check("event,ready,Park" in r, "the rule is accepted: " + r)
+    m.cmd("M61 Q0")
+    m.cmd("G10 L20 P1 X0 Y0 Z0")
+    z0 = m.mpos[2]
+    m.zs.clear()
+    m.start("j.nc")
+    check(at(m, 90, 60, z0, 20), "job finished: parked at X90 Y60, Z at the top: %s" % m.mpos)
+    low = [p for p in m.zs if p[2] < z0 - 0.5 and (p[0] > 41 or p[1] > 11)]
+    check(not low, "Z went up before X/Y moved: %s" % low[:2])
+    n = len(m.lines)
+    m.cmd("G0 X5")
+    check(at(m, 5, None, None) and not at(m, 90, 60, None, 2), "a typed move: stays where it went: %s" % m.mpos)
+    m.cmd("$SD/Run=/.dpc/m.nc")
+    check(at(m, 30, None, None) and not at(m, 90, 60, None, 2), "a macro file: stays: %s" % m.mpos)
+    m.start("long.nc")
+    time.sleep(2)
+    m.p.stdin.write(b"\x8b")
+    time.sleep(3)
+    check(m.state == "Idle" and m.mpos[0] < 41 and m.mpos[2] < z0 - 5, "Stop: Idle, nothing moves: %s %s" % (m.state, m.mpos))
+    m.cmd("$Job/Discard")
+    m.start("long.nc")
+    time.sleep(2)
+    m.p.stdin.write(b"\x18")
+    time.sleep(1)
+    m.cmd("$X")
+    time.sleep(2)
+    check(m.state == "Idle" and m.mpos[0] < 41, "reset in a job, unlocked: nothing moves: %s %s" % (m.state, m.mpos))
+    m.cmd("$Job/Discard")
+    m.cmd("$DPC/Position/Trust")
+    m.cmd("$H", 20)
+    m.cmd("G10 L20 P1 X0 Y0 Z0")
+    m.start("t.nc")
+    r = m.seen("ToolWait:5", 10)
+    time.sleep(2.5)
+    check("ToolWait:5" in r and m.mpos[0] < 41, "stopped for a tool: does not drive away: %s %s" % (r, m.mpos))
+    m.cmd("G10 L20 P1 Z0")
+    ln = re.search(r"ToolWait:5:(\d+)", r).group(1)
+    m.cmd("$Job/Resume=" + ln)
+    check(at(m, 90, 60, None, 20), "the same job continued to its end: parked: %s" % m.mpos)
+    m.cmd("M61 Q0")
+    n = len(m.lines)
+    m.start("in.nc")
+    m.seen("Pgm End|Program End", 15, n)
+    check(at(m, 90, 60, None, 15) and "G20" in m.g(), "a job in inches: the same place, still G20: %s %s" % (m.mpos, m.g()))
+    m.cmd("G21")
+    n = len(m.lines)
+    m.start("j.nc")
+    m.seen("Pgm End|Program End", 15, n)
+    p = at(m, 90, 60, None, 20)
+    m.zs.clear()
+    time.sleep(4)
+    check("arking" not in "\n".join(m.lines[n:]) and p and all(q == m.zs[0] for q in m.zs), "parks once, then stands still, no message")
+    m.done()
+
+    m = machine("parkfar", True)
+    open(m.d + "/native_localfs/automation.json", "w").write(rule.replace('"x":90', '"x":99999'))
+    m.cmd("$Automation/Reload")
+    m.cmd("G10 L20 P1 X0 Y0 Z0")
+    m.start("far.nc")
+    r = m.seen("outside the machine", 15)
+    check(r and at(m, 20, 10, 0), "a place outside the machine: only Z up, no alarm: %s %s" % (m.mpos, r))
+    m.done()
+
+    m = machine("parknohome", False)
+    m.cmd("G10 L20 P1 X0 Y0 Z0")
+    m.start("j.nc")
+    r = m.seen("not homed", 15)
+    check(r and at(m, 20, 10, 10), "not homed: only Z, 10 mm above the zero: %s %s" % (m.mpos, r))
     m.done()
 
 

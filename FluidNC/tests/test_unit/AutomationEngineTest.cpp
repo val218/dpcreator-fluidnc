@@ -34,6 +34,15 @@ namespace {
             return true;
         }
         int  outputState(int n) override { return out[n]; }
+        uint32_t done = 0;
+        int      parked = 0;
+        Action   where;
+        uint32_t jobsDone() override { return done; }
+        bool     park(const Action& a) override {
+            parked++;
+            where = a;
+            return idl;
+        }
         bool analog(int n, float p) override {
             pwm[n] = p;
             return true;
@@ -176,6 +185,40 @@ TEST(Automation, TimerCountsMotionAndPulses) {
     env.run(e, 2100);
     EXPECT_EQ(env.out[1], 0);
     EXPECT_NE(e.line(0).find(",timer,ready,"), std::string::npos);
+}
+
+TEST(Automation, JobDoneParks) {
+    auto e = load(R"({"version":1,"rules":[
+        {"type":"event","event":"job_done","actions":[{"do":"park","x":10,"y":1200.5}]}]})");
+    FakeEnv env;
+    env.run(e, 100);
+    env.jb = true, env.idl = false;  // a typed move, a macro, a stopped job
+    env.run(e, 200);
+    env.jb = false, env.idl = true;
+    env.run(e, 5000);
+    EXPECT_EQ(env.parked, 0);
+    env.jb = true, env.idl = false;  // a job that ran to its end, Idle a little later
+    env.run(e, 200);
+    env.done++;
+    env.run(e, 300);
+    EXPECT_EQ(env.parked, 0);
+    env.jb = false, env.idl = true;
+    env.run(e, 5000);
+    EXPECT_EQ(env.parked, 1);
+    EXPECT_FLOAT_EQ(env.where.x, 10);
+    EXPECT_FLOAT_EQ(env.where.y, 1200.5);
+    env.idl = false;  // not Idle for long (somebody jogs, a new job): not later either
+    env.done++;
+    env.run(e, 4000);
+    env.idl = true;
+    env.run(e, 1000);
+    EXPECT_EQ(env.parked, 1);
+    env.al = true, env.idl = false;  // an alarm
+    env.done++;
+    env.run(e, 500);
+    env.al = false, env.idl = true;
+    env.run(e, 1000);
+    EXPECT_EQ(env.parked, 1);
 }
 
 TEST(Automation, EventsAndSequence) {

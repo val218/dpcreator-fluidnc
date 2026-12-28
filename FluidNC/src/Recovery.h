@@ -34,6 +34,7 @@ class Channel;
 
 void recov_init();                                              // at boot
 void recov_flush();  // polling task, every pass: writes the periodic record handed over during a job
+uint32_t recov_jobs_done();  // any task: jobs of the SD card that ran to their end since boot (macro files not counted)
 void recov_poll();                                              // protocol task, every pass
 void recov_job_start(Channel* file, const std::string& path);   // just before Job::nest of an SD file job
 // M6 in a job, on a spindle without a changer: the operator changes the tool.

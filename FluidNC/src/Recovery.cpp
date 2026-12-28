@@ -879,6 +879,9 @@ static void stopped_for_tool() {
     }
 }
 
+static std::atomic<uint32_t> _jobsDone { 0 };
+uint32_t                     recov_jobs_done() { return _jobsDone; }
+
 void recov_poll() {
     if (_r.st == St::Running) {
         if (_endTool >= 0 && (protocol_restart_count() != _startRestarts || state_is(State::Alarm) || state_is(State::Critical))) {
@@ -924,6 +927,7 @@ void recov_poll() {
                    !state_is(State::Critical)) {
             // Reached the end of the file and its last move ran out: finished.
             stats_job_end("done", _r.line);
+            if (_r.path.find("/.dpc/") == std::string::npos) _jobsDone++;
             _r    = Record();
             _file = nullptr;
             save();
