@@ -1,7 +1,7 @@
 name: RAM audit (no release)
 on:
   push:
-    branches: [ ram-audit ]
+    branches: [ ram-audit-2 ]
 permissions:
   contents: read
 jobs:
