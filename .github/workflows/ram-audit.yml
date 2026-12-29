@@ -33,13 +33,24 @@ jobs:
           grep -E "SPIRAM|LWIP_(TCP_(SND|WND|MSS|MAX|MSL|OVER|RECV)|MAX_SOCK|TCPIP_(TASK_STACK|RECV)|UDP_RECV|IRAM|STATS)|_STACK_SIZE|_STACKSIZE|FATFS|SPI_MASTER|_IN_IRAM|_IRAM=|MDNS|ETH_DMA|FREERTOS_(TIMER|IDLE|ISR|PLACE)|HEAP_|BT_ENABLED|ESP_WIFI_(STATIC|DYNAMIC|RX|TX|CACHE|MGMT)" "$C" | grep -v "^#" | cut -c1-80 > c1.txt
           split -l 45 c1.txt cc_; for f in cc_*; do note settings $f; done
       - name: Largest users
-        shell: bash
+        shell: python
         run: |
-          P=~/.platformio/packages; E=.pio/build/wifi_s3_16m/firmware.elf
-          NM=$(find $P -name 'xtensa-esp32s3-elf-nm' -type f | head -1)
-          note() { echo "::notice title=$1::$(sed ':a;N;$!ba;s/%/%25/g;s/\n/%0A/g' $2)"; }
-          "$NM" -S -C --size-sort "$E" | gawk '{a=strtonum("0x"$1); s=strtonum("0x"$2); n=substr($0,index($0,$4)); if(a>=0x3FC88000&&a<0x3FD00000) print s, "D", substr(n,1,90); else if(a>=0x40370000&&a<0x403E0000) print s, "I", substr(n,1,90)}' | sort -rn > all.txt
-          grep " D " all.txt | head -75 > d.txt; grep " I " all.txt | head -100 > i.txt
-          split -l 38 d.txt d_; for f in d_*; do note dram $f; done
-          split -l 50 i.txt i_; for f in i_*; do note iram $f; done
-          gawk '{t[$2]+=$1} END {for(k in t) print k, t[k]}' all.txt > t.txt; note totals t.txt
+          import subprocess, glob, os
+          P = os.path.expanduser("~/.platformio/packages")
+          nm = [f for f in glob.glob(P + "/**/xtensa-esp32s3-elf-nm", recursive=True) if os.path.isfile(f)][0]
+          out = subprocess.run([nm, "-S", "-C", "--size-sort", ".pio/build/wifi_s3_16m/firmware.elf"], capture_output=True, text=True).stdout
+          d, i = [], []
+          for l in out.splitlines():
+              t = l.split(None, 3)
+              if len(t) < 4: continue
+              try: a, s = int(t[0], 16), int(t[1], 16)
+              except ValueError: continue
+              if 0x3FC88000 <= a < 0x3FD00000: d.append((s, t[3][:85]))
+              elif 0x40370000 <= a < 0x403E0000: i.append((s, t[3][:70]))
+          def note(name, rows, n, per):
+              rows = sorted(rows, reverse=True)
+              for k in range(0, n, per):
+                  print("::notice title=%s::%s" % (name, "%0A".join("%d %s" % r for r in rows[k:k + per]).replace("% ", "%25 ")))
+          print("::notice title=totals::dram %d iram %d" % (sum(x[0] for x in d), sum(x[0] for x in i)))
+          note("dram", d, 90, 30)
+          note("iram", i, 120, 40)
