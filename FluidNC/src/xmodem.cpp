@@ -32,6 +32,8 @@
      void _outbyte(int c);
  */
 
+#include <memory>
+#include <new>
 #include "xmodem.h"
 #include "Driver/watchdog.h"
 
@@ -138,7 +140,7 @@ static void flushinput(void) {
 // control-Z's.  Doing the control-Z removal only on the final
 // packet avoids removing interior control-Z's that happen to
 // land at the end of a packet.
-static uint8_t held_packet[1024];
+static uint8_t* held_packet = nullptr;  // 1 KB, only during an upload
 static size_t  held_packet_len;
 
 // Xmodem has no way to announce the total upload size in advance, so we
@@ -191,6 +193,16 @@ int32_t xmodemReceive(Channel* serial, FileStream* out) {
     serialPort      = serial;
     file            = out;
     held_packet_len = 0;
+
+    std::unique_ptr<uint8_t[]> held(new (std::nothrow) uint8_t[1024]);
+    held_packet = held.get();
+    if (!held_packet) {
+        flushinput();
+        _outbyte(CAN);
+        _outbyte(CAN);
+        _outbyte(CAN);
+        return -6; /* no memory */
+    }
 
     uint8_t  xbuff[1030]; /* 1024 for XModem 1k + 3 head chars + 2 crc + nul */
     uint8_t* p;

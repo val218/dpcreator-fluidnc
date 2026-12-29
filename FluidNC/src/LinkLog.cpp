@@ -2,7 +2,9 @@
 #include "LinkLog.h"
 #include "Channel.h"
 #include <Arduino.h>  // millis()
+#include "PsramAlloc.h"
 #include <mutex>
+#include <vector>
 #include <cstdio>
 #include <cstring>
 #ifdef ARDUINO_ARCH_ESP32
@@ -54,8 +56,9 @@ void linklog_add(const char* dir, const char* data, size_t n) {
 void linklog_dump(Channel& out) {
     // Copied out first: printing to the channel must not hold the lock (that
     // channel may be the pendant's, whose write adds to this log).
-    static Entry copy[N];
-    int          n, first;
+    // In PSRAM, and only while it prints: it was 6 KB of internal RAM for good.
+    std::vector<Entry, PsramAlloc<Entry>> copy(N);
+    int                                   n, first;
     {
         std::lock_guard<std::mutex> lk(mx);
         if (!ring) {

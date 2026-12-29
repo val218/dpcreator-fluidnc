@@ -1,5 +1,6 @@
 // WdTrace.cpp - see WdTrace.h
 #include "WdTrace.h"
+#include "PsramAlloc.h"
 
 #include <cstring>
 #include <cstdint>
@@ -43,7 +44,7 @@ namespace {
         char     line[LINES][LEN];
     };
     __NOINIT_ATTR Report   _rtc;
-    Report                 _prev;
+    Report*                _prev      = nullptr;  // PSRAM, only after a watchdog restart (1.7 KB)
     int                    _prevCount = 0;
 
     // Tiny appenders: no printf in the interrupt.
@@ -123,9 +124,16 @@ void wd_mark_text(WdSlot slot, const char* what, const char* text) {
 void wd_boot() {
     _prevCount = 0;
     if (_rtc.magic == MAGIC && _rtc.n <= (uint32_t)LINES) {
-        _prev = _rtc;
-        for (int i = 0; i < LINES; i++) _prev.line[i][LEN - 1] = '\0';
-        _prevCount = (int)_prev.n;
+        if (!_prev) {
+            try {
+                _prev = PsramAlloc<Report>().allocate(1);
+            } catch (const std::bad_alloc&) {}
+        }
+        if (_prev && _rtc.n) {
+            *_prev = _rtc;
+            for (int i = 0; i < LINES; i++) _prev->line[i][LEN - 1] = '\0';
+            _prevCount = (int)_prev->n;
+        }
     }
     _rtc.magic = 0;
     _rtc.n     = 0;
@@ -136,7 +144,7 @@ int wd_report_count() {
 }
 
 const char* wd_report_line(int i) {
-    return (i >= 0 && i < _prevCount) ? _prev.line[i] : "";
+    return (i >= 0 && i < _prevCount) ? _prev->line[i] : "";
 }
 
 // From the task watchdog interrupt, before the IDF aborts. Interrupt context:
