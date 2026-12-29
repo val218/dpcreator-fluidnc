@@ -111,6 +111,9 @@ class M:
             m = re.match(r"<(\w+)[^|>]*\|MPos:([-\d.]+),([-\d.]+),([-\d.]+)", l)
             if m:
                 self.state, self.mpos = m.group(1), [float(m.group(i)) for i in (2, 3, 4)]
+                o = re.search(r"Ov:([\d,]+)", l)
+                if o:
+                    self.ov = o.group(1)
                 w = re.search(r"WCO:([-\d.]+),([-\d.]+),([-\d.]+)", l)
                 if w:
                     self.wco = [float(w.group(i)) for i in (1, 2, 3)]
@@ -127,6 +130,7 @@ class M:
             self.out.append(l)
 
     limit = 2.0
+    ov = "100,100,100"
     homexy = False
 
     def pin(self, n, on):
@@ -1057,6 +1061,117 @@ def t_io16_start():
     check(m.state in ("Alarm", "ConfigAlarm") and "does not answer" in t, "an expander that takes the pins but gives no ID: says so and stays locked: " + m.state)
     sim.kill()
     m.cut()
+
+
+def t_io16_noise():
+    """An IO16 whose bytes get lost (its power goes off, noise): never a command"""
+    import random
+    cfg = PWM + "macros:\n  macro0: G53 G0 X7\n  macro1: G53 G0 X7\n  macro2: G53 G0 X7\n  macro3: G53 G0 X7\nuser_outputs:\n  digital0_pin: uart_channel1.17\nuser_inputs:\n  digital0_pin: uart_channel1.3\n"
+    u = lambda c: chr(c).encode()
+
+    def go(name, ident):
+        m = M(name, cfg, start=False, extra=IO16, files={"long.nc": "G21 G90\nM3 S500\n" + "".join("G1 X%d Y0 Z0 F600\n" % (i % 2 * 5) for i in range(3000)) + "M30\n"})
+        sim = io16(m.d, "--id", ident)
+        m.on()
+
+        def raw(b, wait=2.0):
+            p = m.d + "/io16_raw"
+            open(p + ".tmp", "w").write(b.hex())
+            os.rename(p + ".tmp", p)
+            t = time.time()
+            while os.path.exists(p) and time.time() - t < 5:
+                time.sleep(0.05)
+            # the simulated UART reads about a byte per ms: wait until it answers again
+            t, n = time.time(), len(m.lines)
+            m.send("$Expander/State\n")
+            m.seen(r"\[EXP:1,ID", 60, n)
+            time.sleep(wait)
+
+        def field(k):
+            n = len(m.lines)
+            m.send("$Expander/State\n")
+            r = re.search(k + r"=([^,\]]*)", m.seen(r"\[EXP:1,ID", 3, n))
+            return r.group(1) if r else ""
+        return m, sim, raw, field
+
+    frames = [u(0xA000 + (i << 8) + v) for i in range(12) for v in range(i % 5, 256, 11)] + [u(c) for c in list(range(0x100, 0x180)) + [0xB2, 0xB3]]
+    m, sim, raw, field = go("noise", "dpCREATOR IO16 v1.3.0")
+    m.send("?")
+    check(m.state == "Idle", "starts: " + m.state)
+    n = len(m.lines)
+    for what, b in (("without their first byte", b"".join(f[1:] for f in frames)),
+                    ("without the second one", b"".join(f[:1] + f[2:] for f in frames)),
+                    ("without the last one", b"".join(f[:-1] for f in frames)),
+                    ("single GRBL commands", bytes(range(0x80, 0xc0)) + b"~!\x18?\n"),
+                    ("whole GRBL commands", b"".join(u(c) for c in range(0x80, 0xb2)))):
+        raw(b)
+        m.send("?")
+        time.sleep(0.3)
+        bad = [l for l in m.lines[n:] if re.search("ALARM|door|Hold|Reset|macro", l, re.I) and not l.startswith("<Idle")]
+        check(m.state == "Idle" and m.mpos[0] == 0 and not bad, "Idle, messages %s: %s X%.1f %s" % (what, m.state, m.mpos[0], bad[:2]))
+        if m.state != "Idle":
+            m.cut()
+            return
+    m.start("long.nc")
+    time.sleep(2)
+    raw(b"".join(f[1:] for f in frames), 0.5)
+    raw(bytes(range(0x80, 0xc0)) + b"~!\x18\nG0 X50\n$X\n", 1)
+    check(m.state == "Run" and m.ov == "100,100,100", "a job goes on, overrides as they were: %s %s" % (m.state, m.ov))
+    random.seed(5)
+    raw(bytes(random.randrange(256) for _ in range(2000)), 1)
+    # noise can hold a whole U+00B4 or input message by chance (2 bytes); no line, no command
+    check(m.state in ("Run", "Alarm") and m.mpos[0] <= 5.01, "2,000 random bytes: %s" % m.state)
+    if m.state == "Alarm":
+        print("      (a whole reset message by chance)")
+        m.send("\x18")
+        time.sleep(1)
+        m.cmd("$X")
+        m.cmd("$DPC/Position/Trust")
+    else:
+        m.send("\x18")
+        time.sleep(1)
+        m.cmd("$X")
+    m.cmd("$Job/Discard")
+    check(int(field("RXDROP") or 0) > 1000, "counted: RXDROP=" + field("RXDROP"))
+    raw(b"\x11\x13", 1.5)
+    m.cmd("M64 P0")
+    time.sleep(0.5)
+    check(field("OUT") == "0002", "0x11 0x13 do not stop what is sent to it: OUT=" + field("OUT"))
+    open(m.d + "/io16_inputs", "w").write("0008")
+    time.sleep(0.6)
+    n = len(m.lines)
+    m.send("M66 P0 L3 Q1\n")
+    time.sleep(0.5)
+    check(field("IN") == "0008", "inputs come in: IN=" + field("IN"))
+    n = len(m.lines)
+    raw(u(0xB4), 1)
+    m.send("?")
+    time.sleep(0.3)
+    check(m.state == "Alarm", "its own reset message still is an alarm: " + m.state)
+    m.cut()
+    sim.terminate()
+
+    m, sim, raw, field = go("noise2", "dpCREATOR IO16 v1.3.0 TEST")
+    raw(b"".join(f[1:] for f in frames))
+    m.send("?")
+    time.sleep(0.3)
+    check(m.state == "Idle" and m.mpos[0] == 0, "Monitor: cut messages are no commands either: " + m.state)
+    raw(b"\nG53 G0 X3\n", 1.5)
+    m.send("?")
+    time.sleep(0.3)
+    check(abs(m.mpos[0] - 3) < 0.01, "Monitor: G-code on its port: X%.1f" % m.mpos[0])
+    m.start("long.nc")
+    time.sleep(1.5)
+    raw(b"!", 1)
+    h = m.state
+    raw(b"~", 1)
+    check(h.startswith("Hold") and m.state == "Run", "Monitor: ! and ~: %s, %s" % (h, m.state))
+    raw(u(0x91), 1)
+    check(m.ov == "110,100,100", "Monitor: an override as a whole character: " + m.ov)
+    raw(b"\x91", 1)
+    check(m.ov == "110,100,100", "Monitor: not as a single byte: " + m.ov)
+    m.cut()
+    sim.terminate()
 
 
 def t_knife():

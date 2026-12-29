@@ -275,6 +275,13 @@ public:
 
     void handleRealtimeCharacter(uint8_t byte);
 
+    // An IO expander on this channel: only its whole messages count, never a
+    // single byte (UartChannel.h). Commands: also realtime commands, if they
+    // come as whole UTF-8 characters (the R3 Monitor, a test tool).
+    enum class Peer : uint8_t { Any, Expander, ExpanderCommands };
+    virtual Peer  peer() const { return Peer::Any; }
+    uint32_t      _peerDropped = 0;  // bytes and lines ignored because of that
+
     // lineComplete() accumulates the character into the line, returning true if a line
     // end is seen.
     virtual bool lineComplete(char* line, char c);

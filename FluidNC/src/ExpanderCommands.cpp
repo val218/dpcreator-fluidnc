@@ -132,6 +132,7 @@ namespace {
                     }
                 }
                 if (!outs.empty()) extra += ",OUTSENT=" + outs;
+                extra += ",RXDROP=" + std::to_string(ch->peer_dropped());  // bytes of cut messages and noise, ignored
                 auto line = m->stateLine(now, sid, extra);
                 line.pop_back();  // LogStream adds the closing ']' to a line that starts with '['
                 log_stream(out, line);

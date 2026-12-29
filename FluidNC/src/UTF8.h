@@ -12,6 +12,8 @@ private:
     uint8_t  _state = 0;
 
 public:
+    bool idle() const { return _state == 0; }  // the next byte starts a new character
+
     // Byte-at-a-time decoder.  Returns -1 for error, 1 for okay, 0 for keep trying
     int8_t decode(uint8_t ch, uint32_t& value);
 

@@ -267,6 +267,12 @@ void UartChannel::startMonitor() {
     if (_monitor || _expander_id.compare(0, sizeof(dpcreator_io_prefix) - 1, dpcreator_io_prefix) != 0) {
         return;
     }
+    static const std::string test = " TEST";
+    _expander_test = _expander_id.size() > test.size() && _expander_id.compare(_expander_id.size() - test.size(), test.size(), test) == 0;
+    // No software flow control with an IO16: a stray 0x11 switched it on, and
+    // after a stray 0x13 nothing was sent to it any more (see read())
+    _uart->forceXon();
+    _uart->setSwFlowControl(false, 0, 0);
     _monitor = new ExpanderMonitor(int(_num), _expander_id);
     ExpanderMonitor::all().push_back(_monitor);
     out("MON=1", "EXP:");
@@ -488,6 +494,12 @@ bool UartChannel::lineComplete(char* line, char c) {
         _peer_spoke     = true;
         _linelen        = _lineedit->finish();
         _line[_linelen] = '\0';
+        // From an IO16 come only "(EXP,...)" and "[DPC:...]": anything else is noise
+        if (peer() == Peer::Expander && _linelen && _line[0] != '(' && _line[0] != '[') {
+            ++_peerDropped;
+            _linelen = 0;
+            return false;
+        }
         strcpy(line, _line);
         if (_rt_guard) {
             linklog_add("IN", _line, _linelen);
@@ -548,7 +560,7 @@ int UartChannel::read() {
         // reboot, cable plugged in - paused our transmitter for good: writes
         // to this UART then block forever and take the polling task, and with
         // it every channel, down ("board stops responding").
-        if (!_rt_guard) {
+        if (!_rt_guard && !_monitor) {
             _uart->setSwFlowControl(true, 0, 0);
         }
         return -1;

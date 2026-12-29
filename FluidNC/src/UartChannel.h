@@ -68,6 +68,12 @@ private:
     std::string      _expander_id;          // the ID reply of an expander on this channel, "" if none
     uint32_t         _rptLastMs = 0, _rptMaxGap = 0, _rptGaps1s = 0;
     ExpanderMonitor* _monitor = nullptr;    // a dpCREATOR IO expander's live state
+    // Its ID ends with " TEST": the R3 Monitor, which plays the IO16 and also
+    // sends commands and G-code on this port. A real IO16 never does.
+    bool             _expander_test = false;
+    Peer             peer() const override {
+        return !_monitor ? Peer::Any : _expander_test ? Peer::ExpanderCommands : Peer::Expander;
+    }
 
 public:
     uint32_t last_rx_ms() const { return _last_rx_ms; }
@@ -78,6 +84,7 @@ public:
     uint32_t noise() const { return _noise; }
     uint32_t rx_bytes() const { return _rx_bytes; }
     uint32_t rx_dropped() const { return _rx_dropped; }
+    uint32_t peer_dropped() const { return _peerDropped; }
     void     set_rt_guard(bool on);
     void     set_trace(bool on) { _trace = on; }
     void     release();  // stop using the UART for good (the console handing UART0 to config.yaml)

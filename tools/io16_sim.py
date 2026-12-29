@@ -194,6 +194,13 @@ class IO16:
     def poll(self, now):
         if self.boot:
             return
+        raw = os.path.join(os.path.dirname(self.inputs_path), "io16_raw")  # bytes to send as they are, hex
+        if os.path.exists(raw):
+            data = bytes.fromhex(open(raw).read())
+            os.remove(raw)
+            for i in range(0, len(data), 512):
+                self.send(data[i:i + 512])
+                time.sleep(0.02)
         self.inputs = self.read_inputs(self.inputs)
         for n, m in self.modes.items():
             if m == "in":

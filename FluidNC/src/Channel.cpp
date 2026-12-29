@@ -387,7 +387,32 @@ void Channel::handleRealtimeCharacter(uint8_t ch) {
         // glitch conditions.
         return;
     }
-    int res = _utf8.decode(ch, cmd);
+    const Peer who = peer();
+    if (who != Peer::Any) {
+        // An IO16 sends its inputs and its state as characters of 2 and 3 bytes.
+        // With one byte lost (its power goes off, noise on the cable) the others
+        // were taken as single GRBL commands: safety door, reset alarm, a macro,
+        // soft stop, overrides - 71 % of its state characters without their
+        // first byte (bench 29 Dec 2026: Door when the IO16 lost its power).
+        if (_utf8.idle() && ch >= 0x80 && ch < 0xc0) {
+            ++_peerDropped;
+            return;
+        }
+        int r = _utf8.decode(ch, cmd);
+        if (r == -1) {  // the last character was cut: this byte may start the next one
+            ++_peerDropped;
+            if (ch >= 0x80 && ch < 0xc0) return;
+            r = _utf8.decode(ch, cmd);
+        }
+        if (r != 1) return;
+        const bool io = cmd == PinACK || cmd == PinNAK || cmd == PinRST || (cmd >= PinLowFirst && cmd < PinHighLast) ||
+                        ExpanderMonitor::isFrame(cmd);
+        if (!io && who != Peer::ExpanderCommands) {
+            ++_peerDropped;
+            return;
+        }
+    }
+    int res = who == Peer::Any ? _utf8.decode(ch, cmd) : 1;
     if (res == -1) {
         // This can be caused by line noise on an unpowered pendant
         log_debug("UTF8 decoding error " << to_hex(ch) << " " << to_hex(cmd));
@@ -505,7 +530,8 @@ Error       Channel::pollLine(char* line) {
         // SOH / STX at the start of a line: an XMODEM packet with no transfer
         // running (a held channel is not polled). No command starts with
         // them; the text inside the packets would run as G-code.
-        if ((ch == 0x01 || ch == 0x02) && _linelen == 0) {
+        // Not from an IO16: it sends no files, and its inputs would be cut off.
+        if ((ch == 0x01 || ch == 0x02) && _linelen == 0 && peer() != Peer::Expander) {
             discard_input(XMODEM_QUIET_MS, "an XMODEM packet without a transfer");
             return Error::NoData;
         }
