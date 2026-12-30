@@ -41,7 +41,11 @@ namespace Configuration {
 
     // cppcheck-suppress unusedFunction
     bool Parser::boolValue() const {
-        return string_util::equal_ignore_case(string_util::trim(_token._value), "true");
+        const auto token = string_util::trim(_token._value);
+        if (string_util::equal_ignore_case(token, "true")) return true;
+        // "ture" or "yes" was taken as false, without a message: soft limits off
+        if (!string_util::equal_ignore_case(token, "false")) parseError("Expected true or false");
+        return false;
     }
 
     // cppcheck-suppress unusedFunction
@@ -110,7 +114,7 @@ namespace Configuration {
             auto       next_eq_delim = entry_str.find('=');
             auto       speed_str     = string_util::trim(entry_str.substr(0, next_eq_delim));
             if (!string_util::from_decimal(speed_str, entry.speed)) {
-                log_error("Bad speed number " << speed_str);
+                parseError("Bad speed number in the speed map");  // not the default map: other speeds
                 return {};
             }
             entry_str.remove_prefix(next_eq_delim + 1);
@@ -118,7 +122,7 @@ namespace Configuration {
             auto next_pct_delim = entry_str.find('%');
             auto percent_str    = string_util::trim(entry_str.substr(0, next_pct_delim));
             if (!string_util::from_float(percent_str, entry.percent)) {
-                log_error("Bad speed percent " << percent_str);
+                parseError("Bad percentage in the speed map");
                 return {};
             }
             entry_str.remove_prefix(next_pct_delim + 1);
@@ -146,9 +150,8 @@ namespace Configuration {
             str.remove_prefix(next_ws_delim + 1);
 
             if (!string_util::from_float(entry_str, float_value)) {
-                log_error("Bad number " << entry_str);
-                values.clear();
-                break;
+                parseError("Expected numbers like 1.5 2 3.25");
+                return {};
             }
             values.push_back(float_value);
 

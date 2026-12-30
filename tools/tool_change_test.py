@@ -1427,6 +1427,23 @@ def t_setting():
     m.done()
 
 
+def t_config():
+    """A typing mistake in config.yaml locks the machine"""
+    for name, old, new in (("one space too few", "    max_travel_mm: 300", "   max_travel_mm: 300"),
+                           ("one space too many", "    max_travel_mm: 300", "     max_travel_mm: 300"),
+                           ("true misspelt", "      positive_direction: true", "      positive_direction: ture"),
+                           ("right", "", "")):
+        m = M("config", PWM, home=True, start=False)
+        f = m.d + "/native_localfs/config.yaml"
+        text = open(f).read()
+        check(old in text, "the line is there")
+        open(f, "w").write(text.replace(old, new, 1))
+        m.on()
+        locked = any("Configuration is invalid" in l for l in m.lines)
+        check(locked == (name != "right"), "%s: %s %s" % (name, "locked" if locked else "not locked", [l for l in m.lines if "ERR" in l][:1]))
+        m.done()
+
+
 for name, f in list(globals().items()):
     if name.startswith("t_") and (not only or name == "t_" + only):
         print("--- %s: %s" % (name[2:], f.__doc__), flush=True)

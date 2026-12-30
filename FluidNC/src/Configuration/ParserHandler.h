@@ -42,7 +42,11 @@ namespace Configuration {
                     log_parser_verbose(" KEY " << _parser.key() << " state " << uint32_t(_parser._token._state) << " indent "
                                                << _parser._token._indent);
                     if (_parser._token._indent > thisIndent) {
-                        log_error("Skipping key " << _parser.key() << " indent " << _parser._token._indent << " this indent " << thisIndent);
+                        // The line, and what is under it, is not used: the machine would run with
+                        // defaults (soft limits off, 1000 mm of travel). It was only logged
+                        // until 30 Dec 2026 and the machine was not locked.
+                        log_config_error("Wrong indentation at " << _parser.key() << ": " << _parser._token._indent << " spaces instead of "
+                                                                 << thisIndent << ", the line is not used");
                     } else {
                         log_parser_verbose("Parsing key " << _parser.key());
                         try {
