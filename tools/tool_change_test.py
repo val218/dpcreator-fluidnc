@@ -1444,6 +1444,178 @@ def t_config():
         m.done()
 
 
+def t_ios():
+    """What the WebUI's page "Inputs and outputs" writes: IO16 lines, rules, order of saving"""
+    # the PC build has only uart_channel1; on the R3 the IO16 is uart_channel2
+    m = M("ios", PWM, start=False, extra=IO16, files={"j.nc": "G21 G90\nM3 S900\nG1 X10 F600\nM110\nG1 X20 F600\nM111\nG1 X80 F600\nM5\nG1 X0 F1500\nM30\n"})
+    os.makedirs(m.d + "/native_out")
+    fs, inputs = m.d + "/native_localfs/", m.d + "/io16_inputs"
+    base = open(fs + "config.yaml").read()
+    rules = [
+        {"name": "I/O OUT7: Dust shoe", "type": "follow", "when": "spindle", "out": 3, "off_delay": 1.5},
+        {"name": "I/O OUT7: Dust shoe down (M110)", "type": "mcode", "code": 110, "actions": [{"do": "out", "n": 3, "value": 1}]},
+        {"name": "I/O OUT7: Dust shoe up (M111)", "type": "mcode", "code": 111, "actions": [{"do": "out", "n": 3, "value": 0}]},
+        {"name": "I/O IN11: Pedal", "type": "input", "input": {"exp": 1, "in": 11}, "edge": "rise", "debounce": 0.05,
+         "actions": [{"do": "out", "n": 4, "value": "toggle"}], "only": "idle"},
+        {"name": "I/O IN12: Vacuum lost", "type": "input", "input": {"exp": 1, "in": 12}, "edge": "fall", "only": "job", "debounce": 0.2,
+         "actions": [{"do": "hold", "text": "Vacuum lost"}]},
+        {"name": "Button IN3: Spindle on 15000 rpm", "type": "input", "input": {"exp": 1, "in": 3}, "edge": "rise", "debounce": 0.05,
+         "actions": [{"do": "gcode", "text": "M3 S15000"}]},
+        {"name": "I/O OUT9: Lubrication", "type": "timer", "every": 2, "count": "motion", "actions": [{"do": "pulse", "n": 6, "time": 0.5}]},  # the page writes every 1800, time 3
+        {"name": "I/O OUT10: Work light", "type": "follow", "when": "job", "out": 7},
+    ]
+    outs = ("user_outputs:\n  digital3_pin: uart_channel1.22        # OUT7 dust shoe\n  digital4_pin: uart_channel1.23:hold   # OUT8 vacuum table\n"
+            "  digital6_pin: uart_channel1.24\n  digital7_pin: uart_channel1.25\n")
+    sim = io16(m.d, "--id", "dpCREATOR IO16 v1.3.0")
+
+    def out():
+        n = len(m.lines)
+        m.cmd("$EXP")
+        r = re.search(r"OUT=([0-9A-F]{4})", m.seen(r"\[EXP:1,", 2, n))
+        return int(r.group(1), 16) if r else -1
+
+    def on(bit):
+        return bool(out() & 1 << bit - 1)
+
+    def press(*pins):
+        open(inputs, "w").write("%04X" % sum(1 << p - 1 for p in pins))
+        time.sleep(0.45)
+
+    press(12)
+    m.on()
+    check(m.state == "Idle", "starts with the old files: " + m.state)
+
+    # (b) the rules first, on a config that has no output 3, 4, 6, 7 yet
+    open(fs + "automation.json", "w").write(json.dumps({"version": 1, "rules": rules}))
+    n = len(m.lines)
+    r = m.cmd("$Automation/Reload")
+    m.seen("rule", 3, n)
+    m.seen(r"Automation: \d+ rule", 2, n)
+    check("error" not in r and any("8 rule(s)" in l for l in m.lines[n:]), "(b) the rules load before their outputs exist: %s" % [l for l in m.lines[n:] if "utomation" in l])
+    time.sleep(1)
+    check(out() == 0 and m.state == "Idle", "(b) the reload alone switches nothing: %04X %s" % (out(), m.state))
+    n = len(m.lines)
+    press(11, 12)
+    press(12)
+    m.cmd("M3 S500")
+    time.sleep(0.5)
+    r110 = m.cmd("M110")
+    m.cmd("M5")
+    time.sleep(0.5)
+    check(out() == 0 and m.p.poll() is None, "(b) pedal, spindle and M110 without the outputs: nothing switched, still running: %04X, M110 -> %s" % (out(), r110.split("\n")[-1]))
+    print("     said: %s; state %s" % ([l for l in m.lines[n:] if "MSG" in l][:6], m.state))
+    if m.state == "Alarm":
+        m.cmd("$X")
+    check(m.idle(3), "(b) and the machine is Idle: " + m.state)
+
+    # config.yaml, then the restart
+    open(fs + "config.yaml", "w").write(base + outs)
+    m.send("$Bye\n")
+    time.sleep(1.5)
+    n0 = len(m.out)
+    m.on()
+    check(m.state == "Idle" and not any("ERR" in l for l in m.lines), "(a) the new files start without an error: %s %s" % (m.state, [l for l in m.lines if "ERR" in l][:3]))
+    check(out() == 0, "(a) all outputs are off after the start: %04X" % out())
+    # (c) how the R3 writes the pin back
+    for k, v in (("digital3_pin", "uart_channel1.22"), ("digital4_pin", "uart_channel1.23")):
+        l = [x for x in m.cmd("$/user_outputs/" + k).split("\n") if "digital" in x]
+        print("     $/user_outputs/%s -> %s" % (k, l))
+        got = l[0].split("=", 1)[1] if l and "=" in l[0] else ""
+        check(got.split(":")[0].lower() == v, "(c) the page finds its pin: %s" % got)
+    check("NO_PIN" in m.cmd("$/user_outputs/digital5_pin"), "(c) a free one says NO_PIN")
+
+    # (a) what the names say
+    m.cmd("M3 S500")
+    time.sleep(0.4)
+    a1 = on(7)
+    m.cmd("M5")
+    time.sleep(0.8)
+    a2 = on(7)
+    time.sleep(1.3)
+    check((a1, a2, on(7)) == (True, True, False), "(a) dust shoe: on with the spindle, off 1.5 s after it: %s %s %s" % (a1, a2, on(7)))
+    m.cmd("M110"); time.sleep(0.3); a1 = on(7)
+    m.cmd("M111"); time.sleep(0.3)
+    check(a1 and not on(7), "(a) M110 / M111 switch it by hand")
+    press(11, 12); a1 = on(8)
+    press(12); a2 = on(8)
+    press(11, 12); a3 = on(8)
+    press(12)
+    check((a1, a2, a3) == (True, True, False), "(a) pedal IN11: on, stays, off: %s %s %s" % (a1, a2, a3))
+    press(3, 12)
+    g = m.g()
+    check("M3" in g and "S15000" in g, "(a) button IN3 starts the spindle: " + g)
+    press(12)
+    m.cmd("M5")
+    time.sleep(2)
+
+    n = len(m.lines)
+    m.start("j.nc")
+    m.wait_state("Run", 5)
+    time.sleep(0.5)
+    light, dust = on(10), on(7)
+    lube = 0
+    t = time.time()
+    while time.time() - t < 1.9:
+        lube += on(9)
+    check(light and dust, "(a) in the job: work light and dust shoe on: %s %s" % (light, dust))
+    check(lube > 0, "(a) lubrication pulses after the set time of motion")
+    press(11, 12); a1 = on(8); press(12)
+    check(not a1, "(a) the pedal does nothing in a job")
+    if m.state in ("Run", "Idle"):
+        press()
+        held = m.wait_state("Hold", 2)
+        check(held and any("Vacuum lost" in l for l in m.lines[n:]), "(a) vacuum lost (IN12) holds the job and says why: " + m.state)
+        press(12)
+        m.send("~")
+    ok = m.finish(n)
+    time.sleep(2)
+    check(ok and out() == 0, "(a) goes on and ends, everything off after it: %s %04X" % (ok, out()))
+
+    # (e) the dust shoe moves to OUT11: its old line is NO_PIN, or the same number with the new pin
+    for title, new in (("the old number is NO_PIN, a new one is used", outs.replace("digital3_pin: uart_channel1.22 ", "digital3_pin: NO_PIN\n  digital5_pin: uart_channel1.26 ")),
+                       ("the same number is used again", outs.replace("uart_channel1.22", "uart_channel1.26"))):
+        nr = 5 if "new one" in title else 3
+        rs = json.loads(json.dumps(rules))
+        rs[0]["out"] = rs[1]["actions"][0]["n"] = rs[2]["actions"][0]["n"] = nr
+        open(fs + "automation.json", "w").write(json.dumps({"version": 1, "rules": rs}))
+        open(fs + "config.yaml", "w").write(base + new)
+        m.send("$Bye\n")
+        time.sleep(1.5)
+        m.on()
+        m.cmd("M3 S500"); time.sleep(0.4)
+        v = out()
+        m.cmd("M5"); time.sleep(2)
+        check(m.state == "Idle" and v == 1 << 10 and out() == 0 and not any("ERR" in l for l in m.lines), "(e) %s: only OUT11 switches: %04X %s" % (title, v, [l for l in m.lines if "ERR" in l][:2]))
+    m.done()
+    sim.kill()
+
+    # (d) the board's own terminals
+    m = M("iosown", PWM + "user_outputs:\n  digital0_pin: gpio.39\nuser_inputs:\n  digital0_pin: gpio.47:low\n  digital1_pin: gpio.48:low\n  digital2_pin: gpio.38:low\n", start=False)
+    os.makedirs(m.d + "/native_out")
+    open(m.d + "/native_localfs/automation.json", "w").write(json.dumps({"version": 1, "rules": [
+        {"name": "K1", "type": "follow", "when": "spindle", "out": 0},
+        {"name": "I/O LIM_X: Pedal", "type": "input", "input": {"user": 0}, "edge": "rise", "debounce": 0.05, "actions": [{"do": "msg", "text": "pedal x"}]},
+        {"name": "LIM_Y", "type": "input", "input": {"user": 1}, "edge": "rise", "debounce": 0.05, "actions": [{"do": "msg", "text": "pedal y"}]},
+        {"name": "LIM_A", "type": "input", "input": {"user": 2}, "edge": "rise", "debounce": 0.05, "actions": [{"do": "msg", "text": "pedal a"}]}]}))
+    for g in (47, 48, 38):  # open: the optocoupler's output is high
+        m.pin(g, True)
+    m.on()
+    check(m.state == "Idle" and not any("ERR" in l for l in m.lines), "(d) K1 and LIM_X, LIM_Y, LIM_A as output and inputs load: %s %s" % (m.state, [l for l in m.lines if "ERR" in l][:3]))
+    print("     $/user_outputs/digital0_pin -> %s; $/user_inputs/digital0_pin -> %s" % (m.cmd("$/user_outputs/digital0_pin").split("\n")[0], m.cmd("$/user_inputs/digital0_pin").split("\n")[0]))
+    k1 = lambda: os.path.exists(m.d + "/native_out/39")
+    a0 = k1(); m.cmd("M3 S500"); time.sleep(0.4); a1 = k1(); m.cmd("M5"); time.sleep(0.4)
+    check((a0, a1, k1()) == (False, True, False), "(d) the relay follows the spindle: %s %s %s" % (a0, a1, k1()))
+    check(not any("pedal" in l for l in m.lines), "(d) no input counts as pressed at the start")
+    for g, w in ((47, "x"), (48, "y"), (38, "a")):
+        n = len(m.lines)
+        m.pin(g, False)
+        r = m.seen("pedal " + w, 1.5, n)
+        m.pin(g, True)
+        time.sleep(0.3)
+        check(bool(r) and sum("pedal" in l for l in m.lines[n:]) == 1, "(d) gpio.%d pressed: its rule, once: %s" % (g, r))
+    m.done()
+
+
 for name, f in list(globals().items()):
     if name.startswith("t_") and (not only or name == "t_" + only):
         print("--- %s: %s" % (name[2:], f.__doc__), flush=True)
