@@ -4,7 +4,7 @@ on:
   push:
     # bt-decode: a copy of a released commit plus .github/backtrace.txt, to
     # decode a crash backtrace against that build (see the Decode step)
-    branches: [ fluidnc-4.1.1-w5500, bt-decode, flash16m ]
+    branches: [ fluidnc-4.1.1-w5500, public-security-fix, bt-decode, flash16m ]
   workflow_dispatch:
     inputs:
       backtrace:
@@ -236,6 +236,19 @@ jobs:
       # Plain downloads, no GitHub login and no zip: Actions artifacts need a
       # login (other browsers show "page missing") and zipped firmware is
       # often blocked by browsers. Replaced on every push.
+      # The same files under another name, for the board test before they
+      # replace the public release.
+      - name: Publish as test release "public-fix-test"
+        if: github.ref == 'refs/heads/public-security-fix'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          SHORT=$(git rev-parse --short HEAD)
+          echo "$SHORT $(git log -1 --format=%s)" > out/version.txt
+          gh release delete public-fix-test -y --cleanup-tag || true
+          gh release create public-fix-test out/* --prerelease --target "$GITHUB_SHA" \
+            --title "Test build for the public release ($SHORT)" --notes "Not for customers yet: being tested on a board. The public build is w5500-latest."
+
       - name: Publish as release "w5500-latest"
         if: github.ref == 'refs/heads/fluidnc-4.1.1-w5500'
         env:
