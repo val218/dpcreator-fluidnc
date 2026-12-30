@@ -283,6 +283,9 @@ jobs:
       - name: Jog cancel check (jog lines received before a jog cancel are dropped, jog keep-alive)
         run: mkdir -p jogcancel && python3 tools/jog_cancel_test.py .pio/build/linux_x86_64/program jogcancel
 
+      - name: Access without a login (no address answers, no file changes)
+        run: mkdir -p /tmp/access && python3 tools/access_test.py .pio/build/linux_x86_64/program /tmp/access
+
       - name: Update engine and commissioning checks (staging, inventory, WebUI files, DPC-UP/1 sender, config validation)
         run: |
           mkdir -p /tmp/dpcupd

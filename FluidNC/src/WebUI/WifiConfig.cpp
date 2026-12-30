@@ -580,6 +580,14 @@ namespace WebUI {
         }
 
         static bool StartAP() {
+            // Never an open access point, never a shared default password. Checked
+            // before the radio starts: WiFi.mode(WIFI_AP) alone already opens an
+            // access point without a password for a moment.
+            if (strlen(_ap_password->get()) < 8) {
+                log_warn("Access point not started: set its password first ($AP/Password=..., 8 characters or more)");
+                WiFi.mode(WIFI_OFF);
+                return false;
+            }
             //Sanity check
             if ((WiFi.getMode() == WIFI_STA) || (WiFi.getMode() == WIFI_AP_STA)) {
                 WiFi.disconnect();
@@ -595,12 +603,6 @@ namespace WebUI {
             const char* SSID = _ap_ssid->get();
 
             const char* password = _ap_password->get();
-            // Never an open access point, never a shared default password.
-            if (strlen(password) < 8) {
-                log_warn("Access point not started: set its password first ($AP/Password=..., 8 characters or more)");
-                WiFi.mode(WIFI_OFF);
-                return false;
-            }
 
             int8_t channel = int8_t(_ap_channel->get());
 

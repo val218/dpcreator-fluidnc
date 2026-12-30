@@ -326,6 +326,26 @@ namespace WebUI {
         deinit();
     }
 
+    // Asked once per request (a wrong password must count once), kept with it.
+    static bool may_enter(AsyncWebServerRequest* request) {
+        static const char* const KEY = "dpc-in";
+        if (!request->hasAttribute(KEY)) {
+            request->setAttribute(KEY, DpcAuth::is_public(request) || DpcAuth::request_ok(request));
+        }
+        return request->getAttribute(KEY, false);
+    }
+
+    // The web server passes a request's body to its handler as it arrives and runs
+    // the middleware (the login check) only after the last byte: a PUT without a
+    // login had overwritten the file by the time it was answered 401. So a request
+    // that may not enter never gets the real handler: this one takes it, as soon as
+    // the headers are in, and drops the body.
+    class LoginGate : public AsyncWebHandler {
+    public:
+        bool canHandle(AsyncWebServerRequest* request) const override { return !may_enter(request); }
+        void handleRequest(AsyncWebServerRequest* request) override { request->send(401); }  // the middleware has answered before
+    };
+
     void WebUI_Server::init() {
         http_port   = new IntSetting("HTTP Port", WEBSET, WA, "ESP121", "HTTP/Port", DEFAULT_HTTP_PORT, MIN_HTTP_PORT, MAX_HTTP_PORT);
         http_enable = new EnumSetting("HTTP Enable", WEBSET, WA, "ESP120", "HTTP/Enable", DEFAULT_HTTP_STATE, &onoffOptions);
@@ -347,6 +367,7 @@ namespace WebUI {
 
         //create instance
         _webserver    = new AsyncWebServer(_port);
+        _webserver->addHandler(new LoginGate());  // first, before every other handler
         _headerFilter = new AsyncHeaderFreeMiddleware();
 
         //here the list of headers to be recorded
@@ -411,9 +432,10 @@ namespace WebUI {
         });
         // Login (DpcAuth.h): every route needs a session key or the password,
         // except the pages themselves and the login routes. Before any handler,
-        // the WebSocket upgrade and WebDAV included.
+        // the WebSocket upgrade and WebDAV included. This runs when the whole
+        // request is in; its body was kept from the handlers by LoginGate.
         _webserver->addMiddleware([](AsyncWebServerRequest* request, ArMiddlewareNext next) {
-            if (DpcAuth::is_public(request) || DpcAuth::request_ok(request)) {
+            if (may_enter(request)) {
                 next();
                 return;
             }
