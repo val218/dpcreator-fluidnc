@@ -3,8 +3,7 @@
 
 #include "Module.h"
 #include "Driver/fluidnc_mdns.h"
-#include <WiFi.h>
-#include "esp_wifi.h"
+#include "../src/WebUI/NetLib.h"
 #include <esp_err.h>
 #include <mdns.h>
 
@@ -19,7 +18,12 @@ namespace WebUI {
     // The IDF mdns component already binds to the "ETH_DEF" netif that
     // Arduino's ETH creates, so only this gate kept it off for Ethernet.
     static bool mdnsInterfaceUp() {
-        return WiFi.getMode() == WIFI_STA || (fluidnc_ethernet_active && fluidnc_ethernet_active());
+#ifndef DPC_WIRED_ONLY
+        if (WiFi.getMode() == WIFI_STA) {
+            return true;
+        }
+#endif
+        return fluidnc_ethernet_active && fluidnc_ethernet_active();
     }
 
     void Mdns::init() {
@@ -30,7 +34,7 @@ namespace WebUI {
                 log_error("Cannot start mDNS");
                 return;
             }
-            const char* h = WiFi.getHostname();
+            const char* h = net_hostname();
             if (mdns_hostname_set(h)) {
                 log_error("Cannot set mDNS hostname to " << h);
                 return;

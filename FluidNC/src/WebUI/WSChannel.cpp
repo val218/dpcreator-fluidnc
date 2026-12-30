@@ -10,7 +10,7 @@
 #include <memory>
 #include <algorithm>  // std::remove
 #include <ESPAsyncWebServer.h>
-#include <WiFi.h>
+#include "NetLib.h"
 #include <freertos/semphr.h>
 #include "System.h"
 

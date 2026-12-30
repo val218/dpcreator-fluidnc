@@ -153,6 +153,9 @@ namespace Machine {
 #endif
 
         void afterParse() override;
+#ifdef DPC_WIRED_ONLY
+        void rescue_ethernet();  // Ethernet on the board's own pins when config.yaml has none
+#endif
         void group(Configuration::HandlerBase& handler) override;
 
         static void load();

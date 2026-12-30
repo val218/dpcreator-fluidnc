@@ -184,6 +184,41 @@ jobs:
             if [ -f out/$f.bin ]; then python3 tools/dpc_sign.py $SET "$RUNNER_TEMP/k.pem" out/$f.bin; fi
           done
 
+      # The R3 / R3.1 firmware has no radio code (T-r3-029). Looks into the built
+      # files; the Link's firmware, which has Wi-Fi, shows that the check works.
+      # The result goes into the release as the proof for these exact files.
+      - name: No radio in the R3 firmware
+        shell: bash
+        run: |
+          set -o pipefail
+          R=out/no-radio-check.txt; : > $R; bad=0
+          check() { python3 tools/no_radio_check.py "$@" 2>&1 | tee -a $R || bad=1; echo | tee -a $R; }
+          B=.pio/build
+          check $B/wifi_s3/firmware.elf $B/wifi_s3/firmware.map out/firmware.bin
+          for e in wifi_s3_16m:r3-16m wifi_s3_16m_diag:r3-16m-diag; do
+            f=out/${e#*:}-firmware.bin; if [ -f $f ]; then check $B/${e%:*}/firmware.elf $B/${e%:*}/firmware.map $f; fi
+          done
+          if [ -f out/link-fluidnc-firmware.bin ]; then check --radio-expected $B/wifi_s3_link/firmware.elf $B/wifi_s3_link/firmware.map; fi
+          grep -E "^PASS|^FAIL|^Control" $R | while read -r l; do echo "::notice title=no radio check::$l"; done
+          [ $bad = 0 ] || { echo "::error title=no radio check::radio code in an R3 firmware file"; exit 1; }
+
+      # The built program started in an emulator, with configs that have no
+      # network section. The emulator has no W5500, so this shows the way there
+      # and no crash, not a connection. Information only.
+      - name: Start-up without an ethernet section (emulator)
+        continue-on-error: true
+        timeout-minutes: 12
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p qemu; cd qemu
+          gh release download -R espressif/qemu -p 'qemu-xtensa-softmmu-*-x86_64-linux-gnu.tar.xz' --clobber
+          tar xf qemu-xtensa-*.tar.xz; cd ..
+          sudo apt-get install -y -qq libsdl2-2.0-0 libslirp0 libpixman-1-0 >/dev/null
+          pip install -q littlefs-python
+          python3 tools/qemu_boot.py qemu/qemu/bin/qemu-system-xtensa out/r3-16m-merged-flash.bin example_configs/dpcreator_r3_1_w5500.yaml | tee out/emulator-start.txt
+          grep -E "^==|^RESULT" out/emulator-start.txt | while read -r l; do echo "::notice title=emulator::$l"; done
+
       # What the step interrupt can reach outside IRAM (runs from the flash
       # cache: slow on a miss, a crash while the cache is off). Information only.
       - name: Step ISR flash check
@@ -351,8 +386,8 @@ jobs:
           echo "$SHORT $(git log -1 --format=%s)" > out/version.txt
           gh release delete signed-updates-test -y --cleanup-tag || true
           gh release create signed-updates-test out/* --prerelease --target "$GITHUB_SHA" \
-            --title "TEST R3 signed-updates ($SHORT, api 19) - not for customers" \
-            --notes "mpg-state 866cce35 plus T-r3-025: network updates only in the DPC-UP/1 signature form, older versions refused (exception over USB: \$DPC/Service/AllowDowngrade), the R3 reports its version as 4.1.1-dpc.N. R3: r3-16m-firmware.bin at 0x10000 over USB (keeps config.yaml and settings)."
+            --title "TEST R3 signed-updates, no Wi-Fi ($SHORT, api 19) - not for customers" \
+            --notes "No Wi-Fi, ESP-NOW or Bluetooth in this firmware (T-r3-029, proof in no-radio-check.txt): a controller that used Wi-Fi must be connected with a network cable after this update. Without a usable ethernet: section in config.yaml the network starts on the board's own pins. mpg-state 866cce35 plus T-r3-025: network updates only in the DPC-UP/1 signature form, older versions refused (exception over USB: \$DPC/Service/AllowDowngrade), the R3 reports its version as 4.1.1-dpc.N. R3: r3-16m-firmware.bin at 0x10000 over USB (keeps config.yaml and settings)."
 
       - name: TEMP publish test build "r3-files-test"
         if: github.ref == 'refs/heads/r3-files' && hashFiles('.github/backtrace.txt') == ''

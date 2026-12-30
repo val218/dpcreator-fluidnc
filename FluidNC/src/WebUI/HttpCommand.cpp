@@ -81,9 +81,13 @@
 #include <cstdlib>  // strtol
 #include "NetSettings.h"
 
-#include <WiFi.h>
-#include <WiFiClient.h>
-#include <WiFiClientSecure.h>
+#include "NetLib.h"
+#ifdef DPC_WIRED_ONLY
+#    include <NetworkClientSecure.h>
+typedef NetworkClientSecure WiFiClientSecure;
+#else
+#    include <WiFiClientSecure.h>
+#endif
 
 namespace WebUI {
 

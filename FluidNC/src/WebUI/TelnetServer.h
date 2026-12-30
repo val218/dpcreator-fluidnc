@@ -10,7 +10,7 @@
 // For the POSIX Arduino-Emulator core, Arduino.h must come before WiFi.h
 // so WiFi symbols are visible without arduino:: qualification.
 #include <Arduino.h>
-#include <WiFi.h>
+#include "NetLib.h"
 
 namespace WebUI {
     class TelnetServer : public Module {

@@ -12,6 +12,7 @@
 
 class SDCard : public Configuration::Configurable {
 public:
+    bool has_cs() const { return _cs.defined(); }
     enum class State : uint8_t {
         Idle          = 0,
         NotPresent    = 1,

@@ -181,6 +181,71 @@ namespace Machine {
         handler.item("planner_blocks", _planner_blocks, 10, 120);
     }
 
+    // Crash restarts in a row (survives the restart in RTC memory).
+#if __has_include(<esp_attr.h>)
+    static RTC_NOINIT_ATTR uint32_t s_crash_magic;
+    static RTC_NOINIT_ATTR uint32_t s_crash_streak;
+#else
+    static uint32_t s_crash_magic, s_crash_streak;
+#endif
+
+#ifdef DPC_WIRED_ONLY
+    // The R3 / R3.1 has no Wi-Fi to fall back on, so the network must come up
+    // whatever config.yaml says: no ethernet: section, no cs_pin in it, an
+    // empty or faulty file, or the default config after a crash loop. The
+    // W5500 is soldered to these pins (dpcreator_r3_w5500.yaml and
+    // dpcreator_r3_1_w5500.yaml have the same ones). The login stays.
+    // After a long crash loop it is left out: if the network itself is what
+    // crashes, the USB port must still get a running controller.
+    static constexpr uint32_t RESCUE_NET_MAX_STREAK = 6;
+
+    void MachineConfig::rescue_ethernet() {
+        static bool tried = false;  // afterParse() also runs after each $/...=
+        if (tried || (_ethernet && _ethernet->_cs.defined())) {
+            return;
+        }
+        tried = true;
+        if (s_crash_streak >= RESCUE_NET_MAX_STREAK) {
+            log_error("Network off: " << s_crash_streak << " crashes in a row. Use the USB port");
+            return;
+        }
+        try {
+            // All or nothing: a pin that something else in the config uses
+            // throws, and then the config stays as it is. Pins that are not
+            // kept are free again when these go out of scope.
+            Pin cs    = Pin::create("gpio.14");
+            Pin intr  = Pin::create("gpio.9");
+            Pin sck   = _spi->_sck.defined() ? Pin() : Pin::create("gpio.12");
+            Pin mosi  = _spi->_mosi.defined() ? Pin() : Pin::create("gpio.11");
+            Pin miso  = _spi->_miso.defined() ? Pin() : Pin::create("gpio.13");
+            Pin sd_cs = _sdCard->has_cs() ? Pin() : Pin::create("gpio.10");
+            if (!_ethernet) {
+                _ethernet = new EthPhy();
+            }
+            _ethernet->_cs           = std::move(cs);
+            _ethernet->_int          = std::move(intr);
+            _ethernet->_phy_type     = EthPhy::W5500;
+            _ethernet->_frequency_hz = 8000000;
+            if (!_spi->_sck.defined()) {
+                _spi->_sck = std::move(sck);
+            }
+            if (!_spi->_mosi.defined()) {
+                _spi->_mosi = std::move(mosi);
+            }
+            if (!_spi->_miso.defined()) {
+                _spi->_miso = std::move(miso);
+            }
+            if (sd_cs.defined()) {
+                // A card in the slot shares the bus: keep it deselected.
+                gpio_mode(10, true, false, true, false, false);
+            }
+            log_warn("config.yaml has no usable ethernet: section. Network started on the board's own pins, so the controller stays reachable");
+        } catch (std::exception& ex) {
+            log_error("No ethernet: section, and the board's network pins are used by something else: " << ex.what());
+        }
+    }
+#endif
+
     void MachineConfig::afterParse() {
         if (_axes == nullptr) {
             log_info("Axes: using defaults");
@@ -271,17 +336,14 @@ namespace Machine {
         if (_macros == nullptr) {
             _macros = new Macros();
         }
+
+#ifdef DPC_WIRED_ONLY
+        rescue_ethernet();
+#endif
     }
 
     const char defaultConfig[] = "name: Default (Test Drive)\nboard: None\n";
 
-    // Crash restarts in a row (survives the restart in RTC memory).
-#if __has_include(<esp_attr.h>)
-    static RTC_NOINIT_ATTR uint32_t s_crash_magic;
-    static RTC_NOINIT_ATTR uint32_t s_crash_streak;
-#else
-    static uint32_t s_crash_magic, s_crash_streak;
-#endif
     // Only crashes soon after boot make a crash loop. A crash after the
     // machine had run a while is not one: 24844021 crashed in the step ISR
     // after 2.5 h, 21 min and 84 min, and the third of those booted on the

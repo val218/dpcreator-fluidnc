@@ -45,7 +45,7 @@ namespace Machine {
         return err == ESP_OK ? int(t.rx_data[3]) : -1;
     }
 
-    static void w5500Diagnose(int csPin, int rstPin) {
+    static int w5500Diagnose(int csPin, int rstPin) {
         if (rstPin >= 0) {
             // Make sure the chip is out of reset for the probe.
             gpio_set_direction(gpio_num_t(rstPin), GPIO_MODE_OUTPUT);
@@ -69,6 +69,7 @@ namespace Machine {
             log_error("W5500 probe: VERSIONR=0x" << to_hex(uint32_t(v)) << " (expected 0x04) - corrupted SPI:"
                       " bad joint, swapped MOSI/MISO, noise, or wrong SPI mode");
         }
+        return v;
     }
 
     const EnumItem EthPhy::phyTypes[] = {
@@ -141,7 +142,26 @@ namespace Machine {
         pinnum_t misoPin = config->_spi->_miso.getNative(Pin::Capabilities::Input | Pin::Capabilities::Native);
 
         if (_phy_type == W5500) {
-            w5500Diagnose(int(csPin), rstPin);
+            int v = w5500Diagnose(int(csPin), rstPin);
+#    ifdef DPC_WIRED_ONLY
+            // A wrong cs_pin in config.yaml: nothing answers there. The W5500
+            // is soldered to CS 14 and INT 9; if it answers there, use those,
+            // because this controller has no other way onto the network.
+            if (v != 0x04 && csPin != 14) {
+                try {
+                    static Pin board_cs = Pin::create("gpio.14");  // throws if the config uses it for something else
+                    if (w5500ReadVersion(14) == 0x04) {
+                        log_warn("ethernet: cs_pin in config.yaml is wrong (" << _cs.name() << "). Using the board's own pins, gpio.14 and gpio.9");
+                        csPin = 14;
+                        if (intPin != 9) {
+                            static Pin board_int = Pin::create("gpio.9");
+                            board_int.setAttr(Pin::Attr::Input);
+                            intPin = 9;
+                        }
+                    }
+                } catch (std::exception& ex) { log_error("Ethernet: the board's own pins are used by something else"); }
+            }
+#    endif
         }
 
         // No INT pin: the Arduino core polls the W5500 every 10 ms, which delays

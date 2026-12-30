@@ -41,7 +41,7 @@
 #include "WebUI/WebUIServer.h"
 
 #include <Arduino.h>
-#include <WiFi.h>
+#include "NetLib.h"
 #include <esp_mac.h>
 #include <esp_netif.h>
 #include <lwip/etharp.h>
@@ -121,11 +121,14 @@ namespace DpcNet {
             if (eth_netif() && esp_netif_get_ip_info(eth_netif(), &i) == ESP_OK) {
                 a.ip = i.ip.addr, a.mask = i.netmask.addr, a.gw = i.gw.addr;
             }
-        } else if (WiFi.getMode() == WIFI_STA || WiFi.getMode() == WIFI_AP_STA) {
+        }
+#ifndef DPC_WIRED_ONLY
+        else if (WiFi.getMode() == WIFI_STA || WiFi.getMode() == WIFI_AP_STA) {
             a.ip = (uint32_t)WiFi.localIP(), a.mask = (uint32_t)WiFi.subnetMask(), a.gw = (uint32_t)WiFi.gatewayIP();
         } else if (WiFi.getMode() == WIFI_AP) {
             a.ip = (uint32_t)WiFi.softAPIP(), a.mask = 0x00ffffff;
         }
+#endif
         return a;
     }
 
@@ -380,7 +383,7 @@ namespace DpcNet {
     }
 
     static std::string host() {
-        const char* h = WiFi.getHostname();  // Network.setHostname() for Ethernet too (EthConfig)
+        const char* h = net_hostname();  // set by EthConfig or WifiConfig
         return std::string(h && *h ? h : "dpc") + ".local";  // the default hostname (NetSettings.cpp)
     }
 

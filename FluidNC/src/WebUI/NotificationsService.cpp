@@ -18,8 +18,13 @@
 
 #include "Machine/MachineConfig.h"
 
-#include <WiFi.h>
-#include <WiFiClientSecure.h>
+#include "NetLib.h"
+#ifdef DPC_WIRED_ONLY
+#    include <NetworkClientSecure.h>
+typedef NetworkClientSecure WiFiClientSecure;
+#else
+#    include <WiFiClientSecure.h>
+#endif
 #include "Driver/watchdog.h"  // WatchdogSuspend
 // #include <base64.h>
 #include <libb64/cencode.h>
@@ -539,7 +544,11 @@ namespace WebUI {
         bool res = true;
         // Must be a client on a real network: WiFi STA or wired Ethernet.
         // AP-only WiFi has no upstream route for notifications.
+#ifdef DPC_WIRED_ONLY
+        if (!networkEnabled()) {
+#else
         if (networkType() == NetworkTypeEthernet ? !networkEnabled() : WiFi.getMode() != WIFI_STA) {
+#endif
             res = false;
         }
         if (!res) {

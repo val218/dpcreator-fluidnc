@@ -1,12 +1,17 @@
 # W5500 Ethernet on FluidNC 4.1.1 (ESP32-S3)
 
 This branch (`fluidnc-4.1.1-w5500`) is stock FluidNC v4.1.1 plus fixes so that
-everything works when the network is Ethernet instead of WiFi:
+everything works over Ethernet. **It has no Wi-Fi** (since 4.1.1-dpc.1): no
+Wi-Fi, ESP-NOW or Bluetooth code is in the firmware, so the module's radio is
+never switched on. For a phone or tablet: controller by cable to the router,
+phone on the same network.
+
+What was changed for Ethernet:
 
 - WebUI / ESP800 / ESP111 report the Ethernet IP (was `0.0.0.0`)
-- hostname (`fluidnc`) is used for DHCP, mDNS, OTA and ESP800
-- mDNS (`http://fluidnc.local`), OTA and notifications start on Ethernet
-- `$Ethernet/Setup=IP=... MSK=... GW=...` and `$Sta/Setup=...` parse correctly
+- hostname (`dpc`) is used for DHCP, mDNS and ESP800
+- mDNS (`http://dpc.local`) and notifications start on Ethernet
+- `$Ethernet/Setup=IP=... MSK=... GW=...` parses correctly
 
 plus dpCREATOR additions:
 
@@ -79,16 +84,14 @@ alarm again until the button is released.
 A **fresh install** (`merged-flash.bin`, or after erasing settings) already
 starts with Ethernet on and DHCP, using the dpCREATOR config: plug in the
 cable and look up the IP in `$Ethernet/Status` or your router. The commands
-below are only needed to change that, or on a board that was set to WiFi.
+below are only needed to change that.
 
-Send these over USB (serial console), one line at a time. `config.yaml` must
-contain the `ethernet:` section (see [section 3](#3-configyaml)), or the W5500
-won't start.
+Send these over USB (serial console), one line at a time. `config.yaml` should
+contain the `ethernet:` section (see [section 3](#3-configyaml)).
 
 **Automatic IP (DHCP):**
 
 ```
-$network/type=Ethernet
 $Ethernet/IPMode=DHCP
 $bye
 ```
@@ -97,7 +100,6 @@ $bye
 changes; use a free address in your own LAN):
 
 ```
-$network/type=Ethernet
 $Ethernet/IPMode=Static
 $Ethernet/IP=192.168.10.50
 $Ethernet/Netmask=255.255.255.0
@@ -115,15 +117,18 @@ $Startup/Show
 Look for `Ethernet link up` and `Ethernet IP is 192.168.10.x`, then
 `ping 192.168.10.x` from the PC and open `http://192.168.10.x` in a browser.
 
-WiFi is off after this. To go back: `$network/type=WiFi`, then `$bye` (over USB).
+**A board that used Wi-Fi before this version** comes back on the network cable
+after the update. Connect the cable first. The saved Wi-Fi names and passwords
+are erased at the first start.
 
-If `config.yaml` has no `ethernet:` section (for example after flashing a
-default config), the board uses WiFi instead even with `$network/type=Ethernet`
-(`[MSG:WARN: ... using WiFi so the board stays reachable]`): your saved WiFi
-network. Its own access point (`http://192.168.0.1`) only starts if you have
-set an AP password (`$AP/Password`, section 17); otherwise connect over USB
-(dpcreator.eu → Flash Firmware → USB terminal) to put the right config.yaml back. Ethernet comes back by itself once
-the config has the `ethernet:` section.
+If `config.yaml` has no usable `ethernet:` section (it is missing, has no
+`cs_pin`, the file is empty or damaged, or the board runs on the default config
+after a crash loop), the network starts on the W5500's own pins: CS 14, INT 9,
+SCK 12, MOSI 11, MISO 13 (`[MSG:WARN: config.yaml has no usable ethernet:
+section. Network started on the board's own pins ...]`). The WebUI opens, with
+the login, and the right config.yaml can be put back. Two exceptions: another
+part of the config uses one of these pins, or the board crashed 6 times in a
+row. Then use the USB port.
 
 ---
 
@@ -133,7 +138,7 @@ the config has the `ethernet:` section.
 1. [Get the firmware](#1-get-the-firmware)
 2. [Wiring](#2-wiring)
 3. [config.yaml](#3-configyaml)
-4. [Switch FluidNC to Ethernet](#4-switch-fluidnc-to-ethernet)
+4. [The network](#4-the-network)
 5. [Connect gSender over Ethernet](#5-connect-gsender-over-ethernet)
 6. [SD card as a network drive (Windows)](#6-sd-card-as-a-network-drive-windows)
 7. [Pendant connection status](#7-pendant-connection-status)
@@ -231,9 +236,9 @@ Upload it (WebUI file manager or `$LocalFS`), then reboot with `$bye`.
 
 ---
 
-## 4. Switch FluidNC to Ethernet
+## 4. The network
 
-Optional first test, while still on WiFi — brings up only the W5500:
+Optional test — brings up only the W5500:
 
 ```
 $Ethernet/Init
@@ -242,14 +247,7 @@ $Ethernet/Status
 
 Expect `Ethernet PHY init succeeded` and `Link: Up` with a cable plugged in.
 
-Switch the network to Ethernet:
-
-```
-$network/type=Ethernet
-$bye
-```
-
-WiFi (including the AP) is off after this. To go back: `$network/type=WiFi` over USB, then `$bye`.
+Ethernet is the only network, there is nothing to switch.
 
 ### DHCP (default)
 
@@ -996,7 +994,7 @@ for the laser: use set-up 1.
 - `Laser:` spindles are in laser mode: M4 power follows the speed, as in stock
   FluidNC.
 
-## 17. Network security: login, Wi-Fi, updates
+## 17. Network security: login, no Wi-Fi, updates
 
 **Login.** The controller has one admin password, chosen by you; there is no
 default password.
@@ -1035,11 +1033,11 @@ it, so the login screen can show. The pendant (cable) and USB don't use it.
 - The password is stored as a salted, iterated SHA-256 in NVS, never in plain
   text, and never kept in the crash report's command list.
 
-**Wi-Fi.** `$WiFi/Mode` is `STA` by default: join your network, nothing else.
-The board's own access point (`AP`, or `STA>AP` when your network can't be
-reached) only starts once you have set its password, `$AP/Password=...`
-(8 characters or more). There is no default AP password, and the board never
-opens an access point without one.
+**Wi-Fi.** There is none, so there is no access point to protect either.
+`$WiFi/...`, `$Sta/...`, `$AP/...` and `$Network/Type=WiFi` answer with an error
+and `This controller has no Wi-Fi: connect it with a network cable`.
+How this is checked: `tools/no_radio_check.py` looks into every built file; its
+result is in the release (`no-radio-check.txt`).
 
 **Firmware updates** come from the dpCREATOR WebUI's **System update** window
 (the WebUI downloads the build from dpcreator.eu and gives it to the board), or
@@ -1472,7 +1470,7 @@ $Spindle                selected spindle (router / laser) and its offset
 $Ethernet/Status        link, IP, mask, gateway, MAC
 $Ethernet/Setup         show static IP settings
 $Ethernet/Init          bring up the W5500 manually (test)
-$network/type           WiFi | Ethernet
+$network/type           Ethernet (the only value)
 $Telnet/Port            Telnet (gSender) port
 [ESP800]json=yes        WebSocketIP should be the Ethernet IP
 ```

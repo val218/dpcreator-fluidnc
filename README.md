@@ -10,11 +10,11 @@ Full guide: **[W5500_ETHERNET.md](W5500_ETHERNET.md)** · Download:
 [latest release](https://github.com/val218/dpcreator-fluidnc/releases/tag/w5500-latest)
 
 > - **[Quick start: turn on Ethernet](W5500_ETHERNET.md#quick-start-turn-on-ethernet)**
-> - [Get the firmware](W5500_ETHERNET.md#1-get-the-firmware) · [Wiring](W5500_ETHERNET.md#2-wiring) · [config.yaml](W5500_ETHERNET.md#3-configyaml) · [Ethernet setup](W5500_ETHERNET.md#4-switch-fluidnc-to-ethernet)
+> - [Get the firmware](W5500_ETHERNET.md#1-get-the-firmware) · [Wiring](W5500_ETHERNET.md#2-wiring) · [config.yaml](W5500_ETHERNET.md#3-configyaml) · [Ethernet setup](W5500_ETHERNET.md#4-the-network)
 > - [Connect gSender over Ethernet](W5500_ETHERNET.md#5-connect-gsender-over-ethernet)
 > - [SD card as a network drive + automatic pendant .viz](W5500_ETHERNET.md#6-sd-card-as-a-network-drive-windows)
 > - [Pendant connection status](W5500_ETHERNET.md#7-pendant-connection-status)
-> - [Job preview on the pendant: Prepare → Run](W5500_ETHERNET.md#8-job-preview-on-the-tabui-pendant) · [Job recovery](W5500_ETHERNET.md#9-job-recovery) · [Live Z adjust](W5500_ETHERNET.md#10-live-z-adjust) · [Handwheel rewind](W5500_ETHERNET.md#11-handwheel-rewind) · [Macros](W5500_ETHERNET.md#12-macros) · [Offsets & tools](W5500_ETHERNET.md#13-work-offsets-and-tools) · [G-code view & history](W5500_ETHERNET.md#14-g-code-view-run-from-line-job-history) · [Network security & login](W5500_ETHERNET.md#17-network-security-login-wi-fi-updates) · [Inputs, outputs & Modbus I/O](W5500_ETHERNET.md#18-inputs-outputs-and-modbus-io-dpcreator-motion) · [Camera crosshair](W5500_ETHERNET.md#19-camera-crosshair-ip--esp32-camera-on-the-head) · [Troubleshooting](W5500_ETHERNET.md#20-troubleshooting)
+> - [Job preview on the pendant: Prepare → Run](W5500_ETHERNET.md#8-job-preview-on-the-tabui-pendant) · [Job recovery](W5500_ETHERNET.md#9-job-recovery) · [Live Z adjust](W5500_ETHERNET.md#10-live-z-adjust) · [Handwheel rewind](W5500_ETHERNET.md#11-handwheel-rewind) · [Macros](W5500_ETHERNET.md#12-macros) · [Offsets & tools](W5500_ETHERNET.md#13-work-offsets-and-tools) · [G-code view & history](W5500_ETHERNET.md#14-g-code-view-run-from-line-job-history) · [Network security & login](W5500_ETHERNET.md#17-network-security-login-no-wi-fi-updates) · [Inputs, outputs & Modbus I/O](W5500_ETHERNET.md#18-inputs-outputs-and-modbus-io-dpcreator-motion) · [Camera crosshair](W5500_ETHERNET.md#19-camera-crosshair-ip--esp32-camera-on-the-head) · [Troubleshooting](W5500_ETHERNET.md#20-troubleshooting)
 > - The **dpCREATOR WebUI** (3D view, job recovery, Z adjust, history) is a separate product: install it on the board from [dpcreator.eu](https://dpcreator.eu/). This firmware ships with the stock FluidNC WebUI and works with any FluidNC sender. `$Board/ID` reports the board's chip ID.
 
 ## What this firmware adds to FluidNC 4.1.1
@@ -35,7 +35,7 @@ them also work from any sender or the console.
 | SD card as a network drive | Map the SD card as a drive on your PC; pendant previews are built for every G-code file copied onto it | WebDAV at `/sd` | [6](W5500_ETHERNET.md#6-sd-card-as-a-network-drive-windows) |
 | Crash diagnostics | The crash backtrace survives the restart; a watchdog reset names the stuck task and its call stack; the last commands are kept; one crash no longer drops your `config.yaml` (only 3 in a row do) | `$Crash`, `$Crash/Clear`, `$Crash/TestWatchdog` | [15](W5500_ETHERNET.md#20-troubleshooting) |
 | Octal PSRAM | The 8 MB octal PSRAM of N8R8 / N16R8 modules is used; stock S3 builds leave it off | – | – |
-| W5500 Ethernet | Wired network, with the IP, hostname, mDNS and OTA working on Ethernet | `$Ethernet/Setup=` | [Quick start](W5500_ETHERNET.md#quick-start-turn-on-ethernet) |
+| W5500 Ethernet | Wired network, with the IP, hostname and mDNS working on Ethernet | `$Ethernet/Setup=` | [Quick start](W5500_ETHERNET.md#quick-start-turn-on-ethernet) |
 | Laser previews | Laser jobs carry their power in the toolpath preview: the pendant and the WebUI show the burn and the laser power | – | [8](W5500_ETHERNET.md#laser-jobs) |
 | Router and laser | A laser (or knife) next to the router selected by its own tool number (`tools: 2`), its offset from the router applied while it is selected (`offset_mm:`), so one work zero serves both | `M6 T<n>`, `$Spindle` | [16](W5500_ETHERNET.md#16-router-and-laser-on-one-machine) |
 | Homing state | Which axes homed since power-up, for the WebUI's *Not homed* chip and machine-position checks | `$Homed` | [15](W5500_ETHERNET.md#15-webui-position-3d-view-laser) |
@@ -50,18 +50,20 @@ transfers that overran the pendant.
 ## Compatible boards
 
 The firmware needs an **ESP32-S3 with 8 MB or more of flash** and, for the
-pendant, a free UART (TX/RX) plus one input for its E-stop line. WiFi is
-enough; Ethernet (W5500) is optional. Each board needs its own `config.yaml`
+pendant, a free UART (TX/RX) plus one input for its E-stop line. The network is
+a **W5500 Ethernet chip on the same SPI bus as the SD card**: since 4.1.1-dpc.1
+these files have no Wi-Fi. On a board without a W5500 only USB and the pendant
+work. Each board needs its own `config.yaml`
 with its pins. Only the dpCREATOR boards are tested; the rest is from the
 makers' published specs.
 
 | Board | Module | Runs this build | Notes |
 | --- | --- | --- | --- |
 | dpCREATOR R2 / R3 | ESP32-S3-WROOM-1-N16R8 | Yes, tested | Reference board: CNC I/O, W5500, SD, pendant port |
-| ESP32-S3-DevKitC-1 N8R8 / N16R8 and clones | N8R8 / N16R8 | Yes | Bare dev board: add drivers, inputs, SD. GPIO 35-37 belong to the PSRAM |
+| ESP32-S3-DevKitC-1 N8R8 / N16R8 and clones | N8R8 / N16R8 | Yes | Bare dev board: add a W5500 module, drivers, inputs, SD. GPIO 35-37 belong to the PSRAM |
 | [PiBot V5.77](https://www.tindie.com/products/pibot/pibot-v577-carrier-esp32-s3-62-axis-cnc/) / [V5.88](https://www.tindie.com/products/pibot/pibot-v588-ultra-esp32-s3-61-axis-cnc/) | plug-in ESP32-S3 module | Yes, with an N8R8 / N16R8 module | 6-8 axes for external drivers, microSD |
-| [Waveshare ESP32-S3-ETH](https://www.waveshare.com/wiki/ESP32-S3-ETH) | ESP32-S3R8, 16 MB flash | Yes, over WiFi | Its SD card and W5500 use separate SPI pins; this firmware expects them on one bus, so Ethernet needs a change |
-| [LilyGO T-ETH-Lite S3](https://wiki.lilygo.cc/products/t-eth-series/t-eth-lite-s3/) | 16 MB flash, 8 MB octal PSRAM | Yes, over WiFi | Check its SD / W5500 pins for the same reason |
+| [Waveshare ESP32-S3-ETH](https://www.waveshare.com/wiki/ESP32-S3-ETH) | ESP32-S3R8, 16 MB flash | USB only | Its SD card and W5500 use separate SPI pins; this firmware expects them on one bus, so Ethernet needs a change |
+| [LilyGO T-ETH-Lite S3](https://wiki.lilygo.cc/products/t-eth-series/t-eth-lite-s3/) | 16 MB flash, 8 MB octal PSRAM | Not tested | Check its SD / W5500 pins for the same reason |
 | [Doberman](https://www.elecrow.com/doberman-esp32-s3-8-axis-cnc-controller.html) | ESP32-S3-WROOM-1U-N8R8 | Not yet | Its I/O uses pins the octal PSRAM needs: needs a build without octal PSRAM (planned) |
 | ESP32-S3 with quad PSRAM (N8R2, N16R2) or none (N8, N16) | | Runs, without PSRAM | Works on internal RAM only, with less headroom; a quad-PSRAM build is planned |
 | ESP32-S3 with 4 MB flash (N4, N4R2) | | No | The firmware and file system need 8 MB |
@@ -96,7 +98,7 @@ The intent is to maintain as much Grbl compatibility as possible. It is 100% com
 
 ## WebUI
 
-FluidNC includes a built-in browser-based Web UI (Esp32_WebUI) so you control the machine from a PC, phone, or tablet on the same Wifi network.
+FluidNC includes a built-in browser-based Web UI (Esp32_WebUI) so you control the machine from a PC, phone, or tablet on the same network.
 
 ## Wiki
 

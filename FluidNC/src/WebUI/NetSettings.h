@@ -9,6 +9,7 @@
 
 #include "Settings.h"
 #include <string>
+#include <string_view>
 
 namespace WebUI {
     // Selects which network module actually brings up an interface.
@@ -34,6 +35,11 @@ namespace WebUI {
     // address / active connection. For logic that cares about live
     // connectivity, not just "the interface is configured on."
     bool networkConnected();
+
+#ifdef DPC_WIRED_ONLY
+    void log_no_wifi();
+    bool is_wifi_command(std::string_view name);
+#endif
 
     // Hostname is meaningful regardless of which interface is active, so
     // it is shared rather than duplicated as e.g. Ethernet/Hostname.

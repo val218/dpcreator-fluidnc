@@ -27,7 +27,7 @@
 #include "Driver/fluidnc_mdns.h"
 #include "NetSettings.h"
 
-#include <WiFi.h>
+#include "NetLib.h"
 // #include <StreamString.h>
 #ifdef HAVE_UPDATE
 #    include <Update.h>
@@ -1108,10 +1108,12 @@ namespace WebUI {
             return;
         }
 
+#ifndef DPC_WIRED_ONLY
         if (WiFi.getMode() == WIFI_AP) {
             sendCaptivePortal(request);
             return;
         }
+#endif
 
         // This lets the user customize the not-found page by
         // putting a "404.htm" file on the local filesystem
@@ -1137,7 +1139,7 @@ namespace WebUI {
             request->send(503, "text/plain", "Try again when not moving\n");
             return;
         }
-#if !HOSTED
+#if !HOSTED && !defined(DPC_WIRED_ONLY)
         // A WiFi AP scan is slow; run it asynchronously so it does not stall
         // the command task or trip the connection watchdog.  The response is
         // sent later from poll() -> pollAsyncWifiScan().
@@ -2131,7 +2133,7 @@ namespace WebUI {
 
     void WebUI_Server::poll() {
         static uint32_t start_time = millis();
-#if !HOSTED
+#if !HOSTED && !defined(DPC_WIRED_ONLY)
         pollAsyncWifiScan();
 #endif
 #ifdef HAVE_DNS

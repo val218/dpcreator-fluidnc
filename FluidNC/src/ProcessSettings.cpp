@@ -65,6 +65,7 @@
 
 #include "FluidPath.h"
 #include "HashFS.h"
+#include "WebUI/NetSettings.h"  // is_wifi_command()
 #ifdef HEAPDIFF
 #    include "HeapDiff.h"
 #endif
@@ -1427,6 +1428,11 @@ Error do_command_or_setting(std::string_view key, std::string_view value, Authen
             return Error::Ok;
         }
     }
+#ifdef DPC_WIRED_ONLY
+    if (WebUI::is_wifi_command(key)) {
+        WebUI::log_no_wifi();
+    }
+#endif
     return Error::InvalidStatement;
 }
 

@@ -11,7 +11,7 @@
 #include <array>
 #include <atomic>
 #include <cstdint>
-#include <WiFi.h>
+#include "NetLib.h"
 #include <string>
 
 namespace WebUI {

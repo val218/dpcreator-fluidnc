@@ -6,7 +6,7 @@
 #include "DpcAuth.h"
 #include "TelnetServer.h"
 
-#include <WiFi.h>
+#include "NetLib.h"
 
 #if defined(ESP32)
 // arduino-esp32's NetworkClient never overrides Print::availableForWrite() --
