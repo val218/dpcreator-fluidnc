@@ -33,6 +33,7 @@
 #    include "Driver/ram_guard.h"
 #endif
 
+#include <algorithm>
 #include <cstdio>
 #if __has_include(<esp_attr.h>)
 #    include <esp_attr.h>  // RTC_NOINIT_ATTR
@@ -246,8 +247,14 @@ namespace Machine {
         std::sort(spindles.begin(), spindles.end(), [](Spindles::Spindle* s1, Spindles::Spindle* s2) { return s1->_tool < s2->_tool; });
 
         // Precaution in case the full spindle initialization does not happen
-        // due to a configuration error
-        spindle = spindles[0];
+        // due to a configuration error. Only at the start: this also runs after
+        // every "$/...=" while the machine is on (WebUI Tuning), and it then
+        // selected the first spindle behind the back of the g-code parser: the
+        // tool and its length stayed, but M3 started the other spindle.
+        // (Bench soaks, Dec 2026: ToolIn of the VFD went from 0 to 2, T-r3-021.)
+        if (std::find(spindles.begin(), spindles.end(), spindle) == spindles.end()) {
+            spindle = spindles[0];
+        }
 
         int32_t last_tool = -1;
         for (auto s : Spindles::SpindleFactory::objects()) {

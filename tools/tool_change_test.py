@@ -1407,6 +1407,26 @@ def t_park():
     m.done()
 
 
+def t_setting():
+    """A setting changed while the machine is on keeps the selected spindle"""
+    m = M("setting", LASER + ROUTER, start=False)
+    m.on()
+    for tool, name in ((1, "Relay"), (0, "Laser"), (1, "Relay")):
+        m.cmd("M61 Q%d" % tool)
+        m.idle()
+        m.cmd("$/axes/x/max_rate_mm_per_min=%d" % (8000 + tool))
+        n = len(m.lines)
+        m.cmd("$Spindle")
+        r = m.seen("MSG:Spindle:", 3, n)
+        check(r and ":%s:" % name in str(r), "T%d: still the %s after a setting: %s" % (tool, name, r))
+    n = len(m.lines)
+    m.cmd("$Tools/List")
+    m.seen("ToolEnd", 3, n)
+    r = [l for l in m.lines[n:] if "ToolIn" in l]
+    check(any("Laser:0" in l for l in r) and any("Relay:1" in l for l in r), "every spindle has its own tool: %s" % r)
+    m.done()
+
+
 for name, f in list(globals().items()):
     if name.startswith("t_") and (not only or name == "t_" + only):
         print("--- %s: %s" % (name[2:], f.__doc__), flush=True)
