@@ -6,6 +6,7 @@
 Shows that the start-up reaches the Ethernet chip's own pins and does not crash.
 There is no W5500 in the emulator: no connection is tested here, that needs a board.
 """
+import os
 import re
 import subprocess
 import sys
@@ -31,7 +32,7 @@ def section_out(yaml, name):
     return "".join(out)
 
 
-def run(qemu, flash, title, config, seconds=45):
+def run(qemu, flash, title, config, seconds=40):
     data = bytearray(flash)
     data += b"\xff" * (16 * 1024 * 1024 - len(data))
     if config is not None:
@@ -44,12 +45,15 @@ def run(qemu, flash, title, config, seconds=45):
         open(d + "/flash.bin", "wb").write(data)
         log = open(d + "/log", "wb")
         p = subprocess.Popen([qemu, "-nographic", "-machine", "esp32s3", "-m", "8M", "-drive", f"file={d}/flash.bin,if=mtd,format=raw",
-                              "-global", "driver=ssi_psram,property=is_octal,value=true", "-serial", "stdio", "-monitor", "none"],
+                              "-global", "driver=ssi_psram,property=is_octal,value=true", "-serial", f"file:{d}/uart0", "-serial", f"file:{d}/uart1", "-serial", f"file:{d}/uart2", "-monitor", "none", "-d", "guest_errors,unimp", "-D", f"{d}/qemu"],
                              stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
         time.sleep(seconds)
         p.kill()
         p.wait()
-        text = open(d + "/log", "rb").read().decode("latin1")
+        rd = lambda n: open(f"{d}/{n}", "rb").read().decode("latin1") if os.path.exists(f"{d}/{n}") else ""
+        print("  sizes:", {n: len(rd(n)) for n in ("log", "uart0", "uart1", "uart2", "qemu")})
+        print("\n".join("  qemu: " + x[:160] for x in rd("qemu").splitlines()[:15]))
+        text = rd("log") + rd("uart0") + rd("uart1") + rd("uart2")
     print(f"== {title}")
     lines = [x.strip() for x in text.splitlines()]
     for x in [x for x in lines if KEEP.search(x)][:60]:

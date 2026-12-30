@@ -33,5 +33,12 @@ jobs:
           tar xf qemu-xtensa-*.tar.xz && cd ..
           gh release download signed-updates-test -p r3-16m-merged-flash.bin -p version.txt
           cat version.txt
+      - name: octal probe (which options give output)
+        run: |
+          cp r3-16m-merged-flash.bin f.bin; truncate -s 16M f.bin; xxd f.bin | head -3; Q=qemu/qemu/bin/qemu-system-xtensa; $Q --version | head -1
+          for o in "-m 8M -global driver=ssi_psram,property=is_octal,value=true" "-m 8M" ""; do
+            echo "== options: $o"; cp f.bin g.bin
+            timeout 20 $Q -nographic -machine esp32s3 $o -drive file=g.bin,if=mtd,format=raw -no-reboot 2>&1 < /dev/null | head -c 3000 || true; echo
+          done
       - name: Start it with each config
         run: python3 tools/qemu_boot.py qemu/qemu/bin/qemu-system-xtensa r3-16m-merged-flash.bin example_configs/dpcreator_r3_1_w5500.yaml
