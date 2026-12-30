@@ -6,7 +6,7 @@
 # hex("host-test"); the real ECDSA check runs on the board.
 #
 #   python3 tools/dpc_update_test.py .pio/build/linux_x86_64/program <empty dir>
-import hashlib, http.client as httplib, io, json, os, subprocess, sys, tarfile, time, urllib.parse
+import hashlib, http.client as httplib, io, json, os, re, subprocess, sys, tarfile, time, urllib.parse
 
 prog, d = os.path.abspath(sys.argv[1]), os.path.abspath(sys.argv[2])
 PORT = 18081
@@ -96,6 +96,36 @@ try:
     check(st == 200 and json.loads(data) == prefs, "a refused save keeps the old settings", data)
     st, data, _ = http("GET", "/dpc/update", None, ck)
     check(st == 200 and b'"how"' in data, "GET /dpc/update still answers", data)
+    # ---- versions (DPC-UP/1 sections 5 and 9). The host has no program slot: a
+    # version that passes ends with "USB only on this board"
+    FW = re.search(r'define DPC_FW_VERSION "([^"]+)"', open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "../FluidNC/src/DpcoreVersion.h")).read()).group(1)
+    base_v, n = FW.split("-dpc.")
+    check(inv["r3"]["fw"] == FW and "build" in inv["r3"], "inventory: fw is a DPC-UP version", inv.get("r3"))
+    st, out = cmd(ck, "$DPC/Firmware/Info")
+    check(" fw=%s " % FW in out, "$DPC/Firmware/Info: the same version", out)
+    def update(ver):
+        body, ct = multipart({}, "firmware.bin", b"\xe9" + os.urandom(3000))
+        q = {"target": "host", "size": 3001, "sig": GOOD, "hw": inv["r3"]["hw"]}
+        if ver is not None:
+            q["ver"] = ver
+        st, data, _ = http("POST", "/dpc/update?" + urllib.parse.urlencode(q), body, ck, ct)
+        return st, data.decode()
+    NEWER = [FW, base_v + "-dpc.%d" % (int(n) + 1), base_v + "-dpc.1000", "99.0.0"]
+    OLDER = [base_v, base_v + "-dpc.0", "4.1.0", "4.0.9-dpc.99", "1.0.0"]
+    for v in NEWER:
+        st, out = update(v)
+        check(st == 400 and "USB only" in out, "update: %s over %s accepted" % (v, FW), out)
+    for v in OLDER:
+        st, out = update(v)
+        check(st == 400 and "DOWNGRADE_REFUSED" in out, "update: %s over %s refused" % (v, FW), out)
+    for v in [None, "", "v4.1.1", "4.1", "4.1.1-rc1", "4.1.1-dpc.", "4.1.1-dpc.9x", "4.1.1-dpc.9 ", "9" * 40]:
+        st, out = update(v)
+        check(st == 400 and "version missing or not valid" in out, "update: version %r refused" % v, out)
+    st, out = cmd(ck, "$DPC/Service/AllowDowngrade")
+    check("Only over USB" in out, "AllowDowngrade refused over the network", out)
+    st, out = update(OLDER[0])
+    check("DOWNGRADE_REFUSED" in out, "... and changes nothing", out)
+
     os.makedirs(d + "/native_sd/.dpc", exist_ok=True)
     open(d + "/native_sd/.dpc/commissioned.json", "w").write("{}")
     st, data, _ = http("GET", "/dpc/inventory", None, ck)
@@ -174,6 +204,9 @@ try:
     check(not os.path.exists(LFS + "/webui.new"), "/webui.new removed")
     st, data, _ = http("GET", "/dpc/inventory", None, ck)
     check(json.loads(data).get("webui") == "2.3.0", "inventory: webui version", data)
+    st, data = webui(tar({"index.html.gz": b"OLDER"}), version="2.2.9")
+    check(st == 400 and b"DOWNGRADE_REFUSED" in data and open(LFS + "/index.html.gz", "rb").read() == b"NEW-INDEX" * 3000 and
+          not os.path.exists(LFS + "/webui.new"), "an older WebUI package refused, nothing changed", data)
     st, data = webui(tar({"../x.txt": b"x"}))
     check(st == 400 and b"not allowed" in data and not os.path.exists(d + "/x.txt"), "path outside refused", data)
     st, data = webui(b"not a tar" * 100)
@@ -184,6 +217,20 @@ try:
     check(json.loads(data).get("webui") == "-", "rollback: version back", data)
     st, out = cmd(ck, "$DPC/WebUI/Rollback")
     check("nothing to go back to" in out, "second rollback: nothing left", out)
+
+    # ---- the exception, at the machine: until the next start
+    p.stdin.write(b"$DPC/Service/AllowDowngrade\n")
+    p.stdin.flush()
+    time.sleep(1)
+    st, out = update(OLDER[0])
+    check("USB only on this board" in out, "after AllowDowngrade at the terminal: an older version accepted", out)
+    st, out = update("v4.1.1")
+    check("not valid" in out, "... but not something that is no version", out)
+    p.kill()
+    p.wait()
+    p = start()
+    st, out = update(OLDER[0])
+    check("DOWNGRADE_REFUSED" in out, "refused again after a restart", out)
 finally:
     p.kill()
     p.wait()

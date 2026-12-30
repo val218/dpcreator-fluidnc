@@ -278,7 +278,6 @@ namespace DpcUpdate {
         uint8_t sha[32];
         w->h.finish(sha);
         std::string want, sig;
-        uint32_t    v[4];
         if (!hw.empty() && hw != DPC_WEBUI_HW) {
             err = "this package is for " + hw + ", this board takes " DPC_WEBUI_HW;
         } else if (w->left || w->f) {
@@ -287,8 +286,8 @@ namespace DpcUpdate {
             err = "no files in the .tar";
         } else if (!DpcUp::unhex(sha256hex, want) || want.size() != 32 || memcmp(want.data(), sha, 32)) {
             err = "sha256 does not match the file";
-        } else if (!DpcUp::parseVersion(version.c_str(), v)) {
-            err = "version missing or not valid";
+        } else if (!FwUpdate::version_ok(version, webuiVersion(), err)) {
+            // err says why: not a version, or older than the installed one
         } else if (!decodeSig(sigText, sig) || !sigOk(0, DPC_WEBUI_HW, sha, version, sig)) {
             err = "not signed by dpCREATOR";
         }

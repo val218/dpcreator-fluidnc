@@ -4,7 +4,7 @@ on:
   push:
     # bt-decode: a copy of a released commit plus .github/backtrace.txt, to
     # decode a crash backtrace against that build (see the Decode step)
-    branches: [ fluidnc-4.1.1-w5500, bt-decode, flash16m, sd-absent, ram-web, spindle-isr, jobwait-progress, sd-lowram, rc1-ram, rc1-next, rc1-tools, r3-files, mpg-state ]
+    branches: [ fluidnc-4.1.1-w5500, bt-decode, flash16m, sd-absent, ram-web, spindle-isr, jobwait-progress, sd-lowram, rc1-ram, rc1-next, rc1-tools, r3-files, mpg-state, signed-updates ]
   workflow_dispatch:
     inputs:
       backtrace:
@@ -167,7 +167,8 @@ jobs:
           ls -l ../out/camera-*
 
       # Network updates (System update in the WebUI) take only signed files:
-      # firmware.bin.sig = ECDSA P-256 / SHA-256, hex (tools/fw_sign.sh). The
+      # <file>.sig = DPC-UP/1 section 5, hex: device type, hw, file hash and
+      # version signed together (tools/dpc_sign.py). The
       # key is the secret DPC_FW_SIGN_KEY; without it no .sig is published and
       # the WebUI offers USB only.
       - name: Sign firmware for network updates
@@ -176,11 +177,12 @@ jobs:
         run: |
           if [ -z "$KEY" ]; then echo "::notice title=Signing::no DPC_FW_SIGN_KEY secret: no firmware.bin.sig"; exit 0; fi
           umask 077; printf '%s\n' "$KEY" > "$RUNNER_TEMP/k.pem"
-          tools/fw_sign.sh "$RUNNER_TEMP/k.pem" out/firmware.bin
-          if [ -f out/r3-16m-firmware.bin ]; then tools/fw_sign.sh "$RUNNER_TEMP/k.pem" out/r3-16m-firmware.bin; fi
-          if [ -f out/r3-16m-diag-firmware.bin ]; then tools/fw_sign.sh "$RUNNER_TEMP/k.pem" out/r3-16m-diag-firmware.bin; fi
-          rm -f "$RUNNER_TEMP/k.pem"
-          sha256sum out/firmware.bin | cut -d' ' -f1 > out/firmware.bin.sha256
+          trap 'rm -f "$RUNNER_TEMP/k.pem"' EXIT
+          # --test-set: signatures the R3 must refuse, for the board test of T-r3-025
+          SET=""; if [ "$GITHUB_REF" = refs/heads/signed-updates ]; then SET=--test-set; fi
+          for f in firmware r3-16m-firmware r3-16m-diag-firmware; do
+            if [ -f out/$f.bin ]; then python3 tools/dpc_sign.py $SET "$RUNNER_TEMP/k.pem" out/$f.bin; fi
+          done
 
       # What the step interrupt can reach outside IRAM (runs from the flash
       # cache: slow on a miss, a crash while the cache is off). Information only.
@@ -339,6 +341,18 @@ jobs:
           gh release create mpg-state-test out/* --prerelease --target "$GITHUB_SHA" \
             --title "TEST R3 mpg-state ($SHORT, api 16) - not for customers" \
             --notes "The soaked r3-files e71028f plus: wireless pendant receiver on UART1, Pendant/Type setting, no ESP-NOW (Wi-Fi unchanged). Flash the SmartTabUI 1.0.1 (pendant-wired-test) first. R3: r3-16m-firmware.bin at 0x10000 over USB (keeps config.yaml and settings)."
+
+      - name: TEMP publish test build "signed-updates-test"
+        if: github.ref == 'refs/heads/signed-updates' && hashFiles('.github/backtrace.txt') == ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          SHORT=$(git rev-parse --short HEAD)
+          echo "$SHORT $(git log -1 --format=%s)" > out/version.txt
+          gh release delete signed-updates-test -y --cleanup-tag || true
+          gh release create signed-updates-test out/* --prerelease --target "$GITHUB_SHA" \
+            --title "TEST R3 signed-updates ($SHORT, api 19) - not for customers" \
+            --notes "mpg-state 866cce35 plus T-r3-025: network updates only in the DPC-UP/1 signature form, older versions refused (exception over USB: \$DPC/Service/AllowDowngrade), the R3 reports its version as 4.1.1-dpc.N. R3: r3-16m-firmware.bin at 0x10000 over USB (keeps config.yaml and settings)."
 
       - name: TEMP publish test build "r3-files-test"
         if: github.ref == 'refs/heads/r3-files' && hashFiles('.github/backtrace.txt') == ''

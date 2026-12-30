@@ -33,7 +33,7 @@
 #include "Machine/MachineConfig.h"
 #include "Module.h"
 #include "PendantLink.h"
-#include "Report.h"  // git_info
+#include "DpcoreVersion.h"  // DPC_FW_VERSION
 #include "Settings.h"
 #include "System.h"  // state_name
 #include "UartChannel.h"
@@ -384,11 +384,7 @@ namespace DpcNet {
         return std::string(h && *h ? h : "dpc") + ".local";  // the default hostname (NetSettings.cpp)
     }
 
-    static std::string fw_version() {
-        std::string v = git_info;
-        size_t      sp = v.find(' ');
-        return sp == std::string::npos ? v : v.substr(0, sp);
-    }
+    static std::string fw_version() { return DPC_FW_VERSION; }  // DPC-UP/1 section 9
 
     static std::string net_line() {
         Addr a = current();

@@ -1078,9 +1078,17 @@ already contains it.
 
 **Signing key:** `tools/fw_key.sh <folder outside the repo>` makes the key pair
 once and writes the public half into `FwUpdateKey.h`; the private key goes into
-the GitHub secret `DPC_FW_SIGN_KEY`. The release workflow then publishes
-`firmware.bin.sig` and `firmware.bin.sha256`. Without the key in a build, the
-board answers "no update key in this build" and `$Update/List` says `usb`.
+the GitHub secret `DPC_FW_SIGN_KEY`. The release workflow signs with
+`tools/dpc_sign.py` and publishes `<file>.sig`, `.sha256` and `.json` (the fields
+of the update list). Without the key in a build, the board answers "no update key
+in this build" and `$Update/List` says `usb`.
+
+**Versions:** `DPC_FW_VERSION` in `DpcoreVersion.h` (`4.1.1-dpc.<n>`) is in the
+file, signed with it, and what the board reports as `fw`. Raise n for every
+release. The board refuses a file signed under a lower number than its own
+(`DOWNGRADE_REFUSED`), and the old signature form over the file alone. To go
+back on purpose: `$DPC/Service/AllowDowngrade` in a USB terminal, then the update;
+it lasts until the next restart. Flashing over USB is not affected by any of this.
 
 ## 18. Inputs, outputs and Modbus I/O (dpCREATOR Motion)
 

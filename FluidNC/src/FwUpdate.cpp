@@ -5,6 +5,8 @@
 #include "Channel.h"
 #include "Logging.h"
 #include "Report.h"  // git_info
+#include "DpcoreVersion.h"      // DPC_FW_VERSION
+#include "DpcUp/DpcUpSender.h"  // parseVersion, compareVersions
 #include "Settings.h"
 #include "PendantLink.h"
 #include "ExpanderMonitor.h"
@@ -13,6 +15,7 @@
 #include "Machine/MachineConfig.h"
 #include "System.h"
 
+#include <atomic>
 #include <cctype>
 #include <cstring>
 #include <mutex>
@@ -44,9 +47,10 @@
 #    define FW_CHIP "host"
 #endif
 
-// This image's hw (image class) in a form found in the file itself: a network
-// update signed the old way is taken only when it carries the same marker.
-extern "C" const char dpc_hw_marker[] __attribute__((used)) = "DPC-HW=" DPC_R3_HW ";";
+// This image's hw (image class) and version in a form found in the file itself:
+// tools/dpc_sign.py reads them from the file it signs, so a file can't be signed
+// under another number than the one it reports.
+extern "C" const char dpc_marker[] __attribute__((used)) = "DPC-HW=" DPC_R3_HW ";DPC-FW=" DPC_FW_VERSION ";";
 
 namespace FwUpdate {
     // Keep only what can't break a [UPD:...] line or a log line.
@@ -61,6 +65,46 @@ namespace FwUpdate {
             }
         }
         return r;
+    }
+
+    // ---- versions
+    static std::atomic<bool> _downgrade { false };  // $DPC/Service/AllowDowngrade, until the next start
+
+    bool version_ok(const std::string& version, const std::string& running, std::string& err) {
+        uint32_t v[4], r[4];
+        if (version.size() > 31 || !DpcUp::parseVersion(version.c_str(), v)) {
+            return err = "version missing or not valid", false;
+        }
+        if (DpcUp::parseVersion(running.c_str(), r) && DpcUp::compareVersions(v, r) < 0 && !_downgrade) {
+            return err = "older than the installed " + running + ": refused (DOWNGRADE_REFUSED)", false;
+        }
+        return true;
+    }
+
+    // Someone at the machine: the USB port. Not the network, and not a device
+    // on a UART (pendant, IO16).
+    static bool over_usb(Channel& out) {
+        std::string n = out.name();
+#if defined(CONFIG_IDF_TARGET_ESP32S3)
+        return n == "usbcdc";
+#elif defined(ARDUINO_ARCH_ESP32)
+        return n == "usbcdc" || n == "uart_channel0";  // WROOM-32: USB is UART 0
+#else
+        return n == "PosixConsole";  // host build: its terminal
+#endif
+    }
+
+    static Error cmd_allow_downgrade(const char* value, AuthenticationLevel, Channel& out) {
+        if (value && *value) {
+            return Error::InvalidStatement;
+        }
+        if (!over_usb(out)) {
+            log_error_to(out, "Only over USB, at the machine");
+            return Error::AuthenticationFailed;
+        }
+        _downgrade = true;
+        log_warn("Updates to an older version are allowed until the next restart");
+        return Error::Ok;
     }
 
     void list(Channel& out) {
@@ -142,8 +186,10 @@ namespace FwUpdate {
 #endif
 
     void make_commands() {
+        __asm__ volatile("" : : "r"(dpc_marker));  // keeps it in the file (nothing else reads it here)
         new UserCommand("UPL", "Update/List", cmd_list, anyState);
         new UserCommand("DFI", "DPC/Firmware/Info", cmd_info, anyState);
+        new UserCommand("DSD", "DPC/Service/AllowDowngrade", cmd_allow_downgrade, anyState);
 #if defined(DPC_LINK_BUILD) && defined(ARDUINO_ARCH_ESP32)
         new UserCommand("DLU", "DPC/Link/USBMode", cmd_usb_mode, anyState);
 #endif
@@ -439,7 +485,7 @@ namespace FwUpdate {
             }
         }
         log_stream(out,
-                   "[DPC:FW proto=1 type=" << DPC_DEV_TYPE << " hw=" DPC_R3_HW " fw=" << ver << " slot=" << (run ? run->label : "-") << " state="
+                   "[DPC:FW proto=1 type=" << DPC_DEV_TYPE << " hw=" DPC_R3_HW " fw=" DPC_FW_VERSION " build=" << ver << " slot=" << (run ? run->label : "-") << " state="
                                  << (st == ESP_OTA_IMG_PENDING_VERIFY ? "on_trial" : "valid") << " other_slot=" << (other ? other->label : "-")
                                  << " other_fw=" << slot_version(other) << " last_update=" << last << " rolled=" << (r.empty() ? "-" : r)
                                  << " failed_fw=" << (bad ? slot_version(bad) : "-"));
@@ -475,8 +521,6 @@ namespace FwUpdate {
     static mbedtls_sha256_context   sha;
     static size_t                   want = 0, got = 0;
     static std::vector<uint8_t>     sig;
-    static std::string              tail;          // the last bytes of the file so far (marker search)
-    static bool                     markerSeen = false;
     static std::string              newver;
 
     bool busy() { return active; }
@@ -520,6 +564,9 @@ namespace FwUpdate {
         if (!have_key()) {
             return err = "no update key in this build", false;
         }
+        if (!version_ok(version, DPC_FW_VERSION, err)) {
+            return false;  // the signature covers the version (finish())
+        }
         if (!unhex(sig_hex, sig)) {
             return err = "not signed by dpCREATOR", false;
         }
@@ -531,8 +578,7 @@ namespace FwUpdate {
         }
         mbedtls_sha256_init(&sha);
         mbedtls_sha256_starts(&sha, 0);
-        want = size, got = 0, newver = clean(version), active = true;
-        tail.clear(), markerSeen = false;
+        want = size, got = 0, newver = version, active = true;
         log_info("Firmware update " << newver << " (" << size << " bytes) into " << part->label);
         return true;
     }
@@ -562,16 +608,6 @@ namespace FwUpdate {
             return err = "writing the program slot failed", false;
         }
         mbedtls_sha256_update(&sha, data, len);
-#if DPC_LEGACY_SIG
-        if (!markerSeen) {  // this board's hw marker in the file (legacy signatures only)
-            const size_t m = sizeof(dpc_hw_marker) - 1;
-            tail.append((const char*)data, len);
-            markerSeen = tail.find(dpc_hw_marker, 0, m) != std::string::npos;
-            if (tail.size() > m) {
-                tail.erase(0, tail.size() - (m - 1));
-            }
-        }
-#endif
         uint32_t before = (100 * got) / want;
         got += len;
         uint32_t now = (100 * got) / want;
@@ -596,8 +632,8 @@ namespace FwUpdate {
     // DPC-UP/1 (section 5): the signature covers
     //   "DPC1" || dev_type (1 = R3) || hw "\0" || sha256(file) || version "\0"
     // so a file can't be put on another product or layout, or under another
-    // version. Files signed before DPC-UP (firmware.bin.sig: over sha256(file)
-    // alone) are taken too, until no board needs them. Key slot 0 or 1.
+    // version. The form before DPC-UP (over sha256(file) alone) said neither, so
+    // an older release could be put back: refused. Key slot 0 or 1.
     static bool signed_ok(const uint8_t hash[32]) {
         std::string msg("DPC1");
         msg += char(DPC_DEV_TYPE);
@@ -612,14 +648,6 @@ namespace FwUpdate {
             if (verify_with(pem, mdig)) {
                 return true;
             }
-#if DPC_LEGACY_SIG
-            // The old form says nothing about the board: taken only for a
-            // file built for this one (its hw marker), until the first
-            // release signed the DPC-UP/1 way. Then DPC_LEGACY_SIG = 0.
-            if (markerSeen && verify_with(pem, hash)) {
-                return true;
-            }
-#endif
         }
         return false;
     }
@@ -668,7 +696,7 @@ namespace FwUpdate {
     void        setup_done() {}
     void        summary(std::string& other, std::string& last) { other = "-", last = "none"; }
     void        selftest_poll() {}
-    void        info(Channel& out) { log_stream(out, "[DPC:FW proto=1 type=" << DPC_DEV_TYPE << " hw=" DPC_R3_HW " fw=host slot=- state=valid other_slot=- other_fw=- last_update=none rolled=- failed_fw=-"); }
+    void        info(Channel& out) { log_stream(out, "[DPC:FW proto=1 type=" << DPC_DEV_TYPE << " hw=" DPC_R3_HW " fw=" DPC_FW_VERSION " build=host slot=- state=valid other_slot=- other_fw=- last_update=none rolled=- failed_fw=-"); }
     std::string rolled() { return ""; }
     size_t      slot_size() { return 0; }
     bool        have_key() { return false; }
@@ -676,7 +704,9 @@ namespace FwUpdate {
     const char* running() { return ""; }
     bool        busy() { return false; }
     void        abort() {}
-    bool        begin(size_t, const std::string&, const std::string&, std::string& err) { return err = "USB only on this board", false; }
+    bool        begin(size_t, const std::string&, const std::string& version, std::string& err) {
+        return version_ok(version, DPC_FW_VERSION, err) && (err = "USB only on this board", false);
+    }
     bool        write(const uint8_t*, size_t, std::string& err) { return err = "no update started", false; }
     bool        finish(std::string& err) { return err = "no update started", false; }
 #endif

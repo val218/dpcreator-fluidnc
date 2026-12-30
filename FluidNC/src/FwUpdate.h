@@ -3,7 +3,10 @@
 // The WebUI downloads a build from dpcreator.eu and posts it to the board
 // (POST /dpc/update, WebUIServer.cpp). The board:
 //   - takes it only when Idle, logged in, and signed with the dpCREATOR key
-//     (ECDSA P-256 over SHA-256 of the file; public key in FwUpdateKey.h);
+//     (ECDSA P-256, DPC-UP/1 section 5: device type, hw, file hash and version
+//     are signed together; public keys in FwUpdateKey.h);
+//   - refuses a version older than the one running (DpcoreVersion.h), unless
+//     $DPC/Service/AllowDowngrade was sent over USB since the start;
 //   - writes it into the spare program slot (boards with two: the R3 /
 //     ESP32-S3 8 MB+; the WROOM-32 build has one slot: USB only);
 //   - switches only after the signature and the image check, restarts;
@@ -30,9 +33,6 @@ class Channel;
 #ifndef DPC_R3_HW
 #    define DPC_R3_HW "R3-S3-8M"
 #endif
-// Old signature form (sha256(file) only, before DPC-UP/1): accepted only for
-// files carrying this board's hw marker. Set to 0 (and remove) once the
-// first release is signed the DPC-UP/1 way.
 // The WebUI package this board takes (DPC-UP/1 dev_type 0): the full WebUI on
 // the ESP32-S3 (R3, Link), the lite one on the original ESP32 (WROOM-32).
 // Each build takes only its own: the hw is in the signed message.
@@ -45,9 +45,6 @@ class Channel;
 #    else
 #        define DPC_WEBUI_HW "webui-full"
 #    endif
-#endif
-#ifndef DPC_LEGACY_SIG
-#    define DPC_LEGACY_SIG 1
 #endif
 
 namespace FwUpdate {
@@ -66,6 +63,11 @@ namespace FwUpdate {
     const char* how();      // "slot" or "usb"
     const char* running();  // label of the running slot ("app0")
     std::string rolled();   // the version that failed to start and was left, "" if none
+
+    // DPC-UP/1 section 5: false (reason in err) when `version` is not a version, or
+    // older than `running` and no downgrade was allowed over USB. A `running`
+    // that is no version ("-": nothing installed) is older than anything.
+    bool version_ok(const std::string& version, const std::string& running, std::string& err);
 
     // One update at a time. Each returns false with the reason in words.
     bool begin(size_t size, const std::string& sig_hex, const std::string& version, std::string& err);

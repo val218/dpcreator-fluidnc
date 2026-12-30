@@ -8,6 +8,7 @@
 #include "Config.h"
 #include "Channel.h"
 #include "FluidPath.h"
+#include "DpcoreVersion.h"
 #include "FwUpdate.h"
 #include "FwUpdateKey.h"
 #include "GCode.h"
@@ -641,9 +642,7 @@ namespace DpcUpdate {
 #endif
             j += jstr(id);
         }
-        std::string fw = git_info;
-        fw             = fw.substr(0, fw.find(' '));
-        j += ",\"type\":1,\"hw\":" + jstr(DPC_R3_HW) + ",\"fw\":" + jstr(fw) + ",\"proto\":1";
+        j += ",\"type\":1,\"hw\":" + jstr(DPC_R3_HW) + ",\"fw\":" + jstr(DPC_FW_VERSION) + ",\"build\":" + jstr(git_info) + ",\"proto\":1";
         std::string other, last;
         FwUpdate::summary(other, last);
         j += ",\"other_slot\":" + jstr(other) + ",\"last_update\":" + jstr(last) + "},\"devices\":[";
