@@ -1,0 +1,37 @@
+name: R3 start-up in an emulator
+
+# Starts a published R3 test build in Espressif's QEMU with configs that have no
+# usable network section (T-r3-029). The emulator has no W5500: this shows the
+# way there and no crash, not a connection. Information only, publishes nothing.
+on:
+  push:
+    branches: [ emulator-test ]
+    paths: [ tools/qemu_boot.py, .github/workflows/emulator-start.yml ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  start:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Get the emulator and the firmware
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends libsdl2-2.0-0 libslirp0 libpixman-1-0
+          pip install -q littlefs-python
+          mkdir qemu && cd qemu
+          gh release download -R espressif/qemu -p 'qemu-xtensa-softmmu-*-x86_64-linux-gnu.tar.xz'
+          tar xf qemu-xtensa-*.tar.xz && cd ..
+          gh release download signed-updates-test -p r3-16m-merged-flash.bin -p version.txt
+          cat version.txt
+      - name: Start it with each config
+        run: python3 tools/qemu_boot.py qemu/qemu/bin/qemu-system-xtensa r3-16m-merged-flash.bin example_configs/dpcreator_r3_1_w5500.yaml
