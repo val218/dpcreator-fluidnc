@@ -1677,6 +1677,45 @@ def t_circles():
     m.done()
 
 
+def t_door():
+    """The safety door stays open across a reset, and at power-on (FluidNC #1977)"""
+    m = M("door", PWM + "control:\n  safety_door_pin: gpio.15\nmacros:\n  after_reset: M3 S400\n  startup_line0: M3 S300\n", start=False)
+    m.pin(15, False)
+    m.on()
+    m.idle(3)
+    m.cmd("M5")
+    m.pin(15, True)
+    check(m.wait_state("Door", 2), "door opened while Idle: " + m.state)
+    m.send("\x18")
+    time.sleep(1.2)
+    check(m.state.startswith("Door") and "M3" not in m.g(), "a reset with the door open: still Door, the after_reset macro did not start the spindle: %s %s" % (m.state, m.g()))
+    m.cmd("G21 G91")
+    z0 = list(m.mpos)
+    m.send("G1 X5 F600\n")
+    m.send("$J=G91 G21 X5 F600\n")
+    time.sleep(1.2)
+    check(m.mpos == z0 and "M3" not in m.g(), "nothing moves with the door open: %s" % m.mpos)
+    m.pin(15, False)
+    time.sleep(0.5)
+    m.send("~")
+    ok = m.idle(5)
+    m.cmd("G90")
+    m.cmd("M3 S500")
+    time.sleep(0.3)
+    check(ok and "M3" in m.g(), "door closed, Cycle Start: works again: %s %s" % (m.state, m.g()))
+    m.cmd("M5")
+    m.send("\x18")
+    time.sleep(1.2)
+    check(m.state == "Idle", "a reset with the door closed: Idle as before: " + m.state)
+    m.send("$Bye\n")
+    time.sleep(1.5)
+    m.pin(15, True)
+    m.on()
+    time.sleep(1)
+    check(m.state != "Idle" and "M3" not in m.g(), "switched on with the door open: not Idle, no spindle: %s" % m.state)
+    m.done()
+
+
 for name, f in list(globals().items()):
     if name.startswith("t_") and (not only or name == "t_" + only):
         print("--- %s: %s" % (name[2:], f.__doc__), flush=True)
