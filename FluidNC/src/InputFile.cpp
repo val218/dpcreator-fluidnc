@@ -3,6 +3,7 @@
 
 #include "InputFile.h"
 
+#include "LineKeep.h"
 #include "Report.h"
 
 InputFile::InputFile(const Volume& defaultFs, const char* path) : FileStream(path, "r", defaultFs) {}
@@ -13,12 +14,10 @@ InputFile::InputFile(const Volume& defaultFs, const char* path) : FileStream(pat
   Returns other Error code on error, after displaying a message.
 */
 Error InputFile::readLine(char* line, size_t maxlen) {
-    size_t len = 0;
-    int    c;
+    LineKeep keep;
+    size_t&  len = keep.len;
+    int      c;
     while ((c = read()) >= 0) {
-        if (len >= maxlen) {
-            return Error::LineLengthExceeded;
-        }
         if (c == '\r') {
             continue;
         }
@@ -29,7 +28,10 @@ Error InputFile::readLine(char* line, size_t maxlen) {
             }
             break;
         }
-        line[len++] = c;
+        if (!keep.add(line, maxlen, char(c))) {
+            ++_line_number;  // the line it is in, not the one before
+            return Error::LineLengthExceeded;
+        }
     }
     line[len] = '\0';
     if (read_failed()) {

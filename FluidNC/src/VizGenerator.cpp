@@ -7,6 +7,7 @@
 // is how a job started from the WebUI gets its preview on the pendant.
 // ─────────────────────────────────────────────────────────────────────────────
 
+#include "LineKeep.h"
 #include "TimeStamp.h"
 #include "VizGenerator.h"
 #include "Serial.h"     // allChannels
@@ -304,9 +305,15 @@ static bool build_begin(const std::string& nc, VizMode mode, bool push) {
 static bool read_line(char* buf, size_t len) {
     if (!fgets(buf, len, _b.in)) return false;
     size_t n = strlen(buf);
-    if (n && buf[n - 1] != '\n' && !feof(_b.in)) {
+    if (n && buf[n - 1] != '\n' && !feof(_b.in)) {  // long: comments are cut, as in the job (LineKeep.h)
+        LineKeep keep;
+        bool     fits = true;
+        for (size_t i = 0; i < n && fits; ++i) fits = keep.add(buf, len, buf[i]);  // never writes ahead of i
         int c;
-        while ((c = fgetc(_b.in)) != EOF && c != '\n') {}
+        while ((c = fgetc(_b.in)) != EOF && c != '\n') {
+            if (fits) fits = keep.add(buf, len, char(c));
+        }
+        buf[keep.len] = '\0';
     }
     return true;
 }

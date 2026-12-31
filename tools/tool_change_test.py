@@ -1805,6 +1805,26 @@ def t_lists_moving():
     m.done()
 
 
+def t_longline():
+    """Long comments in a job file; code too long is found by Prepare"""
+    c = "x" * 100
+    ok = ("G21 G90\n(Tool 2: " + c * 4 + ")\n;" + c * 5 + "\nG0 X1 (" + c * 2 + "; still a comment) Y2\nG1 X3 F3000 (" + c * 4 + ") Y4 ; " + c * 3 + "\r\n"
+          "G1 X5 (" + c + ")\nM30 (" + c * 3 + ")")
+    m = M("longline", PWM, files={"long.nc": ok, "code.nc": "G21 G90\nG0 X1\nG1 X1.5" + "0" * 260 + " F600\nM30\n"})
+    n = len(m.lines)
+    r = m.start("long.nc")
+    check(r == "started", "long comments: Prepare passes: " + r[-150:])
+    check(m.finish(n) and m.mpos[:2] == [5, 4], "and the job runs to its end, the code after a comment too: %s" % m.mpos)
+    check(not any("too long" in l or "ALARM" in l for l in m.lines[n:]), "no alarm")
+    r = m.start("code.nc")
+    check("line 3 is too long" in r, "code too long: Prepare refuses it: " + r[-200:])
+    n = len(m.lines)
+    m.cmd("G90 G0 X7 (" + c + c[:40] + ")")
+    m.idle(3)
+    check(m.mpos[0] == 7, "a typed line with a 140 character comment: %s %s" % (m.mpos, m.lines[n:][-1:]))
+    m.done()
+
+
 for name, f in list(globals().items()):
     if name.startswith("t_") and (not only or name == "t_" + only):
         print("--- %s: %s" % (name[2:], f.__doc__), flush=True)

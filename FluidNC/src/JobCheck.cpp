@@ -1,6 +1,9 @@
 // JobCheck.cpp - see JobCheck.h.
 #include "JobCheck.h"
 
+#include "Channel.h"   // maxLine
+#include "LineKeep.h"
+
 #include "GCode.h"           // gc_state, CoordIndex
 #include "ToolLib.h"         // toollib_spindle_for
 #include "ToolLen.h"
@@ -91,6 +94,7 @@ namespace JobCheck {
         bool     spin_before_m6  = false;  // M3/M4 before any M6: the spindle active now
         std::string cant;  // why the travel cannot be checked (first reason)
         uint32_t    line = 0;
+        uint32_t    long_line = 0;  // the first line whose code does not fit (LineKeep.h)
     };
     // ~700 bytes: in PSRAM, made on the first Prepare (internal RAM stays free).
     static ScanState& scan_state() {
@@ -389,6 +393,8 @@ namespace JobCheck {
         r.ok    = false;
         if (read_error) {
             r.check = "sd", r.text = "the SD card could not read the whole file";
+        } else if (_s.long_line) {
+            r.check = "line", r.text = "line " + std::to_string(_s.long_line) + " is too long";
         } else if (!_s.cant.empty()) {
             r.check = "travel", r.text = "cannot be checked: " + _s.cant;
         } else if (r.moves == 0) {
@@ -413,16 +419,32 @@ namespace JobCheck {
             ++_s.res.lines;
             _s.res.crc = crc32_update(_s.res.crc, buf, len);
             _s.res.bytes += len;
-            if (len && buf[len - 1] != '\n' && !feof(_s.f)) {  // over-long line: the rest is skipped (but counted)
+            // As the job reads it (InputFile): long comments are cut, code that
+            // does not fit stops the job, so it must not pass here.
+            LineKeep keep;
+            bool     fits = true;
+            char     line[Channel::maxLine];
+            auto     add  = [&](char c) {
+                if (c != '\r' && c != '\n' && fits) {
+                    fits = keep.add(line, sizeof(line), c);
+                }
+            };
+            for (size_t i = 0; i < len; ++i) add(buf[i]);
+            if (len && buf[len - 1] != '\n' && !feof(_s.f)) {
                 int c;
                 while ((c = fgetc(_s.f)) != EOF) {
                     uint8_t b = (uint8_t)c;
                     _s.res.crc = crc32_update(_s.res.crc, &b, 1);
                     ++_s.res.bytes;
+                    add(char(c));
                     if (c == '\n') break;
                 }
             }
-            process(buf);
+            line[keep.len] = '\0';
+            if (!fits && !_s.long_line) {
+                _s.long_line = _s.res.lines;
+            }
+            process(line);
             if ((++n & 31) == 0 && (int64_t)(uint32_t)(micros() - t0) >= budget_us) return false;
         }
     }

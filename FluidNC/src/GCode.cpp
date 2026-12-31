@@ -460,8 +460,8 @@ Error gc_execute_line(const char* input_line, Channel& channel) {
         return Error::Deferred;
     };
 
-    char line[128];
-    if (strlen(input_line) > 127) {
+    char line[Channel::maxLine];  // comments included: 127 characters were not enough for some CAM comments
+    if (strlen(input_line) >= sizeof(line)) {
         return Error::LineLengthExceeded;
     }
     strcpy(line, input_line);
