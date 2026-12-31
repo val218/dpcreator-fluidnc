@@ -1781,6 +1781,30 @@ def t_words():
     m.done()
 
 
+def t_lists_moving():
+    """The lists the pendant reads from the SD card are answered while a typed move runs"""
+    m = M("listsmoving", PWM, files={"a.nc": "G21\nG0 X1\nG0 X2\n"})
+    for d in ("panels", "macros"):
+        os.makedirs(m.d + "/native_sd/.dpc/" + d, exist_ok=True)
+    open(m.d + "/native_sd/.dpc/panels/p.json", "w").write('{"id":"p","name":"P","buttons":[{"label":"Fan","lines":["M8"]}]}')
+    m.cmd("G21 G91")
+    for c in ("$Panel/List", "$PNL", "$Motion/Show", "$File/ShowSome=0:2,/a.nc"):
+        m.send("G1 X20 F900\n")
+        m.wait_state("Run", 2)
+        a = len(m.lines)
+        m.send(c + "\n")
+        time.sleep(0.5)
+        r = [l for l in m.lines[a:] if not l.startswith("<")]
+        check(m.state == "Run" and any(l == "ok" for l in r) and not any("error" in l for l in r) and len(r) > 1, "%s answered during the move: %s" % (c, r[:2]))
+        x = m.mpos[0]
+        m.idle(3)
+        check(m.mpos[0] > x, "and the move went on to its end: %s" % m.mpos)
+        m.cmd("G0 X-20")
+        m.idle(3)
+    check(abs(m.mpos[0]) < 0.01, "back at the start: %s" % m.mpos)
+    m.done()
+
+
 for name, f in list(globals().items()):
     if name.startswith("t_") and (not only or name == "t_" + only):
         print("--- %s: %s" % (name[2:], f.__doc__), flush=True)

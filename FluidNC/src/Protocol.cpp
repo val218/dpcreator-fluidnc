@@ -534,7 +534,7 @@ void start_polling() {
     } else {
         xTaskCreateAffinitySet(polling_loop,      // task
                                 "poller",          // name for task
-                                8192,              // size of task stack
+                                10240,             // size of task stack (8192 left 1 KB in the 24 h soak; it reads panel and motion files too)
                                 0,                 // parameters
                                 1,                 // priority
                                 (1 << SUPPORT_TASK_CORE),  // affinity mask

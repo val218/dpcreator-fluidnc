@@ -14,17 +14,10 @@ if gitFail:
     rev = " (noGit)"
     url = " (noGit)"
 else:
-    try:
-        tag = (
-            # Only version tags: the CI's test-release tags (w5500-latest,
-            # jobwait-test...) made the version "jobwait-test" and the Grbl
-            # version in the banner empty.
-            subprocess.check_output(["git", "describe", "--tags", "--abbrev=0", "--match", "v[0-9]*"], stderr=subprocess.DEVNULL)
-            .strip()
-            .decode("utf-8")
-        )
-    except:
-        tag = "v4.1.1"  # dpCORE R3.1 is FluidNC 4.1.1 underneath
+    # dpCORE R3.1 is FluidNC 4.1.1 underneath. Not from "git describe": the last
+    # version tag behind this branch is the old v4.0.3_r2_w5500, so every build
+    # called itself 4.0.3.
+    tag = "v4.1.1"
 
     modified = (
         subprocess.check_output(["git", "status", "-uno", "-s"])

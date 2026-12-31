@@ -1451,6 +1451,17 @@ Error settings_execute_line(const char* line, Channel& out, AuthenticationLevel 
     return do_command_or_setting(key, value, auth_level, out);
 }
 
+// Reports that only read files from the SD card and touch nothing of the
+// parser or the planner
+static bool reads_sd_only(const char* line) {
+    for (const char* c : { "$Panel/List", "$PNL", "$Motion/Show", "$MOS" }) {
+        if (strcasecmp(line, c) == 0) {
+            return true;
+        }
+    }
+    return strncasecmp(line, "$File/ShowSome=", 15) == 0;
+}
+
 // Does this line have to run on the protocol task?  gcode always does; a '$'
 // or '[' command is looked up in Command::List and answers with
 // needs_protocol_context() (WebCommand defaults true, WebReportCommand
@@ -1778,6 +1789,15 @@ Error execute_line(const char* line, Channel& channel, AuthenticationLevel auth_
             return Error::Ok;
         }
         // Unknown $Retrace/ or $Viz/ subcommand: fall through to normal handling
+    }
+
+    // Lists the pendant and the WebUI read from the SD card at any time, also
+    // while a move from the console or a streaming sender runs. Mounting and
+    // reading take 100 ms and more: on the protocol task the step buffer ran
+    // empty and the axes stopped dead (bench, 31 Dec 2026: 2 to 6 underruns
+    // after each reset). Answered on the caller's task, as during a job.
+    if (!on_protocol_task && reads_sd_only(line) && Job::channel() != &channel) {
+        return run_command_inline(line, channel, auth_level);
     }
 
     bool needs_context = line_needs_protocol_context(line);
