@@ -28,12 +28,16 @@ bool     jog_drop_received(Channel& channel, const char* line);  // polling task
 uint32_t jog_cancel_number();                                // stamped on a line handed to the protocol task
 bool     jog_drop_queued(uint32_t number, const char* line); // protocol task: true = drop
 
-// dpCREATOR: jog keep-alive (dead-man), $Jog/KeepAlive=<ms> (0 = off, the
-// default). A continuous jog is a long move the client cancels on release; if
-// the network stalls, the cancel comes late. With it on, a jog stops (as a
-// jog cancel) when nothing - any byte, a "?" status poll is enough - came from
-// the channel that started it for that long. Send "?" every ~150 ms while a
-// jog button is held.
+// dpCREATOR: jog keep-alive (dead-man), $Jog/KeepAlive=<ms> (default 500,
+// 0 = off). A continuous jog is a long move the client cancels on release; if
+// the network stalls, the cancel comes late. The client sends "?" every
+// ~150 ms while a jog button is held. When nothing, not one byte, comes from
+// it for <ms>, the jog stops (as a jog cancel).
+// It arms itself: only after two "?" from the sender during this jog, at most
+// 250 ms apart. A step jog (a tap in the WebUI, a $J line typed in a
+// terminal, a program that polls slowly or never) sends no such signal and
+// runs to its end as always. Not covered: a stall in the first ~300 ms.
 void jog_make_settings();
 void jog_started(Channel& channel);  // a $J= line was planned
+void jog_status_request(Channel& channel);  // a "?" came in
 void jog_keepalive_poll();           // polling task, every pass

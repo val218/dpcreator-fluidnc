@@ -1616,6 +1616,67 @@ def t_ios():
     m.done()
 
 
+def t_circles():
+    """Full circles: none may be left out (FluidNC #1967)"""
+    import math
+    import random
+    m = M("circles", PWM)
+    rnd = random.Random(7)
+    lost, n, rows = 0, 0, []
+    m.cmd("G21 G90")
+    cases = [(105.0821, 124.8697, -0.0510, 0.6379)]  # the one reported to FluidNC
+    for _ in range(int(os.environ.get("CIRCLES", "60"))):
+        r, a = rnd.uniform(0.25, 2), rnd.uniform(0, 2 * math.pi)
+        cases.append((round(rnd.uniform(20, 180), 3), round(rnd.uniform(20, 180), 3), -r * math.cos(a), -r * math.sin(a)))
+    for k, (x, y, i, j) in enumerate(cases):
+        g = "G2" if k & 1 else "G3"
+        m.cmd("G0 X%.4f Y%.4f" % (x, y))
+        m.cmd("G4 P0.01", 10)  # answered when the move is done
+        time.sleep(0.05)
+        d0 = len(m.zs)
+        line = "%s X%.4f Y%.4f I%.4f J%.4f F1200" % (g, x, y, i, j)
+        r = m.cmd(line)
+        if "error" in r:
+            rows.append(r)
+        m.cmd("G4 P0.01", 10)
+        time.sleep(0.05)
+        far = max(math.hypot(p[0] - x, p[1] - y) for p in m.zs[d0:])  # MPos = work position here
+        n += 1
+        if far < 0.5 * math.hypot(i, j):  # half a radius: the polling can miss the far side of a tiny circle
+            lost += 1
+            rows.append("%s: moved %.3f" % (line, far))
+    check(lost == 0, "%d of %d full circles were not made: %s" % (lost, n, rows[:4]))
+    # a helical bore: down 1 mm on the way round, two turns with P2
+    for g, p in (("G3", ""), ("G2", " P2")):
+        m.cmd("G0 X105.0821 Y124.8697 Z-1")
+        m.cmd("G4 P0.01", 10)
+        time.sleep(0.05)
+        d0 = len(m.zs)
+        m.cmd("%s X105.0821 Y124.8697 Z-2 I-0.0510 J0.6379%s F600" % (g, p))
+        m.cmd("G4 P0.01", 10)
+        time.sleep(0.05)
+        half = [q for q in m.zs[d0:] if -1.9 < q[2] < -1.1]
+        far = max([0] + [math.hypot(q[0] - 105.0821, q[1] - 124.8697) for q in half])
+        check(far > 1.1 and abs(m.mpos[2] + 2) < 0.01, "%s%s: the bore goes round while Z goes down: %.2f mm" % (g, p, far))
+        m.cmd("G0 Z0")
+    # FluidNC #1978: a very short arc of a large circle is no full circle
+    m.cmd("$/axes/x/soft_limits=true")
+    m.cmd("$/axes/y/soft_limits=true")
+    m.cmd("G0 X-295 Y-100.005")
+    m.cmd("G4 P0.01", 20)
+    n0 = len(m.lines)
+    r = m.cmd("G2 X-295 Y-99.995 I200 J0.005 F600")
+    time.sleep(0.8)
+    check("error" not in r and m.state == "Idle", "a 0.01 mm arc of a 200 mm radius gives no soft limit alarm: %s %s" % (m.state, m.lines[n0 - 6:]))
+    if m.state != "Idle":
+        m.cmd("$X")
+    n0 = len(m.lines)
+    m.send("G3 X-295 Y-99.995 I200 J0.005 F600\n")  # the long way round, out of the machine: must be refused
+    time.sleep(0.8)
+    check(m.state != "Idle" and any("imit" in l for l in m.lines[n0:]), "a real circle outside the machine still gives it: " + m.state)
+    m.done()
+
+
 for name, f in list(globals().items()):
     if name.startswith("t_") and (not only or name == "t_" + only):
         print("--- %s: %s" % (name[2:], f.__doc__), flush=True)

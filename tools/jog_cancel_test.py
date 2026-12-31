@@ -126,6 +126,10 @@ try:
 
     # 4. Jog keep-alive ($Jog/KeepAlive): a "?" every 100 ms keeps a long jog
     #    going; when the sender goes quiet the jog stops
+    n = len(lines)
+    send("$Jog/KeepAlive\n")
+    time.sleep(0.3)
+    check(any("KeepAlive=500" in l for l in lines[n:]), "it is on by default, 500 ms (%s)" % lines[n:])
     send("$Jog/KeepAlive=300\n")
     time.sleep(0.3)
     n = len(lines)
@@ -140,6 +144,29 @@ try:
     stopped = [l for l in lines[n:] if "Jog stopped" in l]
     st = status()
     check(st.startswith("<Idle") and stopped, "sender quiet: the jog stopped (%s, %s)" % (st[:30], stopped))
+    # A step: no signal, or one "?" by the way, or a slow poll: runs to its end
+    for title, gaps in (("no signal", ()), ("one '?'", (0.3,)), ("a poll every 0.6 s", (0.3, 0.6, 0.6))):
+        n = len(lines)
+        x0 = xpos()
+        send("$J=G91 G21 X%d F1000\n" % (40 if len(gaps) == 3 else 25))
+        for g in gaps:
+            time.sleep(g)
+            send("?")
+        time.sleep(4.5)  # no status(): its "?" would be a signal
+        d = xpos() - x0
+        check(abs(d - (40 if len(gaps) == 3 else 25)) < 0.01 and not [l for l in lines[n:] if "Jog stopped" in l], "a step jog with %s runs to its end (%.3f)" % (title, d))
+    # A step right after a held jog was let go
+    send("$J=G91 G21 X500 F1000\n")
+    for i in range(6):
+        time.sleep(0.1)
+        send("?")
+    send(b"\x85")
+    time.sleep(0.25)
+    n = len(lines)
+    x0 = xpos()
+    send("$J=G91 G21 X25 F1000\n")
+    time.sleep(4.5)
+    check(abs(xpos() - x0 - 25) < 0.01 and not [l for l in lines[n:] if "Jog stopped" in l], "a step right after a held jog runs to its end (%.3f)" % (xpos() - x0))
     send("$Jog/KeepAlive=0\n")
     time.sleep(0.3)
     n = len(lines)

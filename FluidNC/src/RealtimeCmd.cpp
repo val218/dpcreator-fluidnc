@@ -16,6 +16,7 @@ void execute_realtime_command(Cmd command, Channel& channel) {
             protocol_send_event(&rtResetEvent);
             break;
         case Cmd::StatusReport:
+            jog_status_request(channel);      // dpCREATOR: jog keep-alive (Jog.h)
             report_realtime_status(channel);  // direct call instead of setting flag
             // protocol_send_event(&reportStatusEvent, int(&channel));
             break;

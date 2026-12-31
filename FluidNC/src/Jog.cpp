@@ -52,7 +52,17 @@ namespace {
     }
 }
 
+// The sender of this jog signals that it is there (jog keep-alive, below)
+static std::atomic<uint32_t> _askTick { 0 };    // its last "?" during this jog, 0 = none
+static std::atomic<bool>     _armed { false };  // two of them in time: going quiet means something
+
+static void jog_disarm() {
+    _armed   = false;
+    _askTick = 0;
+}
+
 void jog_cancel_received(Channel& channel) {
+    jog_disarm();  // the held jog is over; a step right after it has no signal
     _dropLines = int32_t(channel.lines_received());
     _dropCh    = &channel;
     _cancels++;
@@ -76,18 +86,37 @@ namespace {
     std::atomic<Channel*> _jogCh { nullptr };
     std::atomic<uint32_t> _jogTick { 0 };    // the jog started, or its sender was last heard
     std::atomic<uint32_t> _startTick { 0 };  // the jog line was planned
+    constexpr int32_t     KEEPALIVE_MS = 500;
+    constexpr int32_t     SIGNAL_MS    = 250;  // clients signal every 150 ms; ordinary status polls are slower
 }
 
 void jog_make_settings() {
-    _keepAlive = new IntSetting("Jog keep-alive ms (0 = off): stop a jog when its sender goes quiet", EXTENDED, WG, NULL,
-                                "Jog/KeepAlive", 0, 0, 10000);
+    _keepAlive = new IntSetting("Jog keep-alive ms (0 = off): stop a held jog when its sender goes quiet", EXTENDED, WG, NULL,
+                                "Jog/KeepAlive", KEEPALIVE_MS, 0, 10000);
 }
 
 void jog_started(Channel& channel) {
     channel.take_rx_seen();
-    _jogTick   = uint32_t(xTaskGetTickCount());
-    _startTick = _jogTick.load();
-    _jogCh     = &channel;
+    // The pendant's wheel sends one short jog after the other: the signal goes
+    // on through them. After a pause, or from another sender, it starts anew.
+    if (_jogCh.load() != &channel) {
+        jog_disarm();
+    }
+    uint32_t now = uint32_t(xTaskGetTickCount());
+    _jogTick     = now;
+    _startTick   = now;
+    _jogCh       = &channel;
+}
+
+void jog_status_request(Channel& channel) {
+    if (_jogCh.load() != &channel || !_keepAlive) {
+        return;
+    }
+    uint32_t now  = uint32_t(xTaskGetTickCount()) | 1;  // 0 = none yet
+    uint32_t last = _askTick.exchange(now);
+    if (last && int32_t(now - last) <= int32_t(pdMS_TO_TICKS(SIGNAL_MS))) {
+        _armed = true;
+    }
 }
 
 void jog_keepalive_poll() {
@@ -111,7 +140,7 @@ void jog_keepalive_poll() {
         _jogTick = now;  // heard from it
         return;
     }
-    if (int32_t(now - _jogTick.load()) > int32_t(pdMS_TO_TICKS(_keepAlive->get()))) {
+    if (_armed.load() && int32_t(now - _jogTick.load()) > int32_t(pdMS_TO_TICKS(_keepAlive->get()))) {
         _jogCh = nullptr;
         log_warn("Jog stopped: nothing from " << ch->name() << " for " << _keepAlive->get() << " ms ($Jog/KeepAlive)");
         execute_realtime_command(Cmd::JogCancel, *ch);
