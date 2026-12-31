@@ -1762,7 +1762,9 @@ void protocol_init() {
 // hold or an alarm among them. The events that must never be lost are kept
 // in a slot of their own when the queue is full (the latest of each; for an
 // event with an argument, the latest argument) and run first at the next
-// pass, safest first: reset, fault, limit, alarm, door, cycle stop, cycle
+// pass, safest first: reset, its restart (it empties the planner: without it
+// the moves left in there ran after the reset, spindle off; FluidNC issue
+// #1987), fault, limit, alarm, door, cycle stop, cycle
 // start, then feed hold - so a hold always wins over a start that came with
 // it. Other events (overrides, reports) are counted and reported.
 #if __has_include(<esp_attr.h>)
@@ -1772,14 +1774,14 @@ void protocol_init() {
 #    define DRAM_ATTR
 #endif
 namespace {
-    enum Keep : uint8_t { K_RESET, K_FAULT, K_LIMIT, K_ALARM, K_DOOR, K_STOP, K_START, K_AUTO, K_HOLD, K_N };
+    enum Keep : uint8_t { K_RESET, K_RESTART, K_FAULT, K_LIMIT, K_ALARM, K_DOOR, K_STOP, K_START, K_AUTO, K_HOLD, K_N };
     std::atomic<bool>     kept[K_N];
     std::atomic<void*>    kept_arg[K_N];
     std::atomic<bool>     any_kept { false };
     std::atomic<uint32_t> events_dropped { 0 };
 
     // Read from interrupts, so in internal RAM (flash may be busy then)
-    DRAM_ATTR const Event* const keep_event[K_N] = { &rtResetEvent,    &faultPinEvent,   &limitEvent,      &alarmEvent,
+    DRAM_ATTR const Event* const keep_event[K_N] = { &rtResetEvent,    &restartEvent,    &faultPinEvent,   &limitEvent,      &alarmEvent,
                                            &safetyDoorEvent, &cycleStopEvent, &cycleStartEvent, &autoCycleStartEvent, &feedHoldEvent };
 
     void IRAM_ATTR keep_or_count(const Event* evt, void* arg) {

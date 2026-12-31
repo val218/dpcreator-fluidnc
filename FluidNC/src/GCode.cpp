@@ -233,6 +233,11 @@ void collapseGCode(char* line) {
                 break;
             case ';':
                 // NOTE: ';' comment to EOL is a LinuxCNC definition. Not NIST.
+                // Inside a ( comment it is part of that comment: the code after
+                // the ) was left out without a word (FluidNC issue #1969).
+                if (parenPtr) {
+                    break;
+                }
                 *outPtr = '\0';
                 return;
             case '\r':
@@ -1008,7 +1013,10 @@ Error gc_execute_line(const char* input_line, Channel& channel) {
                         log_info("Value is " << value);
                         break;
                     case 'E':
-                        axis_word_bit     = GCodeWord::E;
+                        axis_word_bit = GCodeWord::E;
+                        if (int_value < 0 || int_value > 255) {  // stored in 8 bits, as L
+                            return Error::GcodeUnsupportedCommand;
+                        }
                         gc_block.values.e = int_value;
                         break;
                     case 'F':
@@ -1032,7 +1040,11 @@ Error gc_execute_line(const char* input_line, Channel& channel) {
                         set_bitnum(ijk_words, Z_AXIS);
                         break;
                     case 'L':
-                        axis_word_bit     = GCodeWord::L;
+                        axis_word_bit = GCodeWord::L;
+                        // stored in 8 bits: L276 became L20 and changed the work zero (FluidNC issue #1983)
+                        if (int_value < 0 || int_value > 255) {
+                            return Error::GcodeUnsupportedCommand;
+                        }
                         gc_block.values.l = int_value;
                         break;
                     case 'N':
@@ -1065,7 +1077,8 @@ Error gc_execute_line(const char* input_line, Channel& channel) {
                             if (!parse_spindle_speed_cluster(line, pos, value, clustered_spindle_speeds)) {
                                 return Error::BadNumberFormat;
                             }
-                            gc_block.values.s = clustered_spindle_speeds.back();
+                            // The first value is the modal power, the others are for this move only (FluidNC #1915)
+                            gc_block.values.s = clustered_spindle_speeds.front();
                         } else {
                             gc_block.values.s = value;
                         }
@@ -1271,6 +1284,9 @@ Error gc_execute_line(const char* input_line, Channel& channel) {
         if (bitnum_is_false(value_words, GCodeWord::P)) {
             return Error::GcodeValueWordMissing;  // [P word missing]
         }
+        if (gc_block.values.p > 2000000.0f) {  // more ms than 32 bits hold: there was no wait at all (FluidNC issue #1984)
+            return Error::GcodeMaxValueExceeded;
+        }
         clear_bitnum(value_words, GCodeWord::P);
     }
     if ((gc_block.modal.io_control == IoControl::DigitalOnSync) || (gc_block.modal.io_control == IoControl::DigitalOffSync) ||
@@ -1426,6 +1442,9 @@ Error gc_execute_line(const char* input_line, Channel& channel) {
                 }
             }
             // Select the coordinate system based on the P word
+            if (gc_block.values.p > 127) {  // P257 became P1 in the 8 bits below
+                return Error::GcodeUnsupportedCoordSys;
+            }
             pValue = int8_t(truncf(gc_block.values.p));  // Convert p value to integer
             if (pValue > 0) {
                 // P1 means G54, P2 means G55, etc.

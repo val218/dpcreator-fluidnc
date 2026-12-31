@@ -21,6 +21,7 @@
 
 #include <string>
 #include <vector>
+#include <cmath>
 #include <map>
 #include <algorithm>
 #include <strings.h>  // strcasecmp
@@ -576,6 +577,9 @@ bool read_float(const char* line, size_t& pos, float& result) {
     }
 
     float fval = uint_to_float(intval, exp);
+    if (!std::isfinite(fval)) {
+        return false;  // too large for a float
+    }
 
     result = isnegative ? -fval : fval;
 
@@ -734,7 +738,7 @@ bool read_number(const std::string_view sv, float& result /*, bool in_expression
 //   - Bracketed expressions: [1+2*3]
 //   - Unary functions (in expressions): SIN[45], -ABS[-5]
 //   - Unary minus/plus on non-numeric values: -SIN[45], -#param, -[expr]
-bool read_number(const char* line, size_t& pos, float& result /*, bool in_expression*/) {
+static bool read_number_any(const char* line, size_t& pos, float& result) {
     char c = line[pos];
 
     // Handle parameter reference (#1, #<name>, #[expr], ##param)
@@ -784,6 +788,12 @@ bool read_number(const char* line, size_t& pos, float& result /*, bool in_expres
 
     // Fall through to numeric literal parsing
     return read_float(line, pos, result);
+}
+
+// A value that is infinite or not a number is refused, wherever it came from:
+// it was taken as a target with "ok" and nothing moved (FluidNC issue #1969).
+bool read_number(const char* line, size_t& pos, float& result /*, bool in_expression*/) {
+    return read_number_any(line, pos, result) && std::isfinite(result);
 }
 
 // Process a #PREF=value assignment, with the initial # already consumed

@@ -1716,6 +1716,71 @@ def t_door():
     m.done()
 
 
+def t_reset_full():
+    """A reset in Hold with the event queue full: the moves left must not run (FluidNC issue #1987)"""
+    m = M("resetfull", PWM, start=False)
+    for n in range(4):
+        m.on()
+        m.cmd("G21 G91")
+        m.cmd("M3 S1000")
+        for i in range(6):
+            m.send("G1 X%d F1800\n" % (10 if i % 2 == 0 else -10))
+        time.sleep(0.5)
+        m.send("!")
+        time.sleep(0.8)
+        x, a, st = list(m.mpos), len(m.lines), m.state
+        m.p.stdin.write(bytes([0x91, 0x92] * 150) + b"\x18" + bytes([0x91, 0x92] * 20))
+        m.p.stdin.flush()
+        time.sleep(1.5)
+        ok = st == "Hold" and m.mpos == x and m.state == "Idle" and any("Grbl 4" in l for l in m.lines[a:])
+        m.cmd("G91 G1 X1 F600")
+        m.idle(3)
+        check(ok and abs(m.mpos[0] - x[0] - 1) < 0.02, "stands still after the reset, then takes the next move: %s %s -> %s" % (st, x, m.mpos))
+        m.cut()
+    m.on()
+    m.done()
+
+
+def t_words():
+    """G-code words out of range, and ; inside ( ): FluidNC issues #1969, #1983, #1984"""
+    m = M("words", PWM, extra="")
+    m.cmd("G21 G90 G94")
+    m.cmd("G10 L20 P1 X0 Y0 Z0")
+
+    def ask(c, w=0.4):
+        a = len(m.lines)
+        m.send(c + "\n")
+        time.sleep(w)
+        return " ".join(l for l in m.lines[a:] if not l.startswith("<"))
+
+    def g54():
+        return re.search(r"\[G54:([-\d.]+)", ask("$#")).group(1)
+
+    for c in ("G10 L276 P1 X5", "G10 L258 P1 X5", "G10 L2 P257 X5"):
+        r = ask(c)
+        check("error" in r and g54() == "0.000", c + ": refused, G54 stays: " + r[-60:])
+    ask("G10 L2 P1 X5")
+    check(g54() == "5.000", "G10 L2 P1 X5 still works")
+    ask("G10 L20 P1 X0")
+    check(g54() == "0.000", "G10 L20 P1 X0 still works")
+    for c in ("G1 X[EXP[200]] F600", "G1 X" + "9" * 50 + " F600", "G4 P3000000", "G4 P" + "9" * 50):
+        r = ask(c)
+        check("error" in r and m.state == "Idle", c[:24] + ": refused: " + r[-60:])
+    t = time.time()
+    m.cmd("G4 P1.5")
+    check(1.3 < time.time() - t < 3, "G4 P1.5 waits: %.1f s" % (time.time() - t))
+    m.cmd("(note; more) G1 X3 F2000")
+    m.idle(3)
+    check(abs(m.mpos[0] - 3) < 0.01, "code after a comment with ; runs: %s" % m.mpos)
+    m.cmd("G1 X4 ; X9 (old) X8")
+    m.idle(3)
+    check(abs(m.mpos[0] - 4) < 0.01, "; outside a comment still ends the line: %s" % m.mpos)
+    check("error" not in ask("#<_tst>=1.5") + ask("G1 X[#<_tst>+3.5]"), "parameters and expressions")
+    m.idle(3)
+    check(abs(m.mpos[0] - 5) < 0.01, "X[#<_tst>+3.5] = 5: %s" % m.mpos)
+    m.done()
+
+
 for name, f in list(globals().items()):
     if name.startswith("t_") and (not only or name == "t_" + only):
         print("--- %s: %s" % (name[2:], f.__doc__), flush=True)
