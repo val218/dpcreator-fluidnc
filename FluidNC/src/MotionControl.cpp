@@ -204,7 +204,9 @@ void mc_arc(float*            target,
 
     // Radius vector from center to current location
     float radii[2] = { -offset[axis_0], -offset[axis_1] };
-    float rt[2]    = { target[axis_0] - center[0], target[axis_1] - center[1] };
+    // Not target - center: the rounding of the large coordinates turned small full
+    // circles into no movement at all (FluidNC #1967).
+    float rt[2] = { (target[axis_0] - position[axis_0]) - offset[axis_0], (target[axis_1] - position[axis_1]) - offset[axis_1] };
 
     auto n_axis = Axes::_numberAxis;
 
