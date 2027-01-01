@@ -367,7 +367,12 @@ jobs:
         run: |
           SHORT=$(git rev-parse --short HEAD)
           echo "$SHORT $(git log -1 --format=%s)" > out/version.txt
-          gh release delete signed-updates-test -y --cleanup-tag || true
+          # GitHub answered 500 once: the old release stayed and the create failed
+          for i in 1 2 3 4; do
+            gh release view signed-updates-test >/dev/null 2>&1 || break
+            gh release delete signed-updates-test -y --cleanup-tag && break
+            sleep 20
+          done
           gh release create signed-updates-test out/* --prerelease --target "$GITHUB_SHA" \
             --title "TEST R3 signed-updates, no Wi-Fi ($SHORT, api 19) - not for customers" \
             --notes "No Wi-Fi, ESP-NOW or Bluetooth in this firmware (T-r3-029, proof in no-radio-check.txt): a controller that used Wi-Fi must be connected with a network cable after this update. Without a usable ethernet: section in config.yaml the network starts on the board's own pins. mpg-state 866cce35 plus T-r3-025: network updates only in the DPC-UP/1 signature form, older versions refused (exception over USB: \$DPC/Service/AllowDowngrade), the R3 reports its version as 4.1.1-dpc.N. R3: r3-16m-firmware.bin at 0x10000 over USB (keeps config.yaml and settings)."
