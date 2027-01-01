@@ -127,6 +127,7 @@ public:
 
     inline bool read() const { return _detail->read() != 0; }
 
+    inline bool heldBack() const { return _detail->heldBack(); }
     inline bool sendCounts(uint32_t& sent, uint32_t& skipped) const { return _detail->sendCounts(sent, skipped); }
 
     inline void setAttr(Attr attributes, uint32_t frequency = 0) const { _detail->setAttr(attributes, frequency); }

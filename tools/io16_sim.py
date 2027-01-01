@@ -20,7 +20,8 @@ the real firmware (val218/dpcreator-io16, src/proto.c):
 An ID of v1.4.0 or newer also speaks [EXP:MON=2] (setup fingerprint, sticky
 flags). v1.3.1 or newer drops an "on" while its E-stop input is open (PinRST).
 <dir>/io16_cmd: "restart" (power dip), "silent 1/0", "estop 1/0" (1 = open),
-"lose N" (the next N output changes get lost), "forget" (setup gone, nothing said).
+"lose N" (the next N output changes get lost),
+"damage N" (a wrong byte in the next N state frames), "forget" (setup gone, nothing said).
 
 Monitor frame: 5 x U+A000 + (index<<8) + byte (IN1-8, IN9-16, OUT1-8,
 OUT9-16, flags). Inputs come from <dir>/io16_inputs (hex, re-read every
@@ -53,7 +54,7 @@ class IO16:
         self.quiet = quiet
         v = ident.split(" v")[-1].split(" ")[0].split(".")
         self.ver = tuple(int(x) for x in v) if len(v) == 3 and all(x.isdigit() for x in v) else (0, 0, 0)
-        self.sticky, self.silent, self.estop, self.lose = 1, False, False, 0
+        self.sticky, self.silent, self.estop, self.lose, self.damage = 1, False, False, 0, 0
         self.reset()
         self.sticky = 1
         self.inputs = self.read_inputs(0)
@@ -244,6 +245,8 @@ class IO16:
                 self.modes, self.crc, self.out = {}, 0xFFFF, 0
             elif w[0] == "silent":
                 self.silent = w[1] == "1"
+            elif w[0] == "damage":
+                self.damage = int(w[1])
             elif w[0] == "lose":
                 self.lose = int(w[1])
             elif w[0] == "estop":
@@ -273,7 +276,11 @@ class IO16:
             idx[4:4] = [12, 13, 14]
         age = now - self.mon_t
         if self.mon_once or self.mon_last is None or (f != self.mon_last and age >= MON_MIN) or age >= MON_PERIOD:
-            self.send(b"".join(cp(0xA000 + (i << 8) + v) for i, v in zip(idx, f)))
+            b = b"".join(cp(0xA000 + (i << 8) + v) for i, v in zip(idx, f))
+            if self.damage:
+                self.damage -= 1
+                b = b[:-2] + b"\x00" + b[-1:]
+            self.send(b)
             self.mon_last, self.mon_t, self.mon_once = f, now, False
 
 

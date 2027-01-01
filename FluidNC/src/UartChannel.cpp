@@ -291,6 +291,40 @@ void UartChannel::startMonitor() {
 
 static std::atomic<bool> _expanderAlarm { false };  // ALARM:16 was raised for what is lost now
 
+static std::atomic<TaskHandle_t> _heldTask { nullptr };
+static std::atomic<int>          _heldPin { -1 };  // channel number * 64 + index
+
+void UartChannel::heldBack(int index) {
+    _heldPin  = int(_num) * 64 + index;
+    _heldTask = xTaskGetCurrentTaskHandle();
+}
+
+std::string UartChannel::takeHeldBack() {
+    if (_heldPin < 0 || _heldTask != xTaskGetCurrentTaskHandle()) {
+        return "";
+    }
+    const int p = _heldPin.exchange(-1), i = p & 63;
+    return std::string(i >= 32 ? "slave " : "") + "OUT" + std::to_string((i & 15) + 1) + " on uart_channel" + std::to_string(p >> 6);
+}
+
+bool UartChannel::loopOpen() const {
+    for (auto p : _pins_on) {
+        if (p->isOutput() && !outputAllowed(p->index())) {
+            return true;
+        }
+    }
+    return false;
+}
+
+std::string UartChannel::openLoop() {
+    for (int i = 0; i < _reportCount.load(); i++) {
+        if (_reportChannels[i]->loopOpen()) {
+            return _reportChannels[i]->name();
+        }
+    }
+    return "";
+}
+
 bool UartChannel::outputAllowed(int index) const {
     if (!_estopGate || !_monitor || !_monitor->valid()) {
         return true;
@@ -342,7 +376,15 @@ void UartChannel::watch(uint32_t now) {
     }
     const uint32_t frames = _monitor->frames();
     if (frames == _wFrames) {
+        const uint32_t was = _wSilent;
         _wSilent += dt;
+        // One damaged frame is no lost IO16: the next comes a second later, too
+        // late for the limit below. So ask for one, three times, before it.
+        for (uint32_t at : { 1100, 1230, 1360 }) {
+            if (was < at && _wSilent >= at) {
+                out("STATE", "EXP:");
+            }
+        }
         const uint32_t limit = !_wFrames ? 5000 : _mon2 ? 1500 : 3000;  // it sends one at least every second
         if (_wSilent > limit) {
             fault("no data from it. Check its cable and power");
@@ -447,7 +489,7 @@ bool UartChannel::setUp() {
             p->lost();
         }
         for (auto& line : _setup) {
-            if (!sendAcked(line, 200)) {
+            if (protocol_estop_now() || !sendAcked(line, 200)) {
                 ok = false;
                 break;
             }
@@ -458,7 +500,7 @@ bool UartChannel::setUp() {
         // Believe it only when it says so itself
         uint32_t frames = _monitor->frames();
         ok              = false;
-        for (uint32_t start = millis(); !ok && millis() - start < 2500;) {
+        for (uint32_t start = millis(); !ok && millis() - start < 2500 && !protocol_estop_now();) {
             feed_watchdog();
             delay_ms(5);
             if (_monitor->frames() != frames) {

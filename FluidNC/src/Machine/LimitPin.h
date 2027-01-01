@@ -42,6 +42,7 @@ namespace Machine {
         // known. limit_all_pin does not say which end it is.
         static int cameFrom(axis_t axis) { return _came[axis]; }
         static int8_t _came[MAX_N_AXIS];
+        static float  _cameAt[MAX_N_AXIS];  // machine position of that touch
 
         // dpCREATOR: the probe shares this input (probe: use_z_limit_pin). While
         // a probe move runs (G38), both edges go to the probe and the input is

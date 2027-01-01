@@ -58,6 +58,7 @@ namespace Pins {
         // has to be set up again: keep it back until a reset after the E-stop.
         _held = high && !_channel->outputAllowed(_index);
         if (_held) {
+            _channel->heldBack(int(_index));
             return;
         }
         ++_sent;
@@ -114,7 +115,9 @@ namespace Pins {
     void IRAM_ATTR ChannelPinDetail::setDuty(uint32_t duty) {
         _duty = duty;
         _held = duty && !_channel->outputAllowed(_index);
-        if (!_held) {
+        if (_held) {
+            _channel->heldBack(int(_index));
+        } else {
             _changedMs = millis();
             _channel->writeUTF8(0x10000 + (_index << 10) + duty);
         }

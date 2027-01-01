@@ -2422,6 +2422,220 @@ def t_keep_on():
     m.done()
 
 
+def t_io16_loop():
+    """The IO16's E-stop loop open: no "on" is lost without a word; a reset stops first; keep_on and its mistakes; a bouncing switch (T-r3-041)"""
+    cfg = ("  enable_pin: gpio.38\ncontrol:\n  estop_pin: gpio.15\ncoolant:\n  flood_pin: uart_channel1.20\nuser_outputs:\n  keep_on: 0\n  digital0_pin: uart_channel1.17\n  digital1_pin: uart_channel1.18\n"
+           "  digital2_pin: gpio.35\n  digital3_pin: uart_channel1.19\n")
+    auto = """{"version":1,"rules":[{"name":"M","type":"mcode","code":110,"actions":[{"do":"out","n":1,"value":1}]},
+{"name":"Light","type":"follow","when":"spindle","out":3}]}"""
+    files = {n + ".nc": "G21 G90\nG1 X10 F1200\n" + l + "\nG1 X60\nM30\n" for n, l in (("m64", "G4 P0.1\nM64 P1"), ("m62", "M62 P1"), ("m8", "M8"), ("m110", "M110"), ("none", "M5"))}
+    files["light.nc"] = "G21 G90\nM3 S900\nG1 X60 F1200\nM5\nM30\n"
+    files["long.nc"] = "G21 G90\nM3 S900\nM64 P2\n" + "G1 X100 F2400\nG1 X0\n" * 8 + "M30\n"
+
+    def go(name, ident="v1.4.0"):
+        m = M(name, PWM + cfg, start=False, extra=IO16, files=files)
+        os.makedirs(m.d + "/native_out")
+        open(m.d + "/native_localfs/automation.json", "w").write(auto)
+        sim = io16(m.d, "--id", "dpCREATOR IO16 " + ident)
+        m.pin(15, False)
+        m.on()
+        time.sleep(2)
+
+        def do(c):
+            p = m.d + "/io16_cmd"
+            open(p + ".tmp", "w").write(c)
+            os.rename(p + ".tmp", p)
+            time.sleep(0.4)
+
+        def out():
+            n = len(m.lines)
+            m.send("$Expander/State\n")
+            r = re.search(r"OUT=(\w+)", m.seen(r"\[EXP:1,ID", 3, n))
+            return r.group(1) if r else "?"
+
+        def ready():
+            m.send("\x18")
+            time.sleep(2.5)
+            m.cmd("$X")
+            m.cmd("$DPC/Position/Trust")
+            m.cmd("$Job/Discard")
+            m.cmd("G90 G0 X0")
+            return m.idle(8)
+        return m, sim, do, out, ready
+
+    for ident in ("v1.4.0", "v1.3.1"):
+        m, sim, do, out, ready = go("loop" + ident[3:], ident)
+        check("keep_on: 0 is on an IO16" in "\n".join(m.lines), ident + ": keep_on on an IO16: a warning at the start")
+        for j in ("m64", "m62", "m8", "m110"):
+            n = len(m.lines)
+            m.start(j + ".nc")
+            m.wait_state("Run", 5)
+            do("estop 1")
+            a = m.seen("ALARM:17", 5, n)
+            w = m.seen("Not switched on", 1, n)
+            time.sleep(0.5)
+            check(a != "" and w != "" and abs(m.mpos[0] - 10) < 0.05 and m.state == "Alarm", "%s %s: loop opened before it: the job stops at the line: %s %.2f %s" % (ident, j, m.state, m.mpos[0], w[:90]))
+            do("estop 0")
+            time.sleep(1.5)
+            check(out() == "0000", "%s %s: closed: nothing goes on by itself" % (ident, j))
+            check(ready() and out() == "0000", "%s %s: nor at the reset: %s" % (ident, j, out()))
+        do("estop 1")
+        r = m.start("none.nc")
+        check("E-stop loop" in r, ident + ": no job starts with the loop open: " + r[-130:])
+        r = m.cmd("$Output/Set=1,1")
+        check("error:40" in r and "Not switched on" in r, ident + ": a button says so too: " + r[:80])
+        m.cmd("M64 P0")
+        do("estop 0")
+        check(ready() and out() == "0000", ident + ": keep_on that was held back does not go on at the reset: " + out())
+        m.start("light.nc")
+        m.wait_state("Run", 5)
+        check(out() == "0008", ident + ": with the loop closed a job runs, the light follows: " + out())
+        m.idle(10)
+        sim.kill()
+        m.done()
+
+    m, sim, do, out, ready = go("damage")
+    for i in range(4):
+        n = len(m.lines)
+        time.sleep(0.3 * i)
+        do("damage 1")
+        time.sleep(2.6)
+        check(m.state == "Idle" and not m.seen("no data|ALARM", 0, n), "one damaged frame is no lost IO16: " + m.state)
+    do("silent 1")
+    t = time.time()
+    check(m.seen("no data from it", 4, n) != "" and time.time() - t < 2.2, "a silent one still is, after %.1f s" % (time.time() - t))
+    sim.kill()
+    m.done()
+
+    # a reset with an IO16 that answers every line but stays wrong: first everything stops
+    m, sim, do, out, ready = go("slow")
+    n = len(m.lines)
+    m.start("long.nc")
+    m.wait_state("Run", 5)
+    time.sleep(1)
+    do("silent 1")
+    m.seen("ALARM:16", 6, n)
+    m.cmd("$Output/Set=2,1")
+    on = "out2" in outs(m)
+    t = time.time()
+    m.send("\x18")
+    while "out2" in outs(m) and time.time() - t < 6:
+        time.sleep(0.002)
+    dt = time.time() - t
+    check(on and dt < 0.3, "reset with a silent IO16: outputs off after %.2f s, not after the set-up" % dt)
+    time.sleep(3)
+    do("silent 0")
+    check(ready(), "then set up again: " + m.state)
+    m.start("long.nc")
+    m.wait_state("Run", 5)
+    time.sleep(1)
+    do("restart")  # lost while it runs, and the reset comes in the same moment
+    m.send("\x18")
+    t = time.time()
+    while outs(m) and time.time() - t < 6:
+        time.sleep(0.002)
+    dt = time.time() - t
+    x = m.mpos[0]
+    time.sleep(0.5)
+    check(dt < 0.3 and abs(m.mpos[0] - x) < 0.3, "IO16 lost and reset while cutting: all off after %.2f s, axes stand (%.2f mm)" % (dt, m.mpos[0] - x))
+    ready()
+    sim.kill()
+    m.done()
+
+    for v, bad in (("99", True), ("abc", True), ("4", True), ("2", False), ("2, 2", False)):
+        m = M("keepbad", PWM + "user_outputs:\n  keep_on: %s\n  digital2_pin: gpio.35\n" % v, start=False)
+        m.on(trust=False)
+        time.sleep(0.5)
+        t = [l for l in m.lines if "keep_on" in l]
+        check((m.state == "Alarm" and len(t) > 0) == bad, "keep_on: %s: %s %s" % (v, m.state, t[:1]))
+        m.cut()
+
+    m = M("bounce", PWM, home=True, start=False)
+    f = m.d + "/native_localfs/config.yaml"
+    t = open(f).read().replace("hard_limits: false", "hard_limits: true").replace("limit_pos_pin", "limit_all_pin")
+    open(f, "w").write(t)
+    m.on()
+    m.cmd("G0 Z-20")
+    m.idle()
+    m.limit = -15.0
+    m.send("G1 Z-5 F1000\n")
+    m.wait_state("Alarm", 5)
+    time.sleep(1)
+
+    def clear():
+        m.send("\x18")
+        time.sleep(1.5)
+        m.cmd("$X")
+        return m.idle(4)
+    clear()
+    z = m.mpos[2]
+    m.limit = 99  # opens, and closes again on the way out
+    m.send("$J=G91 G21 Z-5 F600\n")
+    time.sleep(0.15)
+    m.limit = -99
+    m.wait_state("Alarm", 3)
+    time.sleep(0.8)
+    a = m.state
+    clear()
+    z1 = m.mpos[2]
+    r = m.cmd("$J=G91 G21 Z5 F600")
+    time.sleep(0.8)
+    check(a == "Alarm" and "error:15" in r and abs(m.mpos[2] - z1) < 0.01, "the switch bounced on the way out: into it is still refused: %s %.2f" % (a, m.mpos[2] - z1))
+    m.cmd("$J=G91 G21 Z-5 F600")
+    m.idle(4)
+    check(abs(m.mpos[2] - z1 + 5) < 0.05, "and the way out still works: %.2f" % (m.mpos[2] - z1))
+    m.done()
+
+
+def t_reset_off():
+    """Ctrl-X: spindle, coolant and outputs off at once - while it cuts, in a jog, and right behind another alarm (the message's half second)"""
+    files = {"long.nc": "G21 G90\nM3 S900\nM8\nM64 P2\n" + "G1 X100 F2400\nG1 X0\n" * 8 + "M30\n",
+             "bad.nc": "G21 G90\nM3 S900\nM8\nM64 P2\nG1 X20 F2400\nG999\nM30\n"}
+    m = M("rstoff", PWM + "  enable_pin: gpio.38\ncoolant:\n  flood_pin: gpio.39\nuser_outputs:\n  digital2_pin: gpio.35\n", files=files, start=False)
+    os.makedirs(m.d + "/native_out")
+    m.on()
+
+    def off():
+        on = len(outs(m))
+        m.send("\x18")
+        t = time.time()
+        while outs(m) and time.time() - t < 4:
+            time.sleep(0.002)
+        return on, time.time() - t
+
+    def again():
+        time.sleep(2)
+        m.send("\x18")
+        time.sleep(1.5)
+        for c in ("$X", "$DPC/Position/Trust", "$Job/Discard", "G90 G0 X0"):
+            m.cmd(c)
+        m.idle(8)
+    for i in range(3):
+        m.start("long.nc")
+        m.wait_state("Run", 5)
+        time.sleep(1.2)
+        on, dt = off()
+        x = m.mpos[0]
+        time.sleep(0.4)
+        check(on >= 2 and dt < 0.15, "reset while cutting: %d on, all off after %.3f s" % (on, dt))
+        m.seen("Recovery:interrupted", 3)
+        again()
+    for i in range(3):
+        n = len(m.lines)
+        m.start("bad.nc")
+        m.seen("ALARM:17", 8, n)
+        on, dt = off()
+        check(on >= 2 and dt < 0.15, "reset right behind an alarm: %d on, all off after %.3f s" % (on, dt))
+        again()
+    m.cmd("M3 S900")
+    m.send("$J=G91 G21 X50 F1200\n")
+    m.wait_state("Jog", 3)
+    time.sleep(0.3)
+    on, dt = off()
+    check(on >= 1 and dt < 0.15, "reset in a jog: %d on, all off after %.3f s" % (on, dt))
+    m.done()
+
+
 for name, f in list(globals().items()):
     if name.startswith("t_") and (not only or name == "t_" + only):
         print("--- %s: %s" % (name[2:], f.__doc__), flush=True)

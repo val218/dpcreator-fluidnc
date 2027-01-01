@@ -82,6 +82,9 @@ namespace Automation {
         virtual bool     park(const Action& a) { return false; }
         virtual bool     stopped() { return false; }  // inline: an alarm, the E-stop or a reset: nothing more of the list runs
         virtual bool     keepsOn(int n) { return false; }  // output n holds the work (user_outputs: keep_on)
+        // After output(n, true): an I/O expander did not take it. Says so, stops a
+        // job and forgets the "on".
+        virtual bool     kept_back(int n) { return false; }
         virtual uint32_t stops() { return 0; }             // alarms and resets so far
         virtual bool     sleep(uint32_t ms) { return false; }    // inline (M-code) waits; false = reset
     };

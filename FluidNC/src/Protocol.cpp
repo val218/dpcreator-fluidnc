@@ -551,10 +551,19 @@ void start_polling() {
     }
 }
 
+// A reset is on its way: it must not wait behind an alarm's message
+static std::atomic<bool> reset_sent { false };
+
 static void alarm_msg(ExecAlarm alarm_code) {
     log_info_to(allChannels, "ALARM: " << alarmString(alarm_code));
     log_stream(allChannels, "ALARM:" << static_cast<int>(alarm_code));
-    delay_ms(500);  // Force delay to ensure message clears serial write buffer.
+    // Time for the message to clear the serial write buffer. This task takes no
+    // events meanwhile, so a reset or an E-stop ends it: with a spindle that
+    // stays on in an alarm they came half a second late.
+    const bool estop = protocol_estop_now();
+    for (int i = 0; i < 50 && !reset_sent.load() && (estop || !protocol_estop_now()); i++) {
+        delay_ms(10);
+    }
 }
 
 void protocol_main_loop() {
@@ -759,6 +768,10 @@ static bool in_alarm() {
 
 bool protocol_estop_pressed() {
     return config && config->_control && config->_control->pins_block_unlock();
+}
+
+bool protocol_estop_now() {
+    return config && config->_control && config->_control->estop_now();
 }
 
 bool protocol_outputs_locked() {
@@ -1754,13 +1767,21 @@ static void protocol_do_fault_pin(void* arg) {
     ControlPin* pin = (ControlPin*)arg;
     log_info("Stopped by " << pin->legend());
 }
+static void end_critical() {
+    if (Homing::unhomed_axes()) {
+        set_state(State::Alarm);  // a reset ends Critical; an alarm by itself does not
+        protocol_do_alarm((void*)ExecAlarm::Unhomed);
+    } else {
+        set_state(State::Idle);
+    }
+}
+
 void protocol_do_rt_reset() {
     _stops++;
+    reset_sent.store(false);
+    // An IO16 that lost its setup is set up again here, and only this clears its
+    // alarm. But first everything stops: it can take seconds (T-r3-041 b).
     const bool expander_was_lost = UartChannel::expanderLost();
-    // An IO16 that lost its setup: only this clears it, and only when the IO16
-    // itself says that it runs the setup again. Not with the E-stop pressed: it
-    // has no 24 V for its outputs then.
-    const bool expander_out = UartChannel::expanderLost() && (protocol_estop_pressed() || !UartChannel::setUpAgain());
 
     if (state_is(State::Homing)) {
         Machine::Homing::fail(ExecAlarm::HomingFailReset);
@@ -1771,16 +1792,16 @@ void protocol_do_rt_reset() {
         // draining up to _segments more segments (about 10 ms each) while
         // alarm_msg() slept, so the machine kept moving after the reset.
         Stepper::reset();  // Stop stepping immediately, possibly losing position
+        // All off now: the alarm's message below takes half a second, and the
+        // spindle and every output stayed on for it
+        spindle->offNow();
+        config->_coolant->stop();
+        config->_userOutputs->all_off();
         protocol_do_alarm((void*)ExecAlarm::AbortCycle);
-    } else if (state_is(State::Critical) && (protocol_estop_pressed() || expander_out)) {
-        // stays locked; the restart or setUpAgain() says why
     } else if (state_is(State::Critical)) {
-        if (Homing::unhomed_axes()) {
-            set_state(State::Alarm);  // this reset ends Critical; an alarm by itself does not
-            protocol_do_alarm((void*)ExecAlarm::Unhomed);
-        } else {
-            set_state(State::Idle);
-        }
+        if (!protocol_estop_pressed() && !expander_was_lost) {
+            end_critical();
+        }  // else: stays locked; the restart or setUpAgain() says why
     } else if (state_is(State::Sleep)) {
         protocol_do_alarm((void*)ExecAlarm::AbortCycle);
     } else if (!state_is(State::Alarm) && !state_is(State::ConfigAlarm)) {
@@ -1791,6 +1812,10 @@ void protocol_do_rt_reset() {
     protocol_do_late_reset();
     if (expander_was_lost) {
         config->_userOutputs->all_off(true);  // its keep_on outputs went off with it: not on again by themselves
+        // Not with the E-stop pressed: the IO16 has no 24 V for its outputs then
+        if (!protocol_estop_pressed() && !protocol_estop_now() && UartChannel::setUpAgain() && state_is(State::Critical)) {
+            end_critical();
+        }
     }
     if (!protocol_estop_pressed()) {
         UartChannel::resumeOutputs();  // e.g. a status light; spindle, coolant and user outputs are off now
@@ -1901,6 +1926,9 @@ void IRAM_ATTR protocol_send_event_from_ISR(const Event* evt, void* arg) {
     }
 }
 void protocol_send_event(const Event* evt, void* arg) {
+    if (evt == &rtResetEvent) {
+        reset_sent.store(true);
+    }
     EventItem item { evt, arg };
     if (xQueueSend(event_queue, &item, 0) != pdTRUE) {
         keep_or_count(evt, arg);

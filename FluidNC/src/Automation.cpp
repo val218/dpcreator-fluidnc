@@ -26,6 +26,7 @@
 #include "Protocol.h"
 #include "Recovery.h"
 #include "Settings.h"
+#include "UartChannel.h"
 #include "SoftStop.h"
 #include "State.h"
 #include "System.h"
@@ -33,6 +34,8 @@
 #include <Arduino.h>  // millis
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
+
+extern TaskHandle_t pollingTask;  // Protocol.cpp
 
 namespace {
     const char* FILE_NAME = "automation.json";
@@ -93,6 +96,21 @@ namespace {
                 return false;
             }
             return config->_userOutputs->setDigital(n, on);
+        }
+        bool refused = false;  // in a job line (protocol task only)
+        bool kept_back(int n) override {
+            if (!config->_userOutputs || n < 0 || n >= MaxUserDigitalPin || !config->_userOutputs->_digitalOutput[n].heldBack()) {
+                return false;
+            }
+            config->_userOutputs->setDigital(n, false);
+            const bool running = job();
+            log_error("Not switched on: output " << n << ". The E-stop loop of the IO16 is open (E-STOP 24V IN)" << (running ? " - job stopped" : ""));
+            if (xTaskGetCurrentTaskHandle() != pollingTask) {
+                refused = true;  // the line's own error stops the job
+            } else if (running) {
+                soft_stop_request("Automation");
+            }
+            return true;
         }
         int outputState(int n) override {
             if (!config->_userOutputs || n >= MaxUserDigitalPin) {
@@ -318,8 +336,9 @@ Error automation_mcode(int code) {
     }
     // Not under the lock: the actions can wait, and the polling task keeps the
     // other rules (and the expander's input states) going meanwhile.
+    env.refused = false;
     Automation::Engine::runInline(env, actions);
-    return Error::Ok;
+    return env.refused ? Error::CheckStartupPins : Error::Ok;
 }
 
 void make_automation_commands() {

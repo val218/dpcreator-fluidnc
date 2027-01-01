@@ -12,6 +12,7 @@
 #include "Limit.h"           // limitsMinPosition / limitsMaxPosition: the work area
 #include "Machine/Axes.h"    // Axes::_numberAxis
 #include "Machine/Axis.h"    // _softLimits
+#include "UartChannel.h"  // openLoop()
 #include "Machine/Homing.h"  // homed_since_boot()
 #include "State.h"           // state_is
 #include "DpcPosition.h"     // position trusted
@@ -567,6 +568,10 @@ namespace JobCheck {
         }
         if (DpcPosition::lost_axes()) {
             check = "position", text = "position lost on " + DpcPosition::lost_letters() + " - home or set the zero";
+            return false;
+        }
+        if (const std::string open = UartChannel::openLoop(); !open.empty()) {
+            check = "io16", text = "the E-stop loop of the IO16 (" + open + ") is open: its outputs stay off - close it (E-STOP 24V IN)";
             return false;
         }
         Spindles::VFD::VFDProtocol::Health h;

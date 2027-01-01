@@ -32,6 +32,7 @@ public:
     bool stuck();
     bool safety_door_ajar();
     bool pins_block_unlock();
+    bool estop_now();  // the inputs' level itself, when this task takes no events
 
     std::string report_status();
 

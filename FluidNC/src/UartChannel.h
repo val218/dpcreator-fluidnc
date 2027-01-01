@@ -163,6 +163,12 @@ public:
 
     // ---- the expander's setup, watched (contracts r3-io16.md, Setup check)
     void addPin(Pins::ChannelPinDetail* p) { _pins_on.push_back(p); }
+    // An "on" that was kept back, by this task, since the last call: "OUT3 on
+    // uart_channel2"; "" when all went out.
+    static std::string takeHeldBack();
+    void heldBack(int index);
+    bool loopOpen() const;  // its E-stop input is open and it has outputs here
+    static std::string openLoop();  // the name of such an expander, or ""
     bool outputAllowed(int index) const;  // false: its E-stop input is open, an "on" would be dropped
     int  ownFingerprint() const { return _mon2 ? int(_crc.load()) : -1; }
 

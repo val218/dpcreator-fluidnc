@@ -19,6 +19,7 @@
 #include "ToolLen.h"
 #include "ToolMemory.h"           // work_area()
 #include "Recovery.h"             // recov_tool_wait()
+#include "UartChannel.h"          // takeHeldBack()
 #include "JobCheck.h"             // spindle_for_tool()
 #include "ToolChangers/atc.h"     // needs_zero()
 #include "MotionControl.h"        // mc_override_ctrl_update
@@ -467,6 +468,18 @@ Error gc_execute_line(const char* input_line, Channel& channel) {
     auto stopped = [&]() {
         return deferred_err(sys.abort() || Job::active() ? Error::Ok : Error::SystemGcLock);
     };
+
+    // The IO16 does not take an "on" while its E-stop loop is open. The job must
+    // not cut on without its vacuum, coolant or spindle (T-r3-041 a).
+    auto kept_back = [&]() {
+        const std::string what = UartChannel::takeHeldBack();
+        if (what.empty()) {
+            return false;
+        }
+        log_error("Not switched on: " << what << ". The E-stop loop of the IO16 is open (E-STOP 24V IN)");
+        return true;
+    };
+    UartChannel::takeHeldBack();
 
     char line[Channel::maxLine];  // comments included: 127 characters were not enough for some CAM comments
     if (strlen(input_line) >= sizeof(line)) {
@@ -2035,6 +2048,10 @@ Error gc_execute_line(const char* input_line, Channel& channel) {
             if (protocol_outputs_locked()) {
                 return stopped();  // alarm or E-stop during the spin-up: it is off, and so is the parser's M3
             }
+            if (kept_back()) {
+                spindle->offNow();
+                return deferred_err(Error::CheckStartupPins);
+            }
         }
         gc_ovr_changed();
         gc_state.modal.spindle = gc_block.modal.spindle;
@@ -2068,6 +2085,11 @@ Error gc_execute_line(const char* input_line, Channel& channel) {
             }
             config->_coolant->set_state(gc_state.modal.coolant);
             gc_ovr_changed();
+            if (kept_back()) {
+                gc_state.modal.coolant = coolant_before;
+                config->_coolant->set_state(coolant_before);
+                return deferred_err(Error::CheckStartupPins);
+            }
         }
     }
 
@@ -2088,6 +2110,10 @@ Error gc_execute_line(const char* input_line, Channel& channel) {
             if (!config->_userOutputs->setDigital((int)gc_block.values.p, turnOn)) {
                 return deferred_err(Error::PParamMaxExceeded);
             }
+            if (kept_back() || config->_userOutputs->_digitalOutput[(int)gc_block.values.p].heldBack()) {
+                config->_userOutputs->setDigital((int)gc_block.values.p, false);
+                return deferred_err(Error::CheckStartupPins);
+            }
         } else {
             return deferred_err(Error::PParamMaxExceeded);
         }
@@ -2107,6 +2133,10 @@ Error gc_execute_line(const char* input_line, Channel& channel) {
                 // written to the Modbus module's register (modbus_io aoutN:)
             } else if (!config->_userOutputs->setAnalogPercent((int)gc_block.values.e, gc_block.values.q)) {
                 return deferred_err(Error::PParamMaxExceeded);
+            }
+            if (kept_back()) {
+                config->_userOutputs->setAnalogPercent((int)gc_block.values.e, 0);
+                return deferred_err(Error::CheckStartupPins);
             }
         } else {
             return deferred_err(Error::PParamMaxExceeded);
@@ -2140,7 +2170,9 @@ Error gc_execute_line(const char* input_line, Channel& channel) {
         if (!protocol_sync_ok()) {
             return stopped();
         }
-        automation_mcode(user_mcode);
+        if (automation_mcode(user_mcode) != Error::Ok) {
+            return deferred_err(Error::CheckStartupPins);  // an output that the IO16 did not take
+        }
         if (sys.abort() || protocol_outputs_locked()) {
             return stopped();  // an input that did not come stopped the job, or a reset or alarm in a wait
         }

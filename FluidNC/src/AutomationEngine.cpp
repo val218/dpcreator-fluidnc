@@ -394,9 +394,11 @@ namespace Automation {
             switch (a.act) {
                 case Act::Out:
                     env.output(a.n, a.v != 0);
+                    env.kept_back(a.n);
                     break;
                 case Act::Toggle:
                     env.output(a.n, env.outputState(a.n) != 1);
+                    env.kept_back(a.n);
                     break;
                 case Act::Pwm:
                     env.analog(a.n, a.v);
@@ -420,6 +422,10 @@ namespace Automation {
                 case Act::Pulse:
                     if (r.phase == 0) {
                         env.output(a.n, true);
+                        if (env.kept_back(a.n)) {
+                            r.running = false;
+                            return;
+                        }
                         r.until = now + a.ms;
                         r.phase = 1;
                         return;
@@ -480,9 +486,15 @@ namespace Automation {
             switch (a.act) {
                 case Act::Out:
                     env.output(a.n, a.v != 0);
+                    if (env.kept_back(a.n)) {
+                        return false;
+                    }
                     break;
                 case Act::Toggle:
                     env.output(a.n, env.outputState(a.n) != 1);
+                    if (env.kept_back(a.n)) {
+                        return false;
+                    }
                     break;
                 case Act::Pwm:
                     env.analog(a.n, a.v);
@@ -495,6 +507,9 @@ namespace Automation {
                     break;
                 case Act::Pulse:
                     env.output(a.n, true);
+                    if (env.kept_back(a.n)) {
+                        return false;
+                    }
                     if (!env.sleep(a.ms)) {
                         env.output(a.n, false);
                         return false;
@@ -664,6 +679,9 @@ namespace Automation {
                     }
                     if (target >= 0 && target != r.out_state) {
                         env.output(r.out, target == 1);
+                        if (target == 1 && env.keepsOn(r.out)) {
+                            env.kept_back(r.out);  // the vacuum of this job
+                        }
                         r.out_state = target;
                     }
                     continue;

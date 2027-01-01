@@ -44,6 +44,7 @@ namespace Pins {
 
         // dpCREATOR: an IO expander output's changes sent, and writes skipped
         // because the output already had that state ($Expander/State OUTSENT=)
+        virtual bool heldBack() const { return false; }  // wanted on, but an expander does not take it now
         virtual bool sendCounts(uint32_t& sent, uint32_t& skipped) const { return false; }
 
         virtual bool canStep() { return false; }

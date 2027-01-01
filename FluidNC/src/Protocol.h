@@ -52,6 +52,7 @@ bool protocol_sync_ok();
 // coolant may be switched on, by whatever asks for it.
 bool protocol_outputs_locked();
 bool protocol_estop_pressed();
+bool protocol_estop_now();  // its level, also when no events are taken
 
 // dpCREATOR: alarms and resets since the start, counted before anything is
 // switched off: what ends now was stopped, it did not end by itself.

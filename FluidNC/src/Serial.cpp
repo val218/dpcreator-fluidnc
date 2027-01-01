@@ -302,10 +302,10 @@ AllChannels allChannels;
 
 Channel* pollChannels(char* line) {
     poll_gpios();
-    // Throttle polling when we are not ready for a line, thus preventing
-    // planner buffer starvation due to not calling Stepper::prep_buffer()
-    // frequently enough, which is normally called periodically at the end
-    // of protocol_exec_rt_system() via protocol_execute_realtime().
+    // One poll per pass is enough: skip this one when the same pass polls
+    // again with a line. It used to skip 50, for a planner that now runs in
+    // a task of its own: with a command waiting (jogging, behind an alarm) a
+    // Ctrl-X, a hold or a jog cancel was not read for 50 passes.
     static uint_fast8_t counter = 0;
     if (line) {
         counter = 0;
@@ -314,7 +314,7 @@ Channel* pollChannels(char* line) {
         --counter;
         return nullptr;
     }
-    counter = 50;
+    counter = 1;
 
     Channel* retval = allChannels.poll(line);
 

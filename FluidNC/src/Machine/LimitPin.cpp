@@ -13,7 +13,8 @@
 extern const ArgEvent probeEvent;  // Probe.cpp
 
 namespace Machine {
-    int8_t LimitPin::_came[MAX_N_AXIS] = {};
+    int8_t LimitPin::_came[MAX_N_AXIS]   = {};
+    float  LimitPin::_cameAt[MAX_N_AXIS] = {};
 
     LimitPin::LimitPin(axis_t axis, motor_t motor, int8_t direction, bool& pHardLimits) :
         EventPin(&limitEvent, ExecAlarm::HardLimit, "Limit"), _axis(axis), _motorNum(motor), _pHardLimits(pHardLimits) {
@@ -82,8 +83,14 @@ namespace Machine {
             }
         }
         if (active && !asProbe && !get()) {  // a new touch: the move that made it
-            plan_block_t* b = plan_get_current_block();
-            _came[_axis]    = !b || !b->steps[_axis] ? 0 : bitnum_is_true(b->direction_bits, _axis) ? -1 : 1;
+            // The contact bounces on the way out, or the axis comes back after a
+            // few mm: still the same end of the axis (T-r3-041 c). Homing sets
+            // the position anew and starts afresh.
+            plan_block_t* b   = plan_get_current_block();
+            const float   at  = get_mpos()[_axis];
+            const bool    old = !state_is(State::Homing) && _came[_axis] && fabsf(at - _cameAt[_axis]) < 5.0f;
+            if (!old) _cameAt[_axis] = at;
+            if (!old) _came[_axis]    = state_is(State::Homing) || !b || !b->steps[_axis] ? 0 : bitnum_is_true(b->direction_bits, _axis) ? -1 : 1;
         }
         if (active) {
             if (_posLimits != nullptr) {

@@ -149,6 +149,15 @@ bool Control::pins_block_unlock() {
     return false;
 }
 
+bool Control::estop_now() {
+    for (auto pin : _pins) {
+        if ((pin->letter() == 'F' || pin->letter() == 'E') && pin->defined() && pin->read()) {
+            return true;
+        }
+    }
+    return false;
+}
+
 bool Control::stuck() {
     for (auto pin : _pins) {
         if (pin->get()) {

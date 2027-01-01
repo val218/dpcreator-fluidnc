@@ -27,6 +27,7 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include "UartChannel.h"  // takeHeldBack()
 #include "Protocol.h"  // protocol_estop_pressed()
 #include <string>
 #include <vector>
@@ -69,6 +70,11 @@ namespace {
             log_error_to(out, "No user output " << n);
             return Error::InvalidValue;
         }
+        if (const std::string what = UartChannel::takeHeldBack(); on && !what.empty()) {
+            uo->setDigital(n, false);
+            log_error_to(out, "Not switched on: " << what << ". The E-stop loop of the IO16 is open (E-STOP 24V IN)");
+            return Error::CheckStartupPins;
+        }
         log_stream(out, "[OUT:" << n << "," << (on ? 1 : 0));
         return Error::Ok;
     }
@@ -86,6 +92,11 @@ namespace {
         if (!uo->setDigital(n, on)) {
             log_error_to(out, "No user output " << n);
             return Error::InvalidValue;
+        }
+        if (const std::string what = UartChannel::takeHeldBack(); on && !what.empty()) {
+            uo->setDigital(n, false);
+            log_error_to(out, "Not switched on: " << what << ". The E-stop loop of the IO16 is open (E-STOP 24V IN)");
+            return Error::CheckStartupPins;
         }
         log_stream(out, "[OUT:" << n << "," << (on ? 1 : 0));
         return Error::Ok;

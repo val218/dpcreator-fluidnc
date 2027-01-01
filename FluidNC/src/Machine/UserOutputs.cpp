@@ -16,6 +16,7 @@ namespace Machine {
     UserOutputs::~UserOutputs() {}
 
     void UserOutputs::init() {
+        check_keep_on();
         for (int i = 0; i < MaxUserDigitalPin; ++i) {
             Pin& pin = _digitalOutput[i];
             if (pin.defined()) {
@@ -32,6 +33,31 @@ namespace Machine {
                 pin.setDuty(0);
                 log_info("User Analog Output: " << i << " on Pin:" << pin.name() << " Freq:" << _analogFrequency[i] << "Hz");
             }
+        }
+    }
+
+    // A number nobody has, or a typing mistake: the owner would believe that the
+    // vacuum is safe.
+    void UserOutputs::check_keep_on() {
+        for (const char* p = _keepOn.c_str(); *p;) {
+            if (*p == ' ' || *p == ',') {
+                ++p;
+                continue;
+            }
+            char*         e;
+            unsigned long n = *p >= '0' && *p <= '9' ? strtoul(p, &e, 10) : MaxUserDigitalPin;
+            if (n >= MaxUserDigitalPin || (*e && *e != ' ' && *e != ',')) {
+                log_config_error("user_outputs/keep_on: \"" << _keepOn << "\" - numbers of digital outputs, 0 to " << int(MaxUserDigitalPin) - 1
+                                                            << ", separated by spaces");
+                return;
+            }
+            uint32_t sent, skipped;
+            if (_digitalOutput[n].undefined()) {
+                log_config_error("user_outputs/keep_on: " << int(n) << " has no digital" << int(n) << "_pin");
+            } else if (_digitalOutput[n].sendCounts(sent, skipped)) {
+                log_warn("user_outputs/keep_on: " << int(n) << " is on an IO16: the E-stop takes its 24 V, it does NOT stay on then");
+            }
+            p = e;
         }
     }
 
@@ -64,7 +90,9 @@ namespace Machine {
     void UserOutputs::all_off(bool expander_lost) {
         for (size_t io_num = 0; io_num < MaxUserDigitalPin; io_num++) {
             uint32_t sent, skipped;
-            if (keepsOn(io_num) && !(expander_lost && _digitalOutput[io_num].sendCounts(sent, skipped))) {
+            // One that an IO16 did not take (its E-stop loop was open) is forgotten
+            // here: it must not go on by itself later (T-r3-041 d).
+            if (keepsOn(io_num) && !_digitalOutput[io_num].heldBack() && !(expander_lost && _digitalOutput[io_num].sendCounts(sent, skipped))) {
                 continue;
             }
             setDigital(io_num, false);

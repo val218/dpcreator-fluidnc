@@ -51,6 +51,7 @@ namespace Pins {
 
         // For UartChannel: what the expander should show, and repairs
         enum class Seen { Fine, Resent, Wrong };
+        bool heldBack() const override { return _held; }
         bool isOutput() { return _attributes.has(Pins::PinAttributes::Output) || _pwm; }
         int  index() const { return int(_index); }
         Seen compare(bool physicalOn, bool estopClosed, uint32_t frameMs);
