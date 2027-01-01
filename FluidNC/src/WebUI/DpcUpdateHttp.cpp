@@ -14,6 +14,7 @@
 #include "../FilesLock.h"  // no update staging while a job runs
 
 #include <ESPAsyncWebServer.h>
+#include "WebUIServer.h"  // uploadPause
 
 namespace WebUI {
     namespace {
@@ -54,6 +55,7 @@ namespace WebUI {
 
         // ---- /dpc/stage
         void stageUpload(AsyncWebServerRequest* r, String filename, size_t index, uint8_t* data, size_t len, bool final) {
+            WebUI_Server::uploadPause();
             if (!index) {
                 if (_stage) {
                     DpcUpdate::stageAbort(_stage);  // an earlier upload that never finished
@@ -98,6 +100,7 @@ namespace WebUI {
 
         // ---- /dpc/webui
         void webuiUpload(AsyncWebServerRequest* r, String filename, size_t index, uint8_t* data, size_t len, bool final) {
+            WebUI_Server::uploadPause();
             if (!index) {
                 if (_webui) {
                     DpcUpdate::webuiAbort(_webui);

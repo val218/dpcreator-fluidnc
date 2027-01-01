@@ -1015,6 +1015,7 @@ namespace WebUI {
     }
     static void upd_upload(AsyncWebServerRequest* request, String filename, size_t index, uint8_t* data, size_t len, bool final) {
         wd_mark(WD_NET, "firmware update upload");
+        WebUI_Server::uploadPause();
         if (!index) {
             upd_err.clear();
             upd_done = false;
@@ -1983,13 +1984,21 @@ namespace WebUI {
     // to survive.  Time keeps the yield interval the same on any card.
     static constexpr uint32_t UPLOAD_YIELD_INTERVAL_MS = 20;
 
-    void WebUI_Server::uploadWrite(AsyncWebServerRequest* request, uint8_t* buffer, size_t length) {
+    // Every handler that takes a body calls this for each piece: a fast sender
+    // keeps the web task busy without a gap, the idle task of its core gets no
+    // time and the watchdog restarts the board after 5 s. The firmware update
+    // had no pause: 2 of 5 updates ended in a restart (bench, 1 Jan 2027).
+    void WebUI_Server::uploadPause() {
         static uint32_t last_yield = 0;
         uint32_t        now        = millis();
         if ((uint32_t)(now - last_yield) >= UPLOAD_YIELD_INTERVAL_MS) {
             last_yield = now;
             delay_ms(1);
         }
+    }
+
+    void WebUI_Server::uploadWrite(AsyncWebServerRequest* request, uint8_t* buffer, size_t length) {
+        uploadPause();
         if (_uploadFile && _upload_status == UploadStatus::ONGOING) {
             // Stop before the filesystem runs out rather than at it - on
             // LittleFS running out is a panic, not an error.

@@ -68,6 +68,7 @@ namespace WebUI {
 
     public:
         static bool started() { return _setupdone; }  // listening (FwUpdate's self-test)
+        static void uploadPause();                    // every body handler, for each piece it gets
 
     private:
         static AsyncWebServer*            _webserver;

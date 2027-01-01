@@ -22,6 +22,7 @@
 #endif
 
 #include "WebDAV.h"
+#include "WebUIServer.h"  // uploadPause
 #include "FsProbe.h"
 #include "FilesLock.h"  // no file changes while a job runs
 #include "FileStream.h"
@@ -547,6 +548,7 @@ void WebDAV::handleBody(AsyncWebServerRequest* request, unsigned char* data, siz
     // schema.  It might be useful to decode the schema to, for example, omit some reply fields,
     // but that doesn't appear to be necessary at the moment.
     if (request->method() == HTTP_PUT) {
+        WebUI::WebUI_Server::uploadPause();
         auto state = static_cast<RequestState*>(request->_tempObject);
 
         if (index == 0 && state == nullptr) {
