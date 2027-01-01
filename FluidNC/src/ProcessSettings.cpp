@@ -345,14 +345,15 @@ static Error disable_alarm_lock(const char* value, AuthenticationLevel auth_leve
     if (state_is(State::ConfigAlarm)) {
         return Error::ConfigurationInvalid;
     }
+    if ((state_is(State::Alarm) || state_is(State::Critical)) && config->_control->pins_block_unlock()) {
+        log_error_to(out, "The E-stop is pressed: release it, then reset");
+        return Error::CheckStartupPins;
+    }
     if (!state_is(State::Alarm)) {
         // Nothing is locked, so $X is a no-op.  In particular it must not run
         // the after_unlock macro while a job is running - that would nest a
         // macro job into the middle of the program.
         return Error::Ok;
-    }
-    if (config->_control->pins_block_unlock()) {
-        return Error::CheckStartupPins;  // the E-stop is still pressed
     }
     if (config->_control->safety_door_ajar()) {
         send_alarm(ExecAlarm::StartupPin);
