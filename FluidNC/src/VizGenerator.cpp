@@ -1280,7 +1280,7 @@ static void file_gone(const std::string& nc) {
 }
 
 static bool idle_no_job() {
-    return !Job::active() && (state_is(State::Idle) || state_is(State::Alarm) || state_is(State::Sleep));
+    return !Job::active() && (state_is(State::Idle) || state_is(State::Alarm) || state_is(State::Critical) || state_is(State::Sleep));
 }
 
 // Start the next request that is due and allowed now. Uploads (Auto) wait
@@ -1649,7 +1649,7 @@ void viz_poll() {
     if (!_viz_task) _viz_task = xTaskGetCurrentTaskHandle();
     static uint32_t last_slice_ms = 0;
     // No heap walks while the machine moves (this runs on the step interrupt's core)
-    ram_guard_poll((state_is(State::Idle) || state_is(State::Alarm)) && !Job::active());
+    ram_guard_poll((state_is(State::Idle) || state_is(State::Alarm) || state_is(State::Critical)) && !Job::active());
     drain_commands();
     prep_poll();
     ram_wait_notice();

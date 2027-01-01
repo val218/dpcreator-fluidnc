@@ -460,6 +460,14 @@ Error gc_execute_line(const char* input_line, Channel& channel) {
         return Error::Deferred;
     };
 
+    // The moves before this line ended in an alarm or a reset: nothing of the
+    // rest of the line may run. Since 20 Dec 2026 the wait also ends in an alarm,
+    // and the M3 behind it started the spindle with the E-stop pressed
+    // (T-r3-034 a); so did M8, M62 and the M-codes of automations.
+    auto stopped = [&]() {
+        return deferred_err(sys.abort() || Job::active() ? Error::Ok : Error::SystemGcLock);
+    };
+
     char line[Channel::maxLine];  // comments included: 127 characters were not enough for some CAM comments
     if (strlen(input_line) >= sizeof(line)) {
         return Error::LineLengthExceeded;
@@ -1899,7 +1907,9 @@ Error gc_execute_line(const char* input_line, Channel& channel) {
     // [4. Set spindle speed ]:
     if ((gc_state.spindle_speed != gc_block.values.s) || syncLaser) {
         if (gc_state.modal.spindle != SpindleState::Disable && !laserIsMotion && !state_is(State::CheckMode)) {
-            protocol_buffer_synchronize();
+            if (!protocol_sync_ok()) {
+                return stopped();
+            }
             spindle->setState(gc_state.modal.spindle, disableLaser ? 0 : (uint32_t)gc_block.values.s);
             gc_ovr_changed();
         }
@@ -1919,9 +1929,8 @@ Error gc_execute_line(const char* input_line, Channel& channel) {
         // went on at once with the old one.
         const int by_hand = state_is(State::CheckMode) ? -1 : tool_by_hand(gc_state.selected_tool);
         if (by_hand >= 0) {
-            protocol_buffer_synchronize();
-            if (sys.abort()) {
-                return Error::Ok;
+            if (!protocol_sync_ok()) {
+                return stopped();
             }
             spindle->spinDown();
             config->_coolant->off();
@@ -1940,14 +1949,16 @@ Error gc_execute_line(const char* input_line, Channel& channel) {
             protocol_send_event(&feedHoldEvent);
             protocol_execute_realtime();  // until cycle start
             recov_tool_hold(-1);
-            if (sys.abort()) {
-                return Error::Ok;
+            if (sys.abort() || protocol_outputs_locked()) {
+                return stopped();
             }
         }
         if (gc_state.selected_tool != gc_state.current_tool || again) {
             bool stopped_spindle = false;   // was spindle stopped via the change
             bool new_spindle     = false;   // was the spindle changed
-            protocol_buffer_synchronize();  // wait for motion in buffer to finish
+            if (!protocol_sync_ok()) {      // wait for motion in buffer to finish
+                return stopped();
+            }
 
             // Back to a spindle that still has this tool in: only the spindle
             // is switched, its changer has nothing to do.
@@ -1983,7 +1994,9 @@ Error gc_execute_line(const char* input_line, Channel& channel) {
         gc_state.selected_tool = gc_block.values.q;
         bool stopped_spindle   = false;  // was spindle stopped via the change
         bool new_spindle       = false;  // was the spindle changed
-        protocol_buffer_synchronize();   // wait for motion in buffer to finish
+        if (!protocol_sync_ok()) {       // wait for motion in buffer to finish
+            return stopped();
+        }
         Spindles::Spindle* old = spindle;
         Spindles::Spindle::switchSpindle(gc_state.selected_tool, Spindles::SpindleFactory::objects(), spindle, stopped_spindle, new_spindle);
         if (stopped_spindle) {
@@ -2007,8 +2020,13 @@ Error gc_execute_line(const char* input_line, Channel& channel) {
         // NOTE: All spindle state changes are synced, even in laser mode. Also, pl_data,
         // rather than gc_state, is used to manage laser state for non-laser motions.
         if (!state_is(State::CheckMode)) {
-            protocol_buffer_synchronize();
+            if (!protocol_sync_ok()) {
+                return stopped();
+            }
             spindle->setState(gc_block.modal.spindle, (uint32_t)pl_data->spindle_speed);
+            if (protocol_outputs_locked()) {
+                return stopped();  // alarm or E-stop during the spin-up: it is off, and so is the parser's M3
+            }
         }
         gc_ovr_changed();
         gc_state.modal.spindle = gc_block.modal.spindle;
@@ -2021,6 +2039,7 @@ Error gc_execute_line(const char* input_line, Channel& channel) {
     // you can turn them off simultaneously with M9.  You can turn them off separately
     // with real-time overrides, but that is out of the scope of GCode.
     if (gc_block.coolant != GCodeCoolant::None) {
+        const CoolantState coolant_before = gc_state.modal.coolant;
         switch (gc_block.coolant) {
             case GCodeCoolant::None:
                 break;
@@ -2035,7 +2054,10 @@ Error gc_execute_line(const char* input_line, Channel& channel) {
                 break;
         }
         if (!state_is(State::CheckMode)) {
-            protocol_buffer_synchronize();
+            if (!protocol_sync_ok()) {
+                gc_state.modal.coolant = coolant_before;
+                return stopped();
+            }
             config->_coolant->set_state(gc_state.modal.coolant);
             gc_ovr_changed();
         }
@@ -2047,7 +2069,9 @@ Error gc_execute_line(const char* input_line, Channel& channel) {
         (gc_block.modal.io_control == IoControl::DigitalOnImmediate) || (gc_block.modal.io_control == IoControl::DigitalOffImmediate)) {
         if (gc_block.values.p < MaxUserDigitalPin) {
             if ((gc_block.modal.io_control == IoControl::DigitalOnSync) || (gc_block.modal.io_control == IoControl::DigitalOffSync)) {
-                protocol_buffer_synchronize();
+                if (!protocol_sync_ok()) {
+                    return stopped();
+                }
             }
             bool turnOn = gc_block.modal.io_control == IoControl::DigitalOnSync || gc_block.modal.io_control == IoControl::DigitalOnImmediate;
             if (!config->_userOutputs->setDigital((int)gc_block.values.p, turnOn)) {
@@ -2064,8 +2088,8 @@ Error gc_execute_line(const char* input_line, Channel& channel) {
             } else if (gc_block.values.q > 100.0f) {
                 gc_block.values.q = 100.0f;
             }
-            if (gc_block.modal.io_control == IoControl::SetAnalogSync) {
-                protocol_buffer_synchronize();
+            if (gc_block.modal.io_control == IoControl::SetAnalogSync && !protocol_sync_ok()) {
+                return stopped();
             }
             if (config->_userOutputs->_analogOutput[(int)gc_block.values.e].undefined() &&
                 Modbus::Bus::analog_out((int)gc_block.values.e, gc_block.values.q)) {
@@ -2102,11 +2126,13 @@ Error gc_execute_line(const char* input_line, Channel& channel) {
 
     // M100-M199: an automation's actions, after the moves before it (like M62).
     if (user_mcode >= 0 && !state_is(State::CheckMode)) {
-        protocol_buffer_synchronize();
-        if (sys.abort()) {
-            return Error::Ok;
+        if (!protocol_sync_ok()) {
+            return stopped();
         }
         automation_mcode(user_mcode);
+        if (sys.abort() || protocol_outputs_locked()) {
+            return stopped();  // an input that did not come stopped the job, or a reset or alarm in a wait
+        }
     }
 
     // [9. Override control ]: NOT SUPPORTED. Always enabled, except for parking control.
@@ -2274,7 +2300,9 @@ Error gc_execute_line(const char* input_line, Channel& channel) {
             // Then either break or fall through to actually stop.
             break;
         case ProgramFlow::Paused:
-            protocol_buffer_synchronize();  // Sync and finish all remaining buffered motions before moving on.
+            if (!protocol_sync_ok()) {      // Sync and finish all remaining buffered motions before moving on.
+                return stopped();
+            }
             if (!state_is(State::CheckMode)) {
                 protocol_send_event(&feedHoldEvent);
                 protocol_execute_realtime();  // Execute suspend.
@@ -2282,7 +2310,9 @@ Error gc_execute_line(const char* input_line, Channel& channel) {
             break;
         case ProgramFlow::CompletedM2:
         case ProgramFlow::CompletedM30:
-            protocol_buffer_synchronize();  // Sync and finish all remaining buffered motions before moving on.
+            if (!protocol_sync_ok()) {      // Sync and finish all remaining buffered motions before moving on.
+                return stopped();           // not the end of the program: an alarm stopped its last move
+            }
 
             if (Channel* jc = Job::channel()) {
                 in_job = true;
@@ -2383,8 +2413,7 @@ static Error gc_wait_on_input(bool is_digital, objnum_t input_number, WaitOnInpu
         // "G1 X100" then "M66 P0 L0" reads the input at X100, not at the start
         // of the move (the line is executed when it is parsed, ahead of motion).
         if (!state_is(State::CheckMode)) {
-            protocol_buffer_synchronize();
-            if (sys.abort()) {
+            if (!protocol_sync_ok()) {
                 return Error::Ok;
             }
         }
@@ -2444,8 +2473,7 @@ static Error gc_wait_on_input(bool is_digital, objnum_t input_number, WaitOnInpu
         set_numbered_param(5399, 0);
         return Error::Ok;
     }
-    protocol_buffer_synchronize();
-    if (sys.abort()) {
+    if (!protocol_sync_ok()) {
         return Error::Ok;
     }
 
@@ -2491,7 +2519,7 @@ static Error gc_wait_on_input(bool is_digital, objnum_t input_number, WaitOnInpu
             return Error::Ok;
         }
         protocol_execute_realtime();  // hold, reset, status reports
-        if (sys.abort()) {
+        if (sys.abort() || protocol_outputs_locked()) {
             return Error::Ok;
         }
         delay_ms(1);

@@ -513,7 +513,10 @@ namespace Automation {
                             if (a.on_timeout == OnTimeout::Hold) {
                                 env.hold(why);
                             } else {
-                                env.message(why);
+                                // "stop" ends the job. Until T-r3-034 it ended only
+                                // this M-code: "Clamp not closed", and the job cut on.
+                                env.stop(why);
+                                return false;
                             }
                             return true;  // the M-code ends here; not an error
                         }

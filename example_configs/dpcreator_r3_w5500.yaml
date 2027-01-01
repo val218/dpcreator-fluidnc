@@ -188,6 +188,7 @@ PWM:
   s0_with_disable: true
   spinup_ms: 2000
   spindown_ms: 2000
+  off_on_alarm: true
   tool_num: 0
   speed_map: 0=0.000% 24000=100.000%
 

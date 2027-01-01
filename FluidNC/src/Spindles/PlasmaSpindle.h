@@ -77,7 +77,7 @@ namespace Spindles {
 
         void setSpeedfromISR(uint32_t dev_speed) override;
         IsrSpeedFn isr_speed_fn() override;
-        void setState(SpindleState state, SpindleSpeed speed) override;
+        void applyState(SpindleState state, SpindleSpeed speed) override;
         void config_message() override;
 
         // Methods introduced by this base clase

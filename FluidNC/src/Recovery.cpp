@@ -694,7 +694,7 @@ static uint32_t recov_interval_ms() {
 // meanwhile just starts that much later.
 static bool still_for(uint32_t ms) {
     static uint32_t since = 0;
-    bool still = (state_is(State::Idle) || state_is(State::Alarm) || state_is(State::ConfigAlarm) || state_is(State::Sleep)) &&
+    bool still = (state_is(State::Idle) || state_is(State::Alarm) || state_is(State::Critical) || state_is(State::ConfigAlarm) || state_is(State::Sleep)) &&
                  !Job::active() && plan_queued_blocks() == 0 && Stepper::buffered_us() == 0;
     uint32_t now = millis();
     if (!still) {
@@ -949,6 +949,15 @@ void recov_poll() {
         } else if (_eof == _file && protocol_restart_count() == _eofRestarts.load() && !state_is(State::Alarm) &&
                    !state_is(State::Critical)) {
             // Reached the end of the file and its last move ran out: finished.
+            // A laser file without M5 / M30 left the beam on at full power with
+            // the machine standing still (T-r3-034 g). A router spindle stays as
+            // the file left it.
+            if (spindle && spindle->isRateAdjusted() && gc_state.modal.spindle != SpindleState::Disable) {
+                spindle->stop();
+                gc_state.modal.spindle = SpindleState::Disable;
+                gc_ovr_changed();
+                log_warn("The job ended without M5: laser switched off");
+            }
             stats_job_end("done", _r.line);
             if (_r.path.find("/.dpc/") == std::string::npos) _jobsDone++;
             _r    = Record();

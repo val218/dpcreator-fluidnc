@@ -57,7 +57,7 @@ namespace Spindles {
         set_output(dev_speed);
     }
 
-    void HBridge::setState(SpindleState state, SpindleSpeed speed) {
+    void HBridge::applyState(SpindleState state, SpindleSpeed speed) {
         if (sys.abort()) {
             return;  // Block during abort.
         }

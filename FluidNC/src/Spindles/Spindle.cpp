@@ -9,6 +9,7 @@
 #include <strings.h>
 
 #include "System.h"  //sys.spindle_speed_ovr
+#include "Protocol.h"  // protocol_outputs_locked()
 
 #include <cctype>
 #include <cstdlib>
@@ -19,6 +20,22 @@ std::atomic<Spindles::Spindle*> spindle_isr { nullptr };
 
 namespace Spindles {
     // ========================= Spindle ==================================
+
+    bool Spindle::_no_wait = false;
+
+    void Spindle::setState(SpindleState state, uint32_t speed) {
+        if (state != SpindleState::Disable && protocol_outputs_locked()) {
+            log_debug(name() << ": stays off, alarm or E-stop");
+            return;
+        }
+        applyState(state, speed);
+    }
+
+    void Spindle::offNow() {
+        _no_wait = true;
+        applyState(SpindleState::Disable, 0);
+        _no_wait = false;
+    }
 
     void Spindle::init_atc() {
         auto atcs = ATCs::ATCFactory::objects();
@@ -339,6 +356,15 @@ namespace Spindles {
                 }
                 break;
         }
+        // Before the waits: an alarm or a reset during them switches the spindle
+        // off, and that must stand. Written after them, the next M3 took it for
+        // running and did not wait for the spin-up (T-r3-034 h).
+        _current_state = state;
+        _current_speed = speed;
+        if (_no_wait) {
+            return;
+        }
+
         int32_t dwell = 0;
         if (down) {
             dwell = (down < maxSpeed() ? _spindown_ms * down / maxSpeed() : _spindown_ms);
@@ -350,8 +376,5 @@ namespace Spindles {
             log_debug("Spin up delay ms:" << dwell);
             dwell_ms((uint32_t)dwell, DwellMode::SysSuspend);
         }
-
-        _current_state = state;
-        _current_speed = speed;
     }
 }

@@ -105,7 +105,7 @@ expander reports it (1 = 24 V present) – it needs no config.yaml entry.
 | `pulse` | `n`, `time` | on, wait, off |
 | `pwm` | `n` (0–3), `value` 0–100 | analog output (`analog<n>_pin` or a Modbus one) |
 | `wait` | `time` | |
-| `wait_input` | `input`, `value` 0/1, `timeout`, `on_timeout`, `text` | `on_timeout`: `stop` (default; the rule ends with a message), `continue`, `hold` (feed hold) |
+| `wait_input` | `input`, `value` 0/1, `timeout`, `on_timeout`, `text` | `on_timeout`: `stop` (default; the rule ends with a message; **in an M-code of a job the job stops too**: slowed down, position kept, spindle and outputs off), `continue`, `hold` (feed hold) |
 | `msg` | `text` | |
 | `hold` | `text` | feed hold, resumable with cycle start |
 | `park` | `x`, `y` (optional, machine mm) | api 18. Idle only: Z up to the safe height, then X/Y. X/Y only when X, Y and Z are homed and the position is inside the machine; otherwise only Z |

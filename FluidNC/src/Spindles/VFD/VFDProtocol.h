@@ -115,6 +115,12 @@ namespace Spindles {
             static bool  health(Health& h);  // false: no VFD spindle
             static Uart* uart();             // the VFD's UART, or nullptr
 
+            // Polling task: the spindle in use stopped answering, or stands
+            // still, while a job cuts: feed hold (T-r3-034 f).
+            static void watch();
+            static bool lost();        // it runs and does not answer: no resume
+            static bool has_turned();  // the drive has reported a speed since boot
+
             // A protocol's speed parser hands the drive's speed here. The
             // spindle's speed sync gets it only while it waits for it, so
             // answers to the "are you there" polls never queue up as stale

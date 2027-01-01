@@ -339,7 +339,7 @@ static Error fileSendJson(const char* parameter, AuthenticationLevel auth_level,
 
 static Error runFile(const Volume& fs, const char* parameter, AuthenticationLevel auth_level, Channel& out) {
     Error err;
-    if (state_is(State::Alarm) || state_is(State::ConfigAlarm)) {
+    if (state_is(State::Alarm) || state_is(State::Critical) || state_is(State::ConfigAlarm)) {
         log_string(out, "Alarm");
         return Error::IdleError;
     }

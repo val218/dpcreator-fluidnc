@@ -168,12 +168,12 @@ namespace {
 }
 
 void toollib_poll() {
-    if (_copyDue && !Job::active() && (state_is(State::Idle) || state_is(State::Alarm))) write_copy();
+    if (_copyDue && !Job::active() && (state_is(State::Idle) || state_is(State::Alarm) || state_is(State::Critical))) write_copy();
     if (_loaded) return;
     // This runs on the task that fills the step buffer: an SD read (or a
     // failing mount) must not run while anything moves - a job streamed from
     // the WebUI or the Uploader runs without the SD card.
-    if (!state_is(State::Idle) && !state_is(State::Alarm)) return;
+    if (!state_is(State::Idle) && !state_is(State::Alarm) && !state_is(State::Critical)) return;
     load_copy();  // at once: the tools and their spindles before the card is up
     uint32_t now = millis();
     if (_lastTry && now - _lastTry < 10000) return;  // no card: try again in 10 s, never per pass

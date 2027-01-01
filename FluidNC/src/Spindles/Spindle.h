@@ -64,8 +64,20 @@ namespace Spindles {
         virtual void init_atc();
         std::string  atc_info() { return _atc_info; };
 
-        // Used by Protocol.cpp to restore the state during a restart
-        virtual void   setState(SpindleState state, uint32_t speed) = 0;
+        // The only way to switch a spindle. On is refused in an alarm and while
+        // the E-stop is pressed (protocol_outputs_locked), whoever asks: a line
+        // that was waiting, an override, the end of a hold (T-r3-034).
+        void setState(SpindleState state, uint32_t speed);
+        // Off now, without waiting for it to stand still: an alarm or a reset
+        // does not wait, and takes no other command, before everything is off.
+        void offNow();
+
+    protected:
+        // What the spindle type does for setState()
+        virtual void applyState(SpindleState state, uint32_t speed) = 0;
+        static bool  _no_wait;  // in offNow(): no spin-down delay, no speed sync
+
+    public:
         SpindleState   get_state() { return _current_state; };
         void           stop() { setState(SpindleState::Disable, 0); }
         virtual void   config_message() = 0;

@@ -44,6 +44,14 @@ void protocol_auto_cycle_start();
 // Block until all buffered steps are executed
 void protocol_buffer_synchronize();
 
+// dpCREATOR: wait for the moves before this line. False: a reset or an alarm
+// came meanwhile, the rest of the line must not run.
+bool protocol_sync_ok();
+
+// dpCREATOR: an alarm, or the E-stop / fault input is active: no spindle and no
+// coolant may be switched on, by whatever asks for it.
+bool protocol_outputs_locked();
+
 // Disables the stepper motors or schedules it to happen
 void protocol_disable_steppers();
 void protocol_cancel_disable_steppers();

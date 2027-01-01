@@ -322,7 +322,9 @@ bool mc_dwell(int32_t milliseconds) {
     if (milliseconds < 0 || state_is(State::CheckMode)) {
         return false;
     }
-    protocol_buffer_synchronize();
+    if (!protocol_sync_ok()) {
+        return false;
+    }
     return dwell_ms(milliseconds, DwellMode::Dwell);
 }
 
@@ -342,9 +344,8 @@ GCUpdatePos mc_probe_cycle(float* target, plan_line_data_t* pl_data, bool away, 
         return config->_probe->_check_mode_start ? GCUpdatePos::None : GCUpdatePos::Target;
     }
     // Finish all queued commands and empty planner buffer before starting probe cycle.
-    protocol_buffer_synchronize();
-    if (sys.abort()) {
-        return GCUpdatePos::None;  // Return if system reset has been issued.
+    if (!protocol_sync_ok()) {
+        return GCUpdatePos::None;  // Return if system reset has been issued, or an alarm.
     }
 
     Stepping::beginLowLatency();

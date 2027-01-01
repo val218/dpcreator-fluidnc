@@ -351,6 +351,9 @@ static Error disable_alarm_lock(const char* value, AuthenticationLevel auth_leve
         // macro job into the middle of the program.
         return Error::Ok;
     }
+    if (config->_control->pins_block_unlock()) {
+        return Error::CheckStartupPins;  // the E-stop is still pressed
+    }
     if (config->_control->safety_door_ajar()) {
         send_alarm(ExecAlarm::StartupPin);
         return Error::CheckDoor;
@@ -1174,7 +1177,7 @@ static Error showHeap(const char* value, AuthenticationLevel auth_level, Channel
     // with interrupts masked: the step interrupt comes late (R3 Monitor,
     // e71028f soak, 26 Dec 2026: 0.3-0.45 ms pauses in 7 of 341 runs, while it
     // read $Heap/Show during jobs). So: only while the machine stands still.
-    const bool still    = (state_is(State::Idle) || state_is(State::Alarm)) && !Job::active();
+    const bool still    = (state_is(State::Idle) || state_is(State::Alarm) || state_is(State::Critical)) && !Job::active();
     size_t     maxBlock = still ? platform_max_free_block() : 0;
     if (maxBlock) {
         log_info("Heap free: " << xPortGetFreeHeapSize() << " min: " << heapLowWater << " max block: " << (unsigned)maxBlock
@@ -1832,7 +1835,12 @@ Error execute_line(const char* line, Channel& channel, AuthenticationLevel auth_
     if (result != Error::Ok && result != Error::Reset && result != Error::Deferred) {
         log_error_to(channel, "Bad GCode: " << line);
         if (Job::active()) {
-            send_alarm(ExecAlarm::GCodeError);
+            // The lines before this one are good: let them finish and stop at
+            // their end. The alarm used to come first and stopped the axes dead
+            // at full speed, with the position still trusted (T-r3-034 j).
+            if (protocol_sync_ok()) {
+                send_alarm(ExecAlarm::GCodeError);
+            }
         }
     }
     return result;

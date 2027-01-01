@@ -32,7 +32,7 @@ namespace Spindles {
                         << atc_info());
     }
 
-    void OnOff::setState(SpindleState state, SpindleSpeed speed) {
+    void OnOff::applyState(SpindleState state, SpindleSpeed speed) {
         if (sys.abort()) {
             return;  // Block during abort.
         }

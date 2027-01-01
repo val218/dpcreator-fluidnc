@@ -245,7 +245,7 @@ namespace DpcUpdate {
 
         // Machine state the update needs (DPC-UP/1 section 7)
         const char* refusal() {
-            if (!(state_is(State::Idle) || state_is(State::Alarm) || state_is(State::ConfigAlarm))) {
+            if (!(state_is(State::Idle) || state_is(State::Alarm) || state_is(State::Critical) || state_is(State::ConfigAlarm))) {
                 return "the machine is not Idle";
             }
             if (Job::active()) {
@@ -387,7 +387,7 @@ namespace DpcUpdate {
                     }
                 }
             }
-            bool        estopBefore = state_is(State::Alarm);
+            bool        estopBefore = state_is(State::Alarm) || state_is(State::Critical);
             std::string now;
             uint32_t    t0 = millis(), asked = 0;
             delay_ms(700);  // the device restarts (the pendant also says HELLO by itself when it connects)
@@ -401,7 +401,7 @@ namespace DpcUpdate {
                 }
                 delay_ms(20);
             }
-            if (base == "uart1" && !estopBefore && state_is(State::Alarm)) {
+            if (base == "uart1" && !estopBefore && (state_is(State::Alarm) || state_is(State::Critical))) {
                 // the pendant feeds the E-stop line: it may drop while the pendant restarts
                 log_info("Pendant restarted after its update: the E-stop line dropped meanwhile - reset the alarm");
             }

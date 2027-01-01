@@ -2,6 +2,7 @@
 
 #include "Spindles/VFDSpindle.h"
 #include "MotionControl.h"  // mc_critical
+#include "Protocol.h"       // feedHoldEvent
 #include "Modbus/ModbusBus.h"  // a bus shared with Modbus I/O modules
 
 #include <freertos/task.h>
@@ -39,6 +40,7 @@ namespace Spindles {
             uint32_t              fails_in_row = 0;
             uint32_t              error_count  = 0;
             std::atomic<uint32_t> last_rpm { 0 };
+            std::atomic<bool>     turned { false };    // reported a speed since boot
             std::string           last_why;
             bool                  warned = false;  // "not answering" was printed for this run of failures
 
@@ -89,12 +91,76 @@ namespace Spindles {
             return true;
         }
 
+        bool VFDProtocol::has_turned() {
+            return turned;
+        }
+
+        bool VFDProtocol::lost() {
+            if (!active || active != spindle || SpindleState(want_mode.load()) == SpindleState::Disable) {
+                return false;
+            }
+            std::lock_guard<std::mutex> l(health_lock);
+            return fails_in_row >= FAILS_FOR_DOWN;
+        }
+
+        void VFDProtocol::watch() {
+            static bool     up_to_speed = false;  // it has turned at half its speed or more since M3
+            static uint32_t slow_since  = 0;      // ms, 0: not slow
+            const uint32_t  STAND_MS    = 3000;
+
+            const uint32_t want = want_speed.load();
+            if (!active || active != spindle || SpindleState(want_mode.load()) == SpindleState::Disable || want == 0) {
+                up_to_speed = false;
+                slow_since  = 0;
+                return;
+            }
+            static uint32_t held_at = 0;  // the hold needs a moment to be taken: ask once
+            const uint32_t  now     = xTaskGetTickCount() * portTICK_PERIOD_MS;
+            if (held_at && now - held_at < 1000) {
+                return;
+            }
+            const uint32_t is = last_rpm.load();
+            if (is >= want / 2) {
+                up_to_speed = true;
+            }
+            if (!state_is(State::Cycle) || active->_syncing || commands_waiting()) {
+                slow_since = 0;
+                return;
+            }
+            if (lost()) {
+                // The drive runs on by itself: hold, and keep it turning. Resume
+                // is refused until it answers (protocol_do_cycle_start).
+                log_error(active->name() << ": the drive does not answer, job held. Check the RS485 cable, then Resume or Stop");
+                held_at = now ? now : 1;
+                protocol_send_event(&feedHoldEvent);
+                return;
+            }
+            if (!up_to_speed || is >= want / 10) {
+                slow_since = 0;
+                return;
+            }
+            if (!slow_since) {
+                slow_since = now ? now : 1;
+            } else if (now - slow_since >= STAND_MS) {
+                // Tripped: also take the run command back. Resume starts it
+                // again, waits for its speed, and ends in an alarm without it.
+                slow_since = 0;
+                log_error(active->name() << ": the spindle stands still while the job cuts, job held. Check the drive, then Resume or Stop");
+                held_at = now ? now : 1;
+                protocol_send_event(&feedHoldEvent);
+                protocol_send_event(&accessoryOverrideEvent, (void*)AccessoryOverride::SpindleStopOvr);
+            }
+        }
+
         Uart* VFDProtocol::uart() {
             return active ? active->_uart : nullptr;
         }
 
         void VFDProtocol::report_speed(VFDSpindle* spindle, uint32_t dev_speed) {
             last_rpm = dev_speed;
+            if (dev_speed) {
+                turned = true;
+            }
             if (spindle->_syncing) {
                 xQueueSend(vfd_speed_queue, &dev_speed, 0);
             }

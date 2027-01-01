@@ -537,7 +537,7 @@ namespace DpcNet {
     }
 
     static bool busy(Channel& out) {
-        if (Job::active() || !(state_is(State::Idle) || state_is(State::Alarm))) {
+        if (Job::active() || !(state_is(State::Idle) || state_is(State::Alarm) || state_is(State::Critical))) {
             log_error_to(out, "Network: only when Idle (no job)");
             return true;
         }

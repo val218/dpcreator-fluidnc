@@ -73,6 +73,7 @@ namespace Automation {
         virtual bool     analog(int n, float percent)      = 0;
         virtual void     message(const std::string& text)  = 0;
         virtual void     hold(const std::string& text)     = 0;  // feed hold
+        virtual void     stop(const std::string& text) { message(text); }  // inline: end the job
         virtual bool     gcode(const std::string& text)    = 0;  // false: not Idle, not run
         // Counts the jobs of the SD card that ran to their end (event job_done):
         // not a stopped one, a tool change, an alarm, a macro or a typed move.

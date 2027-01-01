@@ -188,6 +188,7 @@ PWM:
   s0_with_disable: true
   spinup_ms: 2000
   spindown_ms: 2000
+  off_on_alarm: true
   tool_num: 0
   speed_map: 0=0.000% 24000=100.000%
 
@@ -226,6 +227,8 @@ coolant:
 control:
   # E-stop sense on GPIO46, HIGH = E-stop active (the hardware also cuts
   # the step/dir outputs). A press stops at once with ALARM:13 (Hard Stop).
+  # It switches off spindle, coolant and user outputs, and the R3 stays locked
+  # until the E-stop is released and a reset follows.
   # GPIO46 is a strapping pin: no :pu / :pd here, and never an output.
   estop_pin: gpio.46
   safety_door_pin: NO_PIN

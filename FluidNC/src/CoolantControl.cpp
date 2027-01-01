@@ -4,6 +4,7 @@
 
 #include "CoolantControl.h"
 #include "System.h"
+#include "Protocol.h"  // protocol_outputs_locked()
 
 void CoolantControl::init() {
     static bool init_message = true;  // used to show messages only once.
@@ -72,6 +73,9 @@ void CoolantControl::stop() {
 void CoolantControl::set_state(CoolantState state) {
     if (sys.abort() || (_previous_state.Mist == state.Mist && _previous_state.Flood == state.Flood)) {
         return;  // Block during abort or if no change
+    }
+    if ((state.Mist || state.Flood) && protocol_outputs_locked()) {
+        return;  // nothing goes on in an alarm or with the E-stop pressed
     }
     write(state);
 

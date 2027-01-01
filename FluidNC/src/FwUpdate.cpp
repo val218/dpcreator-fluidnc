@@ -432,7 +432,7 @@ namespace FwUpdate {
         if (_setupOk ? now - _setupAt < 15000 : now < 45000) {
             return;  // still coming up
         }
-        if (Job::active() || !(state_is(State::Idle) || state_is(State::Alarm) || state_is(State::ConfigAlarm))) {
+        if (Job::active() || !(state_is(State::Idle) || state_is(State::Alarm) || state_is(State::Critical) || state_is(State::ConfigAlarm))) {
             return;  // not in the middle of something
         }
         if (!_failAt) {

@@ -52,6 +52,7 @@
 #include <memory>   // std::unique_ptr
 #include "WdTrace.h"  // where the watched tasks are (task watchdog report)
 #include "SoftStop.h"  // soft_stop_poll()
+#include "Spindles/VFD/VFDProtocol.h"  // watch(), lost()
 
 volatile ExecAlarm lastAlarm;  // The most recent alarm code
 
@@ -398,6 +399,7 @@ static void poll_once() {
         soft_stop_poll();  // a Stop waiting for the machine to stand still
         wd_mark(WD_POLL, "stall_watch");
         stall_watch();  // a screen without answers while nothing runs: say where (R3.1)
+        Spindles::VFD::VFDProtocol::watch();  // a drive that stopped answering or turning in a job: hold
         wd_mark(WD_POLL, "motion_stats_poll");
         MotionStats::poll();  // max rate vs the step engine's limit: warn
         wd_mark(WD_POLL, "fw_selftest_poll");
@@ -749,6 +751,23 @@ void protocol_buffer_synchronize() {
     } while (plan_get_current_block() || state_is(State::Cycle));
 }
 
+static bool in_alarm() {
+    return state_is(State::Alarm) || state_is(State::ConfigAlarm) || state_is(State::Critical);
+}
+
+static bool estop_pressed() {
+    return config && config->_control && config->_control->pins_block_unlock();
+}
+
+bool protocol_outputs_locked() {
+    return in_alarm() || estop_pressed();
+}
+
+bool protocol_sync_ok() {
+    protocol_buffer_synchronize();
+    return !sys.abort() && !in_alarm();
+}
+
 // Auto-cycle start triggers when there is a motion ready to execute and if the main program is not
 // actively parsing commands.
 // NOTE: This function is called from the main loop, buffer sync, and mc_move_motors() only and executes
@@ -786,6 +805,8 @@ static void protocol_run_startup_lines() {
 static void protocol_do_start_homing() {
     Machine::Homing::run_cycles(Machine::Homing::AllCycles);
 }
+
+static void protocol_do_alarm(void* alarmVoid);
 
 static std::atomic<uint32_t> _restarts { 0 };
 uint32_t                     protocol_restart_count() { return _restarts.load(); }
@@ -839,6 +860,15 @@ static void protocol_do_soft_restart() {
         return;
     }
 
+    // The E-stop is still pressed: locked until it is released and a reset
+    // follows. Before, a reset made the machine ready and M3 and moves ran
+    // (T-r3-034 e). Also at power-on.
+    if (estop_pressed()) {
+        protocol_do_alarm((void*)ExecAlarm::HardStop);
+        log_error("The E-stop is pressed: release it, then reset");
+        return;
+    }
+
     // The door input reports only changes, so a door that stayed open
     // across the reset would go unnoticed.  Check its level here, before
     // the after_reset macro can start anything.
@@ -880,6 +910,12 @@ static void protocol_do_start() {
 
 static void protocol_do_alarm(void* alarmVoid) {
     lastAlarm = (ExecAlarm)((int)(intptr_t)alarmVoid);
+    // Still moving: stop the steps. Most callers did; a Cycle Start that was
+    // queued in front of this alarm can have started them again.
+    const bool was_moving = inMotionState() || sys.step_control.executeHold || sys.step_control.executeSysMotion || rewind_moving();
+    if (was_moving) {
+        Stepper::reset();
+    }
     // dpCREATOR: motion stopped abruptly (a reset or E-stop while moving, a hard
     // limit or stop, a failed homing, a probe into a limit): steps may be lost,
     // so a recovery resume needs homing again ($X alone is not enough there).
@@ -898,36 +934,56 @@ static void protocol_do_alarm(void* alarmVoid) {
             DpcPosition::lost(("alarm " + std::to_string(int(lastAlarm))).c_str());
             break;
         default:
+            if (was_moving) {  // stopped abruptly too
+                recov_position_lost();
+                DpcPosition::lost(("alarm " + std::to_string(int(lastAlarm))).c_str());
+            }
             break;
     }
-    if (spindle->_off_on_alarm) {
-        spindle->stop();
+    // Everything that has to go off goes off here, before the state changes and
+    // without waiting: nothing else can run in between. Until T-r3-034 the
+    // spindle's spin-down was waited for first, and a Cycle Start in that time
+    // ran the job on with the E-stop pressed.
+    const bool estop = lastAlarm == ExecAlarm::HardStop;
+    if (spindle && (estop || spindle->_off_on_alarm)) {
+        spindle->offNow();
+        // What the parser remembers too: after an unlock an override or the
+        // next move would switch it on again.
+        gc_state.modal.spindle = SpindleState::Disable;
+        spindle_stop_ovr.value = 0;
+    }
+    if (estop) {
+        // As at a reset. Before the state changes, so that an automation's alarm
+        // lamp, which goes on with the alarm, is not switched off again.
+        if (config->_coolant) {
+            config->_coolant->stop();
+        }
+        gc_state.modal.coolant = {};
+        if (config->_userOutputs) {
+            config->_userOutputs->all_off();
+        }
+    }
+    report_ovr_counter = 0;
+
+    if (state_is(State::ConfigAlarm)) {
+        alarm_msg(lastAlarm);  // stays: nothing unlocks a configuration that did not load
+        return;
+    }
+    // Only a reset ends Critical. A later alarm made it Alarm, and $X unlocked.
+    const bool critical = state_is(State::Critical) || estop || lastAlarm == ExecAlarm::ExpanderReset ||
+                          lastAlarm == ExecAlarm::HardLimit || lastAlarm == ExecAlarm::SoftLimit;
+    if (estop || lastAlarm == ExecAlarm::HardLimit) {
+        protocol_disable_steppers();
+        Homing::set_all_axes_unhomed();
     }
     // It is important to do set_state() before alarm_msg() because the
     // latter can cause a task switch that can introduce a race condition
     // whereby polling_loop() does not see the state change.
-    if (lastAlarm == ExecAlarm::ExpanderReset) {
-        set_state(State::Critical);  // Set system alarm state
-        alarm_msg(lastAlarm);
-        report_error_message(Message::MustReboot);
-        return;
-    }
-    if (lastAlarm == ExecAlarm::HardLimit || lastAlarm == ExecAlarm::HardStop) {
-        protocol_disable_steppers();
-        Homing::set_all_axes_unhomed();
-        set_state(State::Critical);  // Set system alarm state
-        alarm_msg(lastAlarm);
-        report_error_message(Message::CriticalEvent);
-        return;
-    }
-    if (lastAlarm == ExecAlarm::SoftLimit) {
-        set_state(State::Critical);  // Set system alarm state
-        alarm_msg(lastAlarm);
-        report_error_message(Message::CriticalEvent);
-        return;
-    }
-    set_state(State::Alarm);
+    set_state(critical ? State::Critical : State::Alarm);
     alarm_msg(lastAlarm);
+    if (critical) {
+        report_error_message(lastAlarm == ExecAlarm::ExpanderReset ? Message::MustReboot : Message::CriticalEvent);
+    }
 }
 
 static void protocol_start_holding() {
@@ -1009,6 +1065,7 @@ static void protocol_do_feedhold() {
     switch (sys.state()) {
         case State::ConfigAlarm:
         case State::Alarm:
+        case State::Critical:  // a hold and Cycle Start would unlock it
         case State::CheckMode:
         case State::SafetyDoor:
         case State::Sleep:
@@ -1050,6 +1107,7 @@ static void protocol_do_safety_door() {
         case State::ConfigAlarm:
             return;
         case State::Alarm:
+        case State::Critical:  // closing the door and Cycle Start would unlock it
         case State::CheckMode:
         case State::Sleep:
             rtSafetyDoor = false;
@@ -1232,6 +1290,10 @@ static void protocol_do_cycle_start() {
             protocol_initiate_homing_cycle();
             break;
         case State::Hold:
+            if (Spindles::VFD::VFDProtocol::lost()) {
+                log_error("Not resumed: the spindle drive does not answer. Check the RS485 cable, or Stop");
+                break;
+            }
             if (rewind_cycle_start()) {  // rewound: cycle start = Continue (re-cut to the hold point, then resume)
                 break;
             }
@@ -1379,8 +1441,9 @@ static void update_velocities() {
 // This is the final phase of the shutdown activity for a reset
 // The stuff herein is not necessarily safe to do in an ISR.
 static void protocol_do_late_reset() {
-    // Kill spindle and coolant.
-    spindle->stop();
+    // Kill spindle and coolant. Now: waiting for the spindle to stand still
+    // here kept the outputs on and took events with the planner still full.
+    spindle->offNow();
     report_ovr_counter = 0;  // Set to report change immediately
     config->_coolant->stop();
 
@@ -1656,19 +1719,21 @@ static void protocol_do_limit(void* arg) {
     }
     if ((state_is(State::Cycle) || state_is(State::Jog) || state_is(State::Idle) || state_is(State::Hold) || state_is(State::SafetyDoor)) &&
         limit->isHard()) {
-        mc_critical(ExecAlarm::HardLimit);
+        protocol_do_alarm((void*)ExecAlarm::HardLimit);  // directly, as the E-stop
     }
     log_debug("Limit switch tripped for " << Axes::axisName(limit->_axis) << " motor " << limit->_motorNum);
 }
 static void protocol_do_fault_pin(void* arg) {
-    if (inMotionState() || state_is(State::Idle) || state_is(State::Hold) || state_is(State::SafetyDoor)) {
+    // In every state, also in an alarm, in a check run and asleep. Directly and
+    // not as one more event: a Cycle Start queued in front of it would still run.
+    {
         // The position is lost on every E-stop, at rest too: the R3.1 E-stop
         // cuts the cabinet power, an unpowered stepper holds nothing (a Z
         // without a brake can drop), and a driver powering up again starts
         // from its own phase, a few full steps off. Nothing here can see
         // that, so a job waits for homing, a new work zero, or the
         // operator's $DPC/Position/Trust (DpcPosition.h).
-        mc_critical(ExecAlarm::HardStop);  // Initiate system kill.
+        protocol_do_alarm((void*)ExecAlarm::HardStop);
     }
     ControlPin* pin = (ControlPin*)arg;
     log_info("Stopped by " << pin->legend());
@@ -1684,8 +1749,11 @@ void protocol_do_rt_reset() {
         // alarm_msg() slept, so the machine kept moving after the reset.
         Stepper::reset();  // Stop stepping immediately, possibly losing position
         protocol_do_alarm((void*)ExecAlarm::AbortCycle);
+    } else if (state_is(State::Critical) && estop_pressed()) {
+        // stays locked; the restart says why
     } else if (state_is(State::Critical)) {
         if (Homing::unhomed_axes()) {
+            set_state(State::Alarm);  // this reset ends Critical; an alarm by itself does not
             protocol_do_alarm((void*)ExecAlarm::Unhomed);
         } else {
             set_state(State::Idle);

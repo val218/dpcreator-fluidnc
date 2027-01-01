@@ -34,6 +34,7 @@
 namespace Spindles {
     // Speeds reported by the drive while a speed sync waits for them.
     const int VFD_SPEED_QUEUE_SIZE = 10;
+    const uint32_t UNKNOWN_SPEED = 0xFFFFFFFF;  // no reading since the spindle was switched off at once
 
     // ================== Class methods ==================================
 
@@ -101,7 +102,7 @@ namespace Spindles {
         VFD::VFDProtocol::request_mode(mode, critical);  // replaces a mode still waiting; never dropped
     }
 
-    void VFDSpindle::setState(SpindleState state, SpindleSpeed speed) {
+    void VFDSpindle::applyState(SpindleState state, SpindleSpeed speed) {
         log_debug(name() << ": setState:" << uint8_t(state) << " SpindleSpeed:" << speed);
         if (sys.abort()) {
             return;  // Block during abort.
@@ -129,6 +130,14 @@ namespace Spindles {
 
         if (!detail_->use_speed_feedback()) {
             spindleDelay(state, speed);
+            return;
+        }
+
+        if (_no_wait) {
+            // Its speed is unknown from here: the next start must wait for a new
+            // reading, not take the one from before this stop for its own.
+            _current_speed  = 0;
+            _sync_dev_speed = UNKNOWN_SPEED;
             return;
         }
 
@@ -168,7 +177,8 @@ namespace Spindles {
                     break;
                 }
                 protocol_exec_rt_system();
-                if (sys.abort() || state_is(State::SafetyDoor) || sys.suspend().bit.restartRetract) {
+                if (sys.abort() || state_is(State::SafetyDoor) || sys.suspend().bit.restartRetract ||
+                    (state != SpindleState::Disable && protocol_outputs_locked())) {
                     _syncing = false;  // reset, or the door stops the spindle: no speed to wait for
                     return;
                 }
@@ -191,6 +201,14 @@ namespace Spindles {
 
             if (_sync_dev_speed == prev_sync_speed) {
                 if ((xTaskGetTickCount() - last_change_ticks) >= pdMS_TO_TICKS(3000)) {
+                    // A drive that has reported speeds before and now answers 0
+                    // has tripped: no cut with a spindle that stands still.
+                    if (dev_speed > _slop && _sync_dev_speed == 0 && VFD::VFDProtocol::has_turned()) {
+                        mc_critical(ExecAlarm::SpindleControl);
+                        log_error(name() << ": the drive answers, but the spindle does not turn - check the drive");
+                        _syncing = false;
+                        return;
+                    }
                     break;  // speed has not changed for 3 seconds; give up waiting
                 }
             } else {

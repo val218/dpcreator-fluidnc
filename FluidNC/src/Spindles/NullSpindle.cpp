@@ -20,7 +20,7 @@ namespace Spindles {
     }
     void IRAM_ATTR Null::setSpeedfromISR(uint32_t dev_speed) {};
 
-    void Null::setState(SpindleState state, SpindleSpeed speed) {
+    void Null::applyState(SpindleState state, SpindleSpeed speed) {
         _current_state = state;
         sys.set_spindle_speed(speed);
     }

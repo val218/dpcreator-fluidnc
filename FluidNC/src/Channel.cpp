@@ -34,7 +34,7 @@ namespace {
         // without planning - the moves run dry. While the machine is not
         // at rest nobody waits: one try, and a message that does not fit is
         // dropped, counted and reported (log_messages_dropped()).
-        bool     at_rest = state_is(State::Idle) || state_is(State::Alarm) || state_is(State::ConfigAlarm) || state_is(State::Sleep);
+        bool     at_rest = state_is(State::Idle) || state_is(State::Alarm) || state_is(State::Critical) || state_is(State::ConfigAlarm) || state_is(State::Sleep);
         uint32_t tries   = at_rest ? message_queue_max_retries : 1;
         TickType_t wait  = at_rest ? message_queue_retry_ticks : 0;
 

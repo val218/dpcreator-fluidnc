@@ -1825,6 +1825,304 @@ def t_longline():
     m.done()
 
 
+# ---- E-stop and alarms (T-r3-034)
+SAFE = ("  enable_pin: gpio.38\n  spinup_ms: 1000\n  spindown_ms: 2000\ncontrol:\n  estop_pin: gpio.15\n"
+        "coolant:\n  flood_pin: gpio.39\nuser_outputs:\n  digital2_pin: gpio.35\n  digital3_pin: gpio.36\n")
+VFD = ("uart1:\n  txd_pin: gpio.1\n  rxd_pin: gpio.2\n  rts_pin: gpio.14\n  baud: 9600\n  mode: 8N1\n"
+       "Huanyang:\n  uart_num: 1\n  modbus_id: 1\n  tool_num: 1\n  spinup_ms: 1000\n  spindown_ms: 2000\n  speed_map: 0=0% 24000=100%\n  off_on_alarm: true\n")
+
+
+def outs(m):
+    """The outputs that are on: spindle enable, PWM, flood, user outputs"""
+    d, r = m.d + "/native_out/", []
+    for n, f in (("K1", "38"), ("flood", "39"), ("out2", "35"), ("out3", "36")):
+        if os.path.exists(d + f):
+            r.append(n)
+    try:
+        if float(open(d + "pwm21").read().split()[0]) > 0:
+            r.append("pwm")
+    except (OSError, IndexError):
+        pass
+    return r
+
+
+def safe_machine(name, vfd=False, files=None, extra="", auto=None, pressed=False):
+    m = M(name, PWM + SAFE + (VFD if vfd else ""), files=files, extra=extra, start=False)
+    os.makedirs(m.d + "/native_out", exist_ok=True)
+    if auto:
+        open(m.d + "/native_localfs/automation.json", "w").write(auto)
+    hy = None
+    if vfd:
+        from huanyang_sim import Huanyang
+        hy = Huanyang(m.d, uart=1)
+    m.pin(15, pressed)
+    m.on(trust=not pressed)
+    bad = [l for l in m.lines if "MSG:ERR" in l and "E-stop" not in l and "Critical" not in l]
+    if bad or (not pressed and m.state != "Idle"):
+        check(False, "%s: the test machine is not ready: %s %s" % (name, m.state, bad[:3]))
+    if vfd:
+        time.sleep(2)
+        m.cmd("M61 Q1")
+    return m, hy
+
+
+def watch(m, hy, sec):
+    """What was on, and how far it went, in the next seconds"""
+    seen, x, t, rpm = set(), m.mpos[0], time.time(), 0
+    while time.time() - t < sec:
+        seen.update(outs(m))
+        if hy:
+            rpm = max(rpm, hy.rpm)
+            if hy.running:
+                seen.add("RUN")
+        time.sleep(0.01)
+    return seen, abs(m.mpos[0] - x), rpm
+
+
+def t_estop():
+    """The E-stop: everything off at once and nothing starts again"""
+    for what, line, vfd in (("M3, PWM", "M3 S900", False), ("M3, drive", "M3 S12000", True), ("M8", "M8", False), ("M62", "M62 P2", False),
+                            ("M64 after it", "M5\nM64 P3", False), ("M110 of an automation", "M110", False)):
+        job = "G21 G90\nG1 X60 F3000\n" + line + "\nG1 X0\nM30\n"
+        m, hy = safe_machine("estop_wait", vfd, {"a.nc": job}, auto=AUTO)
+        m.start("a.nc")
+        m.wait_state("Run", 5)
+        time.sleep(0.4)
+        n = len(m.lines)
+        m.pin(15, True)
+        time.sleep(0.25)
+        on, far, rpm = watch(m, hy, 3)
+        check(m.state == "Alarm" and not on and far < 0.3, "pressed while %s waits for the move: nothing goes on: %s %s %.2f mm %d rpm" % (what, m.state, sorted(on), far, rpm))
+        check(not any("Pgm End" in l for l in m.lines[n:]), "%s: not taken for the end of the program" % what)
+        m.cut()
+    for vfd in (False, True):
+        name = "drive" if vfd else "PWM"
+        m, hy = safe_machine("estop_hold", vfd)
+        m.cmd("M8")
+        m.cmd("M64 P2")
+        m.cmd("M3 S%d" % (12000 if vfd else 900), 8)
+        m.send("G1 X200 F1800\n")
+        time.sleep(1)
+        before = outs(m)
+        m.send("!")
+        m.wait_state("Hold", 3)
+        time.sleep(0.5)
+        x = m.mpos[0]
+        m.pin(15, True)
+        m.send("~")
+        time.sleep(0.15)
+        m.send("~")
+        on, far, rpm = watch(m, None, 3)
+        check(len(before) >= 2 and abs(m.mpos[0] - x) < 0.01 and m.state == "Alarm", "%s: pressed in Hold, then Cycle Start: stands still: %s %.3f %s" % (name, before, m.mpos[0] - x, m.state))
+        check(not outs(m) and (not hy or not hy.running), "%s: spindle, coolant and outputs off: %s" % (name, outs(m)))
+        m.send("!")
+        time.sleep(0.3)
+        m.send("~")
+        time.sleep(0.5)
+        check(m.state == "Alarm", "%s: hold and Cycle Start do not unlock it: %s" % (name, m.state))
+        m.p.stdin.write(b"\x9a")
+        on, far, rpm = watch(m, hy, 2)
+        check(not on, "%s: a spindle override does not start it again: %s %d" % (name, sorted(on), rpm))
+        m.send("\x18")
+        time.sleep(3)
+        r = m.cmd("$X") + m.cmd("M3 S500", 5) + m.cmd("$J=G91 X5 F1000")
+        on, far, rpm = watch(m, hy, 1)
+        check(m.state == "Alarm" and not on and far == 0, "%s: reset and $X with it pressed: still locked: %s %s" % (name, m.state, r.replace("\n", " ")[:90]))
+        m.send("$C\n")
+        time.sleep(0.5)
+        check(m.state == "Alarm", "%s: $C neither: %s" % (name, m.state))
+        m.pin(15, False)
+        time.sleep(0.5)
+        check(m.state == "Alarm" and not outs(m), "%s: released: nothing starts by itself" % name)
+        m.send("\x18")
+        time.sleep(3)
+        m.cmd("$X")
+        m.cmd("$DPC/Position/Trust")
+        ok = m.idle(5)
+        m.cmd("M3 S%d" % (12000 if vfd else 900), 8)  # the drive: answered when it has its speed
+        check(ok and (hy.rpm > 11000 if hy else "K1" in outs(m)), "%s: released and reset: works again: %s %s" % (name, m.state, outs(m)))
+        m.cmd("M5", 5)
+        m.done()
+
+
+def t_estop_states():
+    """The E-stop at power-on, in an alarm, in a check run, in homing; and a short one"""
+    m, hy = safe_machine("estop_on", pressed=True)
+    m.cmd("$X")
+    m.cmd("M3 S500")
+    check(m.state == "Alarm" and not outs(m), "switched on with it pressed: locked: %s %s" % (m.state, outs(m)))
+    m.pin(15, False)
+    time.sleep(0.3)
+    m.send("\x18")
+    time.sleep(1.5)
+    m.cmd("$X")
+    check(m.idle(4), "released, reset: ready")
+    m.send("$Alarm/Send=10\n")
+    m.wait_state("Alarm", 3)
+    time.sleep(0.7)
+    m.cmd("M64 P2")
+    m.pin(15, True)
+    time.sleep(1)
+    m.pin(15, False)
+    time.sleep(0.5)
+    m.cmd("$X")
+    time.sleep(0.3)
+    check(m.state == "Alarm", "pressed in an alarm: $X alone does not unlock: " + m.state)
+    m.send("\x18")
+    time.sleep(1.5)
+    m.cmd("$X")
+    m.idle(4)
+    m.cmd("$C")
+    m.wait_state("Check", 2)
+    m.pin(15, True)
+    time.sleep(1)
+    check(m.state == "Alarm", "pressed in a check run: " + m.state)
+    m.pin(15, False)
+    m.send("\x18")
+    time.sleep(1.5)
+    m.cmd("$X")
+    m.idle(4)
+    m.cmd("M3 S500", 3)
+    m.cmd("G91")
+    m.send("G1 X100 F3000\n")
+    time.sleep(0.5)
+    m.pin(15, True)
+    time.sleep(0.03)
+    m.pin(15, False)
+    time.sleep(1.5)
+    check(m.state == "Alarm" and not outs(m), "30 ms while cutting: %s %s" % (m.state, outs(m)))
+    m.done()
+    m = M("estop_home", PWM + SAFE, home=True, start=False)
+    m.pin(15, False)
+    m.on()
+    m.cmd("G0 Z-50")
+    m.idle()
+    m.send("$H\n")
+    m.wait_state("Home", 3)
+    time.sleep(0.3)
+    m.pin(15, True)
+    time.sleep(0.3)
+    z = m.mpos[2]
+    time.sleep(1.5)
+    check(m.state == "Alarm" and m.mpos[2] == z, "pressed while homing: %s %s" % (m.state, m.mpos))
+    m.pin(15, False)
+    m.send("\x18")
+    time.sleep(1.5)
+    m.cmd("$H", 20)
+    check(m.idle(5), "released, reset, homed again: " + m.state)
+    m.done()
+
+
+def t_drive():
+    """The spindle drive lost or tripped while cutting; a reset in the spin-up"""
+    job = "G21 G90\nM3 S12000\n" + "G1 X100 F1500\nG1 X0\n" * 6 + "M5\nM30\n"
+    m, hy = safe_machine("drive", True, {"a.nc": job})
+    n = len(m.lines)
+    m.start("a.nc")
+    m.wait_state("Run", 8)
+    time.sleep(6)
+    check(m.state == "Run" and hy.running, "a job cuts with a good drive: " + m.state)
+    hy.connected = False
+    t = time.time()
+    ok = m.wait_state("Hold", 15)
+    check(ok and m.seen("does not answer, job held", 1, n) != "" and hy.running, "RS485 cable off: held after %.1f s, the spindle turns on: %s" % (time.time() - t, m.state))
+    time.sleep(1)
+    m.send("~")
+    time.sleep(0.5)
+    check(m.state == "Hold" and m.seen("Not resumed", 1, n) != "", "no resume without the drive: " + m.state)
+    hy.connected = True
+    time.sleep(3)
+    m.send("~")
+    check(m.wait_state("Run", 3), "cable back: goes on: " + m.state)
+    time.sleep(1)
+    run, hy.running = hy.running, False  # the drive trips: answers, and stands still
+    t = time.time()
+    ok = m.wait_state("Hold", 15)
+    check(run and ok and m.seen("stands still", 1, n) != "", "drive tripped: held after %.1f s: %s" % (time.time() - t, m.state))
+    time.sleep(3)
+    m.send("~")
+    ok = m.wait_state("Run", 8)
+    check(ok and hy.running and hy.rpm > 11000, "Resume starts the spindle first: %s %d" % (m.state, hy.rpm))
+    check(m.finish(n, 90), "and the job runs to its end")
+    m.done()
+    for vfd in (False,):
+        m, hy = safe_machine("spinup", vfd)
+        m.send("M3 S10000\n")
+        time.sleep(0.3)
+        m.send("\x18")
+        time.sleep(3)
+        m.cmd("$X")
+        m.idle(4)
+        t = time.time()
+        m.cmd("M3 S10000", 6)
+        t = time.time() - t
+        check(t > 0.9, "M3 after a reset in the spin-up waits for the spin-up: %.2f s" % t)
+        m.done()
+
+
+def t_job_end():
+    """A laser file without M5; an error in a job line; an M-code whose input does not come"""
+    m = M("laserend", LASER, files={"l.nc": "G21 G90\nM3 S500\nG1 X10 F3000\n"}, start=False)
+    os.makedirs(m.d + "/native_out", exist_ok=True)
+    m.on()
+    m.cmd("M61 Q0")
+    m.cmd("G10 L20 P1 X0 Y0 Z0")
+    m.start("l.nc")
+    m.wait_state("Run", 5)
+    time.sleep(0.15)
+    beam = "pwm" in outs(m)
+    m.idle(10)
+    time.sleep(0.5)
+    check(beam and "pwm" not in outs(m), "a laser file that ends without M5: beam off: %s %s" % (outs(m), m.g()))
+    m.done()
+    m, hy = safe_machine("badline", False, {"b.nc": "G21 G90\nM3 S900\nG1 X50 F6000\nG1 X80\nM62 P9\nG1 X0\nM30\n"})
+    m.start("b.nc")
+    m.wait_state("Alarm", 12)
+    time.sleep(0.5)
+    check(m.state == "Alarm" and abs(m.mpos[0] - 80) < 0.01, "an error in a job line: the moves before it finish, then the alarm: %s %s" % (m.state, m.mpos))
+    m.done()
+    rule = '{"version":1,"rules":[{"name":"Clamp","type":"mcode","code":112,"actions":[{"do":"wait_input","input":{"user":1},"value":1,"timeout":1,"text":"Clamp not closed"}]}]}'
+    m, hy = safe_machine("clamp", False, {"c.nc": "G21 G90\nM3 S900\nG1 X5 F3000\nM112\nG1 X60\nM30\n"}, extra="user_inputs:\n  digital1_pin: gpio.14\n", auto=rule)
+    n = len(m.lines)
+    m.cmd("$Automation/List")
+    m.start("c.nc")
+    w = m.seen("Clamp not closed", 12, n)
+    time.sleep(4)
+    check(w != "" and abs(m.mpos[0] - 5) < 0.01 and not outs(m) and m.state == "Idle", "M112 and the clamp does not close: job stopped, position kept: %s %s %s %s" % (w, m.state, m.mpos, outs(m)))
+    m.done()
+
+
+def t_limit_jog():
+    """Standing on a hard limit after a reset: a jog only away from it"""
+    m = M("limjog", PWM, home=True, start=False)
+    f = m.d + "/native_localfs/config.yaml"
+    t = open(f).read().replace("hard_limits: false", "hard_limits: true")
+    open(f, "w").write(t)
+    m.on()
+    m.cmd("G0 Z-20")
+    m.idle()
+    m.limit = -15.0
+    m.send("G1 Z-5 F1000\n")
+    m.wait_state("Alarm", 5)
+    check(m.state == "Alarm", "hard limit: " + m.state)
+    time.sleep(1)
+    m.send("\x18")
+    time.sleep(1.5)
+    m.cmd("$X")
+    m.idle(4)
+    z = m.mpos[2]
+    r = m.cmd("$J=G91 G21 Z20 F1000")
+    time.sleep(1)
+    check("error" in r and abs(m.mpos[2] - z) < 0.01, "further into the switch: refused: %s %.2f" % (r.replace("\n", " ")[:120], m.mpos[2] - z))
+    r = m.cmd("$J=G91 G21 Z-5 F1000")
+    m.idle(5)
+    check(abs(m.mpos[2] - z + 5) < 0.05, "away from it: %.2f %s" % (m.mpos[2] - z, r))
+    r = m.cmd("$J=G91 G21 Z2 F1000")
+    m.idle(5)
+    check(abs(m.mpos[2] - z + 3) < 0.05, "off the switch: both ways again: %.2f %s" % (m.mpos[2] - z, r))
+    m.done()
+
+
 for name, f in list(globals().items()):
     if name.startswith("t_") and (not only or name == "t_" + only):
         print("--- %s: %s" % (name[2:], f.__doc__), flush=True)

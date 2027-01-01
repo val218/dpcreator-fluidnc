@@ -26,6 +26,7 @@
 #include "Protocol.h"
 #include "Recovery.h"
 #include "Settings.h"
+#include "SoftStop.h"
 #include "State.h"
 #include "System.h"
 
@@ -112,6 +113,23 @@ namespace {
         void hold(const std::string& text) override {
             log_warn("Automation: " << (text.empty() ? std::string("feed hold") : text));
             protocol_send_event(&feedHoldEvent);
+        }
+        // Protocol task, in a job line. Returns when the job is stopped.
+        void stop(const std::string& text) override {
+            if (!Job::active()) {
+                message(text);
+                return;
+            }
+            log_error("Automation: " << text << " - job stopped");
+            soft_stop_request("Automation");
+            for (uint32_t start = millis(); !sys.abort() && !alarm();) {
+                protocol_execute_realtime();
+                if (millis() - start > 3000) {
+                    protocol_send_event(&rtResetEvent);
+                    start = millis();
+                }
+                delay_ms(1);
+            }
         }
         bool gcode(const std::string& text) override {
             if (!idle()) {

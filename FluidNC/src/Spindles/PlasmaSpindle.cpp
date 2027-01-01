@@ -49,7 +49,7 @@ namespace Spindles {
         log_info(name() << " Ena:" << _enable_pin.name() << " Arc OK:" << _arcOkEventPin.name() << atc_info());
     }
 
-    void PlasmaSpindle::setState(SpindleState state, SpindleSpeed speed) {
+    void PlasmaSpindle::applyState(SpindleState state, SpindleSpeed speed) {
         if (sys.abort()) {
             return;  // Block during abort.
         }
@@ -90,6 +90,10 @@ namespace Spindles {
                 return true;
             }
             protocol_execute_realtime();
+            if (sys.abort() || protocol_outputs_locked()) {
+                set_enable(false);  // switched off meanwhile: no arc to wait for
+                return false;
+            }
             delay_ms(1);
         }
         _arc_on                = false;
