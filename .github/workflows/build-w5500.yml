@@ -373,7 +373,16 @@ jobs:
             gh release delete signed-updates-test -y --cleanup-tag && break
             sleep 20
           done
-          gh release create signed-updates-test out/* --prerelease --target "$GITHUB_SHA" \
+          # GitHub answers 500 at times; the old release is gone by then
+          create() {
+            for i in 1 2 3 4 5; do
+              gh release create "$@" && return 0
+              sleep 30
+              gh release delete signed-updates-test -y --cleanup-tag || true
+            done
+            return 1
+          }
+          create signed-updates-test out/* --prerelease --target "$GITHUB_SHA" \
             --title "TEST R3 signed-updates, no Wi-Fi ($SHORT, api 19) - not for customers" \
             --notes "No Wi-Fi, ESP-NOW or Bluetooth in this firmware (T-r3-029, proof in no-radio-check.txt): a controller that used Wi-Fi must be connected with a network cable after this update. Without a usable ethernet: section in config.yaml the network starts on the board's own pins. mpg-state 866cce35 plus T-r3-025: network updates only in the DPC-UP/1 signature form, older versions refused (exception over USB: \$DPC/Service/AllowDowngrade), the R3 reports its version as 4.1.1-dpc.N. R3: r3-16m-firmware.bin at 0x10000 over USB (keeps config.yaml and settings)."
 
@@ -397,6 +406,15 @@ jobs:
           SHORT=$(git rev-parse --short HEAD)
           echo "$SHORT $(git log -1 --format=%s)" > out/version.txt
           gh release delete w5500-latest -y --cleanup-tag || true
-          gh release create w5500-latest out/* --prerelease --target "$GITHUB_SHA" \
+          # GitHub answers 500 at times; the old release is gone by then
+          create() {
+            for i in 1 2 3 4 5; do
+              gh release create "$@" && return 0
+              sleep 30
+              gh release delete w5500-latest -y --cleanup-tag || true
+            done
+            return 1
+          }
+          create w5500-latest out/* --prerelease --target "$GITHUB_SHA" \
             --title "dpCREATOR FluidNC 4.1.1 W5500 - latest build ($SHORT)" \
             --notes "Latest build of branch fluidnc-4.1.1-w5500 (commit $SHORT), replaced on every push. merged-flash.bin = fresh board at 0x0 (overwrites config.yaml); firmware.bin = update at 0x10000 over USB, together with boot_app0.bin at 0xE000; or over the network from the WebUI's System update (firmware.bin.sig). Set the login password over USB with \$Auth/Set=<password> or on the first WebUI visit. The dpCREATOR WebUI is installed separately from dpcreator.eu. R3 with 16 MB flash, 16 MB layout (8.9 MB file system + 1 MB job recovery partition): r3-16m-merged-flash.bin = fresh board at 0x0; moving an R3 to it keeps config.yaml: r3-16m-bootloader.bin at 0x0, r3-16m-partitions.bin at 0x8000, r3-16m-firmware.bin at 0x10000 (nothing else - the file system grows at the next start); updates then use r3-16m-firmware.bin at 0x10000, or the WebUI's System update (r3-16m-firmware.bin.sig). Only for 16 MB chips. r3-16m-diag-firmware.bin (+ .sig) / r3-16m-diag-merged-flash.bin: the same R3 firmware with the step ISR measurements for R3 Monitor tests (\$SST DIAG=1) - not for customers, it costs the step ISR up to ~20 %. Head camera (WebUI camera crosshair): camera-s3-eye-flash.bin (ESP32-S3-EYE, Freenove ESP32-S3 CAM), camera-xiao-s3-flash.bin (XIAO ESP32S3 Sense), camera-esp32cam-flash.bin (AI-Thinker ESP32-CAM), each at 0x0 on the camera board. See W5500_ETHERNET.md."
