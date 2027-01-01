@@ -9,10 +9,12 @@
 //   index 5 = faults (IO16 fw 1.2+, optional)
 //   index 6..11 = a slave IO16 behind this one (fw 1.2+, only with a slave):
 //             6 IN1-8, 7 IN9-16, 8 OUT1-8, 9 OUT9-16, 10 faults, 11 flags
+//   index 12, 13 = setup fingerprint, low / high byte, 14 = sticky flags (fw
+//             1.4+, after [EXP:MON=2])
 //   index 4 = flags (bit0 output rail on, bit1 configured, bit2 status reports
 //             arriving, bit3 config error, bit6 slave detected, bit7 slave
 //             answering) - always last, so it publishes.
-// Sent order: 0 1 2 3 5 6 7 8 9 10 11 4 (contracts r3-io16.md, Master / slave).
+// Sent order: 0 1 2 3 5 6 7 8 9 10 11 12 13 14 4 (contracts r3-io16.md, Master / slave).
 //
 // This file is pure logic (no FreeRTOS, no channel) so the unit tests can use it.
 #pragma once
@@ -25,7 +27,7 @@
 class ExpanderMonitor {
 public:
     static constexpr uint32_t FrameFirst = 0xA000;
-    static constexpr uint32_t FrameLast  = 0xABFF;
+    static constexpr uint32_t FrameLast  = 0xAEFF;
     static constexpr uint32_t OfflineMs  = 3000;  // no frame for this long: shown as offline
 
     static bool isFrame(uint32_t cp) { return cp >= FrameFirst && cp <= FrameLast; }
@@ -49,6 +51,14 @@ public:
     uint8_t  slaveFlags() const { return _sflags.load(); }
     uint8_t  slaveFaults() const { return _sfaults.load(); }
     uint32_t seq() const { return _seq.load(); }
+    uint32_t frames() const { return _frames.load(); }    // whole frames since the start
+    uint32_t lastMs() const { return _last_ms.load(); }   // when the last one came
+    int      fingerprint() const { return _fp.load(); }   // -1: none (fw < 1.4)
+    uint8_t  sticky() const { return _sticky.load(); }
+    bool     estopClosed(bool slave) const { return ((slave ? _sflags.load() : _flags.load()) & 0x10) != 0; }
+
+    // CRC-16/CCITT-FALSE, the fingerprint of the setup lines
+    static uint16_t crc16(uint16_t crc, const std::string& s);
     int      channel() const { return _channel; }
 
     const std::string& id() const { return _id; }
@@ -74,7 +84,7 @@ private:
     int         _channel;
     std::string _id;
 
-    uint8_t  _buf[12] = {};
+    uint8_t  _buf[15] = {};
     uint16_t _got     = 0;  // bit n: _buf[n] received since the last publish
 
     std::atomic<uint32_t> _io { 0 };  // inputs | outputs << 16
@@ -87,6 +97,9 @@ private:
     std::atomic<uint32_t> _last_ms { 0 };
     std::atomic<bool>     _valid { false };
     std::atomic<uint32_t> _seq { 0 };
+    std::atomic<uint32_t> _frames { 0 };
+    std::atomic<int>      _fp { -1 };
+    std::atomic<uint8_t>  _sticky { 0 };
 };
 
 // "uart_channel2.16:low" -> "2.16"; false for any other pin name.

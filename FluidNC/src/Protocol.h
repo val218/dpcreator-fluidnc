@@ -51,6 +51,11 @@ bool protocol_sync_ok();
 // dpCREATOR: an alarm, or the E-stop / fault input is active: no spindle and no
 // coolant may be switched on, by whatever asks for it.
 bool protocol_outputs_locked();
+bool protocol_estop_pressed();
+
+// dpCREATOR: alarms and resets since the start, counted before anything is
+// switched off: what ends now was stopped, it did not end by itself.
+uint32_t protocol_stops();
 
 // Disables the stepper motors or schedules it to happen
 void protocol_disable_steppers();

@@ -112,3 +112,8 @@ expander reports it (1 = 24 V present) – it needs no config.yaml entry.
 | `gcode` | `text` | Idle only; `&`-separated lines or `$SD/Run=/file.nc`, like a FluidNC macro |
 
 Outputs must be in `user_outputs:` (digital0_pin–digital15_pin) in config.yaml.
+
+**An output that holds the work** (vacuum table, clamp): put its number in `user_outputs: keep_on:`, e.g. `keep_on: 1`.
+It stays on at an alarm, the E-stop and a reset or Stop, and a `follow` rule does not let go of it then. It goes off by
+`M65`, `$Output/Set=<n>,0`, another rule, or when a later job or spindle run of its `follow` rule ends by itself. While it is
+on, a restart and an update are refused. Nothing switches it **on** during an E-stop.

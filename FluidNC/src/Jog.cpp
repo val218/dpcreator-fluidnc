@@ -31,7 +31,8 @@ Error jog_execute(plan_line_data_t* pl_data, parser_block_t* gc_block, bool* can
     pl_data->line_number           = gc_block->values.n;
 
     // Standing on a hard limit switch (after a reset): only away from it. A
-    // switch for both ends does not say which one it is, so that one allows both.
+    // switch for both ends (limit_all_pin) does not say which one it is: the
+    // move that hit it does. Not known after a power-on: then both ways.
     for (axis_t axis = X_AXIS; axis < Axes::_numberAxis; axis++) {
         const float     d    = gc_block->values.xyz[axis] - gc_state.position[axis];
         const MotorMask m    = Axes::axes_to_motors(1u << axis);
@@ -40,7 +41,8 @@ Error jog_execute(plan_line_data_t* pl_data, parser_block_t* gc_block, bool* can
         for (auto motor : Axes::_axis[axis]->_motors) {
             hard = hard || (motor && motor->_hardLimits);
         }
-        if (hard && pos != neg && ((pos && d > 0) || (neg && d < 0))) {
+        const int       came = pos && neg ? Machine::LimitPin::cameFrom(axis) : pos ? 1 : neg ? -1 : 0;
+        if (hard && came * d > 0) {
             log_error("Jog refused: " << Axes::axisName(axis) << " stands on its limit switch, jog the other way");
             return Error::TravelExceeded;
         }

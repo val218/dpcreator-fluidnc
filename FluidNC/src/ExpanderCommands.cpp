@@ -132,6 +132,11 @@ namespace {
                     }
                 }
                 if (!outs.empty()) extra += ",OUTSENT=" + outs;
+                if (m->fingerprint() >= 0 && ch->ownFingerprint() >= 0) {  // fw 1.4+: the setup it runs, and ours
+                    char b[40];
+                    snprintf(b, sizeof(b), ",FP=%04X,FPR3=%04X,STICKY=%02X", m->fingerprint(), ch->ownFingerprint(), m->sticky());
+                    extra += b;
+                }
                 extra += ",RXDROP=" + std::to_string(ch->peer_dropped());  // bytes of cut messages and noise, ignored
                 auto line = m->stateLine(now, sid, extra);
                 line.pop_back();  // LogStream adds the closing ']' to a line that starts with '['

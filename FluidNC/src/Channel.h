@@ -210,6 +210,8 @@ public:
         }
     }
 
+    virtual void expanderRestarted();  // PinRST: the expander lost its pins, or switched an output off
+
     int8_t _ackwait = 0;  // 1 - waiting, 0 - ACKed, -1 - NAKed
 
     virtual void  init() {}

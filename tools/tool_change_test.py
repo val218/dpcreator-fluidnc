@@ -1915,6 +1915,9 @@ def t_estop():
         on, far, rpm = watch(m, None, 3)
         check(len(before) >= 2 and abs(m.mpos[0] - x) < 0.01 and m.state == "Alarm", "%s: pressed in Hold, then Cycle Start: stands still: %s %.3f %s" % (name, before, m.mpos[0] - x, m.state))
         check(not outs(m) and (not hy or not hy.running), "%s: spindle, coolant and outputs off: %s" % (name, outs(m)))
+        k = len(m.lines)
+        m.send("$Tools/List\n")
+        check(m.seen("ToolCurrent", 3, k) != "", "%s: still answers commands, a reset is not needed for that" % name)
         m.send("!")
         time.sleep(0.3)
         m.send("~")
@@ -2122,6 +2125,300 @@ def t_limit_jog():
     r = m.cmd("$J=G91 G21 Z2 F1000")
     m.idle(5)
     check(abs(m.mpos[2] - z + 3) < 0.05, "off the switch: both ways again: %.2f %s" % (m.mpos[2] - z, r))
+    m.done()
+
+
+def t_io16_watch():
+    """An IO16 that goes silent, restarts, loses its setup or an output: the machine stops, a reset sets it up again (T-r3-035, 039)"""
+    cfg = PWM + "control:\n  estop_pin: gpio.15\nuser_outputs:\n  digital0_pin: uart_channel1.17\n  digital1_pin: uart_channel1.18:low\n  digital2_pin: gpio.35\nuser_inputs:\n  digital0_pin: uart_channel1.3\n"
+    job = "G21 G90\nM3 S500\nM64 P0\n" + "G1 X100 F2400\nG1 X0\n" * 8 + "M5\nM30\n"
+
+    def go(name, ident, pressed=False):
+        m = M(name, cfg, start=False, extra=IO16, files={"a.nc": job})
+        sim = io16(m.d, "--id", "dpCREATOR IO16 " + ident)
+        m.pin(15, pressed)
+        m.on(trust=not pressed)
+        time.sleep(2)
+
+        def do(c):
+            p = m.d + "/io16_cmd"
+            open(p + ".tmp", "w").write(c)
+            os.rename(p + ".tmp", p)
+            time.sleep(0.05)
+
+        def line():
+            n = len(m.lines)
+            m.send("$Expander/State\n")
+            return m.seen(r"\[EXP:1,ID", 3, n)
+        return m, sim, do, line
+
+    for ident in ("v1.4.0", "v1.3.0"):
+        new = ident == "v1.4.0"
+        m, sim, do, line = go("watch" + ident[3], ident)
+        r = line()
+        fp = re.search(r"FP=(\w+),FPR3=(\w+),STICKY=(\w+)", r)
+        check(m.state == "Idle" and (fp is not None and fp.group(1) == fp.group(2) and fp.group(3) == "00" if new else fp is None), ident + ": starts, setup the same on both sides: %s %s" % (m.state, r[-90:]))
+        n = len(m.lines)
+        m.start("a.nc")
+        m.wait_state("Run", 8)
+        time.sleep(4)
+        check(m.state == "Run" and "ALARM" not in "\n".join(m.lines[n:]), ident + ": a job runs, no false alarm: " + m.state)
+        t = time.time()
+        do("silent 1")
+        h = m.wait_state("Hold", 6)
+        t = time.time() - t
+        a = m.seen("ALARM:16", 5, n)
+        time.sleep(0.3)
+        why = m.seen("no data from it", 1, n)
+        check(h and a != "" and why != "" and t < (3 if new else 5), ident + ": silent in a job: held after %.1f s, then locked: %s %s" % (t, m.state, why))
+        r = line()
+        check("RPTGAP" in r and ("FP=" in r or not new), ident + " " + r[:60] + ident + ": $Expander/State answers in the alarm")
+        x = m.mpos[0]
+        m.send("\x18")
+        time.sleep(3)
+        m.cmd("$X")
+        m.cmd("G0 X5")
+        check(m.state == "Alarm" and m.mpos[0] == x and m.seen("could not be set up", 1, n) != "", ident + ": reset and $X while it is silent: stays locked: " + m.state)
+        do("silent 0")
+        time.sleep(0.5)
+        m.send("\x18")
+        ok = m.seen("is set up again", 5, n)
+        time.sleep(1)
+        m.cmd("$X")
+        check(ok != "" and m.idle(4), ident + ": it answers again: a reset sets it up, ready: " + m.state)
+        open(m.d + "/io16_inputs", "w").write("0008\n")
+        time.sleep(0.5)
+        r = m.cmd("M66 P0 L3 Q2")
+        m.cmd("M64 P0")
+        m.cmd("M64 P1")
+        time.sleep(0.5)
+        out = line()
+        check("ok" in r and "OUT=0002" in out and "IN=0008" in out, ident + ": its inputs and outputs work again: %s" % out[30:110])
+        # a power dip while cutting
+        m.cmd("M65 P0")
+        n = len(m.lines)
+        m.cmd("$Job/Discard")
+        m.start("a.nc")
+        m.wait_state("Run", 8)
+        time.sleep(1)
+        do("restart")
+        h = m.wait_state("Hold", 3)
+        a = m.seen("ALARM:16", 5, n)
+        m.send("\x18")
+        ok = m.seen("is set up again", 5, n)
+        time.sleep(1)
+        m.cmd("$X")
+        check(h and a != "" and ok != "" and m.idle(4), ident + ": restarted while cutting: held, locked, set up again by a reset: " + m.state)
+        p = line()
+        m.cmd("M64 P0")
+        time.sleep(0.5)
+        check("OUT=0004" in p and "OUT=0006" in line(), ident + ": outputs off after it, and they switch (OUT3 is active low)")
+        # a lost output change
+        m.cmd("M65 P0")
+        time.sleep(0.5)
+        n = len(m.lines)
+        do("lose 1")
+        m.cmd("M64 P0")
+        w = m.seen("did not follow, sent again", 5, n)
+        time.sleep(1)
+        check(w != "" and m.state == "Idle" and "OUT=0006" in line(), ident + ": one output change lost: sent again: %s %s" % (w, line()[30:90]))
+        if new:
+            n = len(m.lines)
+            do("lose 9")
+            m.cmd("M65 P0")
+            check(m.seen("does not follow", 8, n) != "" and m.seen("ALARM:16", 3, n) != "", ident + ": an output that never follows: locked")
+            do("lose 0")
+            m.send("\x18")
+            time.sleep(2)
+            m.cmd("$X")
+            m.idle(4)
+            n = len(m.lines)
+            do("forget")
+            check(m.seen("its setup is not the one", 5, n) != "" and m.seen("ALARM:16", 3, n) != "", ident + ": setup gone without a word: found by the fingerprint")
+            m.send("\x18")
+            time.sleep(2)
+            m.cmd("$X")
+            check(m.idle(4), ident + ": ready again")
+            # the E-stop cuts both
+            m.cmd("M64 P0")
+            time.sleep(0.5)
+            n = len(m.lines)
+            do("estop 1")
+            m.pin(15, True)
+            time.sleep(2)
+            r = m.cmd("$Output/Set=2,1") + m.cmd("$Output/Toggle=2")
+            check(m.state == "Alarm" and r.count("error:40") == 2 and "E-stop is pressed" in r, ident + ": E-stop: $Output/Set and Toggle on are refused: " + r.replace("\n", " ")[:90])
+            check("ok" in m.cmd("$Output/Set=2,0"), ident + ": off is allowed")
+            do("estop 0")
+            m.pin(15, False)
+            time.sleep(0.5)
+            m.send("\x18")
+            time.sleep(2.5)
+            m.cmd("$X")
+            m.cmd("$DPC/Position/Trust")
+            check(m.idle(4) and "OUT=0004" in line(), ident + ": E-stop released, reset: ready, its output stays off: %s %s" % (m.state, line()[30:90]))
+        sim.kill()
+        m.done()
+    # switched on with the E-stop pressed, and an output that is wanted on
+    m, sim, do, line = go("watchestop", "v1.4.0")
+    do("estop 1")
+    time.sleep(0.5)
+    n = len(m.lines)
+    m.cmd("M64 P0")
+    time.sleep(1.5)
+    check(not any("ALARM" in l for l in m.lines[n:]) and "STICKY=00" in line(), "only the IO16's E-stop open: an 'on' is kept back, no lost setup: " + line()[-60:])
+    do("estop 0")
+    time.sleep(2.5)
+    check("OUT=0004" in line(), "closed: nothing goes on by itself: " + line()[30:90])
+    m.cmd("M64 P0")
+    time.sleep(1.2)
+    check("OUT=0006" in line(), "switched on again by hand: " + line()[30:90])
+    sim.kill()
+    m.done()
+
+
+def t_changer_home():
+    """A tool changer needs a homed machine; the spindle starts before the tool goes down"""
+    m = M("chome", PWM.replace("tool_num: 0", "tool_num: 0\n  atc: atc_manual") + SETTER, home=True, start=False)
+    m.on()
+    m.cut()
+    m.home = False  # switched on again, not homed
+    m.on(trust=False)
+    m.cmd("$X")
+    m.idle(3)
+    z = list(m.mpos)
+    r = m.cmd("M6 T2")
+    time.sleep(1)
+    check("home the machine first" in r and "error" in r and m.mpos == z, "M6 with a changer, not homed: refused, nothing moves: " + r.replace("\n", " ")[:110])
+    m.done()
+
+
+def t_keep_on():
+    """Vacuum (user_outputs: keep_on) through an E-stop, an alarm and a Stop; M-codes that wait; laser; limit_all_pin (T-r3-040)"""
+    auto = """{"version":1,"rules":[
+{"name":"Late","type":"mcode","code":110,"actions":[{"do":"wait","time":1.5},{"do":"out","n":3,"value":1}]},
+{"name":"Lamp","type":"event","event":"alarm","actions":[{"do":"out","n":4,"value":1}]},
+{"name":"Vacuum","type":"follow","when":"job","out":2}]}"""
+    job = "G21 G90\nM3 S900\nG1 X80 F2000\nG1 X0\nM5\nM30\n"
+
+    def go(name, **k):
+        m = M(name, PWM + SAFE.replace("user_outputs:\n", "user_outputs:\n  keep_on: 2\n  digital4_pin: gpio.37\n") , files={"a.nc": job, "w.nc": "G21 G90\nM110\nG1 X5 F900\nM30\n"}, start=False)
+        os.makedirs(m.d + "/native_out")
+        open(m.d + "/native_localfs/automation.json", "w").write(auto)
+        m.pin(15, False)
+        m.on()
+        check(m.state == "Idle" and not any("MSG:ERR" in l for l in m.lines), name + ": ready: " + m.state)
+        return m
+
+    def ready(m):
+        m.pin(15, False)
+        time.sleep(0.3)
+        m.send("\x18")
+        time.sleep(1.5)
+        m.cmd("$X")
+        m.cmd("$DPC/Position/Trust")
+        m.cmd("$Job/Discard")
+        return m.idle(5)
+
+    m = go("keep")
+    lamp = lambda: os.path.exists(m.d + "/native_out/37")
+    n = len(m.lines)
+    m.start("a.nc")
+    m.wait_state("Run", 5)
+    time.sleep(0.5)
+    on = "out2" in outs(m)
+    ok = m.finish(n)
+    time.sleep(0.5)
+    check(on and ok and "out2" not in outs(m), "vacuum follows the job: on, and off at its normal end: %s" % outs(m))
+    for how in ("E-stop", "Stop", "Ctrl-X", "alarm"):
+        m.cmd("M64 P3")
+        m.start("a.nc")
+        m.wait_state("Run", 5)
+        time.sleep(0.6)
+        if how == "E-stop":
+            m.pin(15, True)
+        elif how == "alarm":
+            m.send("$Alarm/Send=10\n")
+        else:
+            m.p.stdin.write(b"\x8b" if how == "Stop" else b"\x18")
+        seen, t = True, time.time()
+        while time.time() - t < 3:
+            seen = seen and "out2" in outs(m)
+            time.sleep(0.005)
+        o = outs(m)
+        check(seen and "out2" in o and (how == "alarm" or "out3" not in o), "%s in the job: the vacuum never goes off, the other output does: %s" % (how, o))
+        if how == "E-stop":
+            check(lamp(), "the alarm lamp of a rule goes on")
+            r = m.cmd("$Output/Set=2,0")
+            check("ok" in r and "out2" not in outs(m), "switched off by hand with the E-stop pressed")
+            r = m.cmd("$Output/Set=2,1") + m.cmd("$Automation/Run=0")
+            check(r.count("error:40") == 2 and "out2" not in outs(m), "but not on")
+        ok = ready(m)
+        check(ok and ("out2" in outs(m)) == (how != "E-stop"), "%s: still on after the reset and unlock: %s %s" % (how, m.state, outs(m)))
+        if how == "Stop":
+            r = m.cmd("$Bye")
+            time.sleep(0.5)
+            check("holds the work" in r and "out2" in outs(m), "a restart is refused while it is on: " + r.replace("\n", " ")[:90])
+            m.cmd("M65 P2")
+            check("out2" not in outs(m), "M65 switches it off")
+        else:
+            n = len(m.lines)
+            m.start("a.nc")
+            ok = m.finish(n)
+            time.sleep(0.5)
+            check(ok and "out2" not in outs(m), "%s: the next job ends by itself: off: %s" % (how, outs(m)))
+    m.start("w.nc")
+    time.sleep(0.8)
+    m.pin(15, True)
+    on, far, rpm = watch(m, None, 3)
+    check("out3" not in on and far == 0 and m.state == "Alarm", "E-stop in the wait of an M-code: its output does not go on: %s %s" % (sorted(on), m.state))
+    ready(m)
+    m.done()
+
+    m = M("laseralarm", LASER, files={"l.nc": "G21 G90\nM4 S500\nG1 X100 F2000\nM5\nM30\n"}, start=False)
+    os.makedirs(m.d + "/native_out")
+    m.on()
+    m.cmd("M61 Q0")
+    for mode in ("M3", "M4"):
+        m.send(mode + " S500\nG1 X%d F2000\n" % (100 if mode == "M3" else 0))
+        time.sleep(0.7)
+        on = "pwm" in outs(m)
+        m.send("$Alarm/Send=1\n")
+        m.wait_state("Alarm", 3)
+        time.sleep(0.2)
+        check(on and "pwm" not in outs(m), mode + ": a laser without off_on_alarm goes off in any alarm: %s" % outs(m))
+        m.send("\x18")
+        time.sleep(1.2)
+        m.cmd("$X")
+        m.cmd("$DPC/Position/Trust")
+        m.idle(4)
+    m.done()
+
+    m = M("limall", PWM, home=True, start=False)
+    f = m.d + "/native_localfs/config.yaml"
+    t = open(f).read().replace("hard_limits: false", "hard_limits: true").replace("limit_pos_pin", "limit_all_pin")
+    open(f, "w").write(t)
+    m.on()
+    m.cmd("G0 Z-20")
+    m.idle()
+    m.limit = -15.0
+    m.send("G1 Z-5 F1000\n")
+    m.wait_state("Alarm", 5)
+    time.sleep(1)
+    m.send("\x18")
+    time.sleep(1.5)
+    m.cmd("$X")
+    m.idle(4)
+    z = m.mpos[2]
+    r = m.cmd("$J=G91 G21 Z20 F1000")
+    time.sleep(1)
+    check("error:15" in r and abs(m.mpos[2] - z) < 0.01, "limit_all_pin: further into the switch: refused: %.2f" % (m.mpos[2] - z))
+    m.cmd("$J=G91 G21 Z-5 F1000")
+    m.idle(5)
+    check(abs(m.mpos[2] - z + 5) < 0.05, "the way back works: %.2f" % (m.mpos[2] - z))
+    m.cmd("$J=G91 G21 Z2 F1000")
+    m.idle(5)
+    check(abs(m.mpos[2] - z + 3) < 0.05, "off the switch: both ways: %.2f" % (m.mpos[2] - z))
     m.done()
 
 

@@ -3,12 +3,14 @@
 
 #include "ChannelPinDetail.h"
 #include "Machine/InputPin.h"
+#include <Arduino.h>  // millis()
 
 namespace Pins {
     ChannelPinDetail::ChannelPinDetail(UartChannel* channel, pinnum_t index, const PinOptionsParser& options) :
         PinDetail(index), _channel(channel) {
         // @pin_namespace uart_channel<n>
         _channel->expectExpander();
+        _channel->addPin(this);
         _name = _channel->name();
         _name += ".";
         _name += std::to_string(index);
@@ -47,21 +49,75 @@ namespace Pins {
     }
 
     void IRAM_ATTR ChannelPinDetail::write(bool high) {
-        if (high == _value) {
+        if (high == _value && !_held) {
             ++_skipped;
             return;
         }
         _value = high;
+        // An IO16 1.3.1+ drops an "on" while its E-stop input is open and then
+        // has to be set up again: keep it back until a reset after the E-stop.
+        _held = high && !_channel->outputAllowed(_index);
+        if (_held) {
+            return;
+        }
         ++_sent;
-        //        _channel->write(high ? 0xC5 : 0xC4);
-        //        _channel->write(0x80 + _index);
-        _channel->writeUTF8(_index + (high ? Channel::PinHighFirst : Channel::PinLowFirst));
+        send();
+    }
+    void ChannelPinDetail::send() {
+        _changedMs = millis();
+        if (_pwm) {
+            _channel->writeUTF8(0x10000 + (_index << 10) + _duty);
+        } else {
+            _channel->writeUTF8(_index + (_value ? Channel::PinHighFirst : Channel::PinLowFirst));
+        }
+    }
+    void ChannelPinDetail::lost() {
+        _held    = on();
+        _wrong   = 0;
+        _retried = false;
+    }
+    void ChannelPinDetail::resume() {
+        if (_held && _channel->outputAllowed(_index)) {
+            _held = false;
+            send();
+        }
+    }
+    // One lost byte left an output on (or off) for good: nothing ever compared
+    // what the expander shows with what was sent (T-r3-035 a).
+    ChannelPinDetail::Seen ChannelPinDetail::compare(bool physicalOn, bool estopClosed, uint32_t frameMs) {
+        const bool low = _attributes.has(Pins::PinAttributes::ActiveLow);
+        if (_held || (_pwm && low) || int32_t(frameMs - _changedMs) < 300) {
+            return Seen::Fine;  // not sent, its level is not simply on / off, or too soon to tell
+        }
+        if (physicalOn == (on() != low)) {
+            _wrong   = 0;
+            _retried = false;
+            return Seen::Fine;
+        }
+        if (on() && !estopClosed) {
+            return Seen::Fine;  // its E-stop is open: never send an "on" again by ourselves
+        }
+        if (++_wrong < 2) {
+            return Seen::Fine;
+        }
+        _wrong = 0;
+        if (_retried) {
+            return Seen::Wrong;
+        }
+        _retried = true;
+        send();
+        return Seen::Resent;
     }
     uint32_t ChannelPinDetail::maxDuty() {
         return 1000;
     }
     void IRAM_ATTR ChannelPinDetail::setDuty(uint32_t duty) {
-        _channel->writeUTF8(0x10000 + (_index << 10) + duty);
+        _duty = duty;
+        _held = duty && !_channel->outputAllowed(_index);
+        if (!_held) {
+            _changedMs = millis();
+            _channel->writeUTF8(0x10000 + (_index << 10) + duty);
+        }
     }
 
     bool ChannelPinDetail::read() {
@@ -78,6 +134,7 @@ namespace Pins {
         s += std::to_string(_index);
         s += "=";
         if (_attributes.has(Pins::PinAttributes::PWM)) {
+            _pwm = true;
             s += "pwm,frequency=";
             s += std::to_string(frequency);
         } else if (_attributes.has(Pins::PinAttributes::Input)) {

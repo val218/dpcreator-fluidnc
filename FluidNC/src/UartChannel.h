@@ -3,12 +3,18 @@
 
 #pragma once
 
+#include <atomic>
+#include <string>
+#include <vector>
+
 #include "Uart.h"
 #include "Channel.h"
 #include "lineedit.h"
 #include <mutex>
 
 class ExpanderMonitor;
+
+namespace Pins { class ChannelPinDetail; }
 
 class UartChannel : public Channel, public Configuration::Configurable {
 private:
@@ -68,6 +74,22 @@ private:
     std::string      _expander_id;          // the ID reply of an expander on this channel, "" if none
     uint32_t         _rptLastMs = 0, _rptMaxGap = 0, _rptGaps1s = 0;
     ExpanderMonitor* _monitor = nullptr;    // a dpCREATOR IO expander's live state
+    std::vector<std::string>             _setup;    // the pin lines it took, in order
+    std::vector<Pins::ChannelPinDetail*> _pins_on;  // config.yaml's pins on it
+    std::atomic<uint16_t>                _crc { 0xFFFF };
+    bool                                 _mon2      = false;  // fw 1.4+: fingerprint and sticky flags
+    bool                                 _estopGate = false;  // fw 1.3.1+: drops an "on" while its E-stop is open
+    std::atomic<bool>                    _lost { false };
+    std::atomic<bool>                    _restoring { false };
+    // polling task only
+    uint32_t _wFrames = 0, _wSilent = 0, _wLast = 0, _wSince = 0;
+    uint8_t  _wBad   = 0;
+    bool     _wArmed = false, _wWasOff = false;
+
+    void watch(uint32_t now);
+    void fault(const std::string& why);
+    bool setUp();
+    void expanderRestarted() override;
     // Its ID ends with " TEST": the R3 Monitor, which plays the IO16 and also
     // sends commands and G-code on this port. A real IO16 never does.
     bool             _expander_test = false;
@@ -138,6 +160,18 @@ public:
     // A pin in config.yaml is on this channel: init() then waits for the expander
     void expectExpander() { _expander_expected = true; }
     ExpanderMonitor*   monitor() { return _monitor; }
+
+    // ---- the expander's setup, watched (contracts r3-io16.md, Setup check)
+    void addPin(Pins::ChannelPinDetail* p) { _pins_on.push_back(p); }
+    bool outputAllowed(int index) const;  // false: its E-stop input is open, an "on" would be dropped
+    int  ownFingerprint() const { return _mon2 ? int(_crc.load()) : -1; }
+
+    // Polling task: silent, restarted, another setup, an output that does not
+    // follow -> the machine stops and ALARM:16 comes.
+    static void watchExpanders();
+    static bool expanderLost();      // one of them has to be set up again
+    static bool setUpAgain();        // main task, at a reset: true when all run their setup again
+    static void resumeOutputs();     // after it: outputs that are still wanted on
     // A dpCREATOR IO16 at this firmware version or newer ("dpCREATOR IO16 v1.3.0")
     bool expanderAtLeast(int major, int minor, int patch) const;
     // Status reports to a monitored expander: the longest gap between two (ms),

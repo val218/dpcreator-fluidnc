@@ -59,6 +59,7 @@ namespace ATCs {
 
     bool Manual_ATC::tool_change(tool_t new_tool, bool pre_select, bool set_tool, Channel* channel) {
         bool spindle_was_on       = (gc_state.modal.spindle != SpindleState::Disable);   // used to restore the spindle state
+        bool was_ccw              = gc_state.modal.spindle == SpindleState::Ccw;
         bool was_inch_mode        = (gc_state.modal.units == Units::Inches);             // allows use to restore inch mode if req'd
         bool was_incremental_mode = (gc_state.modal.distance == Distance::Incremental);  // was G91 active
 
@@ -153,11 +154,13 @@ namespace ATCs {
             // return to location before the tool change
             _macro.addf("G90");
             _macro.addf("G0X#<start_x>Y#<start_y>");
-            _macro.addf("G0Z#<start_z>");
 
+            // Up here, before the tool goes down to the work, and the way it
+            // turned before (T-r3-035 d)
             if (spindle_was_on) {
-                _macro.addf("M3");  // spindle should handle spinup delay
+                _macro.addf(was_ccw ? "M4" : "M3");  // spindle should handle spinup delay
             }
+            _macro.addf("G0Z#<start_z>");
 
             if (was_inch_mode) {
                 _macro.addf("G20");

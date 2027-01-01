@@ -436,7 +436,7 @@ void Channel::handleRealtimeCharacter(uint8_t ch) {
     }
     if (cmd == PinRST) {
         _ackwait = -1;
-        send_alarm(ExecAlarm::ExpanderReset);
+        expanderRestarted();
         return;
     }
     if (cmd >= PinLowFirst && cmd < PinLowLast) {
@@ -560,6 +560,10 @@ void Channel::out_acked(const std::string& s, const char* tag) {
 }
 
 void Channel::ready() {}
+
+void Channel::expanderRestarted() {
+    send_alarm(ExecAlarm::ExpanderReset);
+}
 
 void Channel::registerEvent(pinnum_t pinnum, InputPin* obj) {
     _pins[pinnum] = obj;

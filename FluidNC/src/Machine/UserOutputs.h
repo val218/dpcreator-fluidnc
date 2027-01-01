@@ -5,11 +5,13 @@
 #pragma once
 
 #include "Configuration/Configurable.h"
+#include <string>
 #include "GCode.h"  // MaxUserDigitalPin MaxUserAnalogPin
 
 namespace Machine {
     class UserOutputs : public Configuration::Configurable {
         uint32_t _current_value[MaxUserAnalogPin];
+        std::string _keepOn;     // digital outputs that stay on at an alarm, E-stop and reset, e.g. "1 3"
         uint32_t _digitalState = 0;  // bit n: digital output n is on (status report |UO:)
 
     public:
@@ -20,7 +22,11 @@ namespace Machine {
         Pin     _digitalOutput[MaxUserDigitalPin];
 
         void init();
-        void all_off();
+        // At an E-stop and a reset. Not the keep_on outputs, unless they are on an
+        // I/O expander that was lost: it has switched them off already.
+        void all_off(bool expander_lost = false);
+        bool keepsOn(size_t io_num) const;
+        int  keptOn() const;  // a keep_on output that is on now, -1: none
 
         void group(Configuration::HandlerBase& handler) override;
         bool setDigital(size_t io_num, bool isOn);

@@ -114,6 +114,9 @@ namespace {
             log_warn("Automation: " << (text.empty() ? std::string("feed hold") : text));
             protocol_send_event(&feedHoldEvent);
         }
+        bool     stopped() override { return sys.abort() || protocol_outputs_locked(); }
+        bool     keepsOn(int n) override { return config->_userOutputs && n >= 0 && config->_userOutputs->keepsOn(n); }
+        uint32_t stops() override { return protocol_stops(); }
         // Protocol task, in a job line. Returns when the job is stopped.
         void stop(const std::string& text) override {
             if (!Job::active()) {
@@ -172,12 +175,12 @@ namespace {
             uint32_t start = millis();
             while (millis() - start < ms) {
                 protocol_execute_realtime();
-                if (sys.abort()) {
+                if (stopped()) {
                     return false;
                 }
                 delay_ms(1);
             }
-            return true;
+            return !stopped();
         }
     } env;
 
@@ -257,6 +260,10 @@ namespace {
         bool ok;
         {
             Lock l;
+            if (protocol_estop_pressed()) {
+                log_error_to(out, "The E-stop is pressed: no automation can be started");
+                return Error::CheckStartupPins;
+            }
             ok = engine.trigger(env, size_t(atoi(value)));
         }
         if (!ok) {

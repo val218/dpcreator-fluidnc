@@ -257,6 +257,9 @@ namespace DpcUpdate {
             if (gc_state.modal.spindle != SpindleState::Disable) {
                 return "the spindle / laser is on";
             }
+            if (config->_userOutputs && config->_userOutputs->keptOn() >= 0) {
+                return "an output that holds the work (keep_on) is on and would go off: switch it off first";
+            }
             return nullptr;
         }
 

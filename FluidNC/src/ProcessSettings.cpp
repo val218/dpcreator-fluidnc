@@ -481,6 +481,11 @@ static Error home(AxisMask axisMask, Channel& out) {
     if (config->_control->pins_block_unlock()) {
         return Error::CheckStartupPins;
     }
+    // Its limit switches may be on the IO16 that is silent or lost its setup
+    if (UartChannel::expanderLost()) {
+        log_error_to(out, "The I/O expander (IO16) has to be set up again: reset first");
+        return Error::IdleError;
+    }
     if (axisMask != Machine::Homing::AllCycles) {  // if not AllCycles we need to make sure the cycle is not prohibited
         // if there is a cycle it is the axis from $H<axis>
         auto n_axis = Axes::_numberAxis;

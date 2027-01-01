@@ -80,6 +80,9 @@ namespace Automation {
         virtual uint32_t jobsDone() { return 0; }
         // Z to the safe height, then X/Y if the machine is homed. False: not Idle.
         virtual bool     park(const Action& a) { return false; }
+        virtual bool     stopped() { return false; }  // inline: an alarm, the E-stop or a reset: nothing more of the list runs
+        virtual bool     keepsOn(int n) { return false; }  // output n holds the work (user_outputs: keep_on)
+        virtual uint32_t stops() { return 0; }             // alarms and resets so far
         virtual bool     sleep(uint32_t ms) { return false; }    // inline (M-code) waits; false = reset
     };
 
@@ -116,6 +119,8 @@ namespace Automation {
         uint32_t raw_since  = 0;
         bool     cond_last  = false;
         uint32_t cond_since = 0;
+        uint32_t stops_on   = 0;      // env.stops() while its condition was last true
+        bool     kept       = false;  // a keep_on output: stopped, not ended, so it stays on
         int      out_state  = -1;
         uint32_t accum      = 0;
         bool     idle_fired = false;

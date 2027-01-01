@@ -38,6 +38,11 @@ namespace Machine {
 
         bool isHard() { return _pHardLimits; }
 
+        // dpCREATOR: which way the axis went when its switch came: 1, -1, 0 not
+        // known. limit_all_pin does not say which end it is.
+        static int cameFrom(axis_t axis) { return _came[axis]; }
+        static int8_t _came[MAX_N_AXIS];
+
         // dpCREATOR: the probe shares this input (probe: use_z_limit_pin). While
         // a probe move runs (G38), both edges go to the probe and the input is
         // not a limit; otherwise it is the limit, as before.

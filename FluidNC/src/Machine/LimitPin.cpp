@@ -6,12 +6,15 @@
 #include "Machine/MachineConfig.h"  // config
 
 #include "Limit.h"
+#include "Planner.h"  // plan_get_current_block()
 #include "Protocol.h"  // protocol_send_event_from_ISR()
 #include "MotionControl.h"  // probing
 
 extern const ArgEvent probeEvent;  // Probe.cpp
 
 namespace Machine {
+    int8_t LimitPin::_came[MAX_N_AXIS] = {};
+
     LimitPin::LimitPin(axis_t axis, motor_t motor, int8_t direction, bool& pHardLimits) :
         EventPin(&limitEvent, ExecAlarm::HardLimit, "Limit"), _axis(axis), _motorNum(motor), _pHardLimits(pHardLimits) {
         const char* sDir;
@@ -77,6 +80,10 @@ namespace Machine {
                     *_pExtraLimited = active;
                 }
             }
+        }
+        if (active && !asProbe && !get()) {  // a new touch: the move that made it
+            plan_block_t* b = plan_get_current_block();
+            _came[_axis]    = !b || !b->steps[_axis] ? 0 : bitnum_is_true(b->direction_bits, _axis) ? -1 : 1;
         }
         if (active) {
             if (_posLimits != nullptr) {

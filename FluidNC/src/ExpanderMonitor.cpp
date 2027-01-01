@@ -28,6 +28,13 @@ bool ExpanderMonitor::feed(uint32_t cp, uint32_t now_ms) {
     if (slave == 2 && (got & 0x0fc0) != 0x0fc0) {
         return false;  // the slave's six bytes must all be there
     }
+    if (got & 0x7000) {  // fw 1.4: fingerprint and sticky flags, all three or none
+        if ((got & 0x7000) != 0x7000) {
+            return false;
+        }
+        _fp.store(int(_buf[12]) | int(_buf[13]) << 8);
+        _sticky.store(_buf[14]);
+    }
     uint32_t io      = uint32_t(_buf[0]) | uint32_t(_buf[1]) << 8 | uint32_t(_buf[2]) << 16 | uint32_t(_buf[3]) << 24;
     int      faults  = (got & 0x20) ? _buf[5] : -1;
     uint32_t sio     = slave == 2 ? (uint32_t(_buf[6]) | uint32_t(_buf[7]) << 8 | uint32_t(_buf[8]) << 16 | uint32_t(_buf[9]) << 24) : 0;
@@ -47,7 +54,18 @@ bool ExpanderMonitor::feed(uint32_t cp, uint32_t now_ms) {
         _seq.fetch_add(1);
     }
     _valid.store(true);
+    _frames.fetch_add(1);
     return changed;
+}
+
+uint16_t ExpanderMonitor::crc16(uint16_t crc, const std::string& s) {
+    for (char c : s) {
+        crc ^= uint16_t(uint8_t(c)) << 8;
+        for (int i = 0; i < 8; i++) {
+            crc = (crc & 0x8000) ? uint16_t((crc << 1) ^ 0x1021) : uint16_t(crc << 1);
+        }
+    }
+    return crc;
 }
 
 bool ExpanderMonitor::online(uint32_t now_ms) const {

@@ -52,6 +52,7 @@
 #include <memory>   // std::unique_ptr
 #include "WdTrace.h"  // where the watched tasks are (task watchdog report)
 #include "SoftStop.h"  // soft_stop_poll()
+#include "UartChannel.h"             // watchExpanders(), setUpAgain()
 #include "Spindles/VFD/VFDProtocol.h"  // watch(), lost()
 
 volatile ExecAlarm lastAlarm;  // The most recent alarm code
@@ -399,6 +400,7 @@ static void poll_once() {
         soft_stop_poll();  // a Stop waiting for the machine to stand still
         wd_mark(WD_POLL, "stall_watch");
         stall_watch();  // a screen without answers while nothing runs: say where (R3.1)
+        UartChannel::watchExpanders();  // an IO16 that is silent or lost its setup: stop
         Spindles::VFD::VFDProtocol::watch();  // a drive that stopped answering or turning in a job: hold
         wd_mark(WD_POLL, "motion_stats_poll");
         MotionStats::poll();  // max rate vs the step engine's limit: warn
@@ -755,12 +757,12 @@ static bool in_alarm() {
     return state_is(State::Alarm) || state_is(State::ConfigAlarm) || state_is(State::Critical);
 }
 
-static bool estop_pressed() {
+bool protocol_estop_pressed() {
     return config && config->_control && config->_control->pins_block_unlock();
 }
 
 bool protocol_outputs_locked() {
-    return in_alarm() || estop_pressed();
+    return in_alarm() || protocol_estop_pressed();
 }
 
 bool protocol_sync_ok() {
@@ -863,7 +865,7 @@ static void protocol_do_soft_restart() {
     // The E-stop is still pressed: locked until it is released and a reset
     // follows. Before, a reset made the machine ready and M3 and moves ran
     // (T-r3-034 e). Also at power-on.
-    if (estop_pressed()) {
+    if (protocol_estop_pressed()) {
         protocol_do_alarm((void*)ExecAlarm::HardStop);
         log_error("The E-stop is pressed: release it, then reset");
         return;
@@ -908,7 +910,11 @@ static void protocol_do_start() {
     protocol_send_event(&runStartupLinesEvent);
 }
 
+static std::atomic<uint32_t> _stops { 0 };
+uint32_t                     protocol_stops() { return _stops.load(); }
+
 static void protocol_do_alarm(void* alarmVoid) {
+    _stops++;
     lastAlarm = (ExecAlarm)((int)(intptr_t)alarmVoid);
     // Still moving: stop the steps. Most callers did; a Cycle Start that was
     // queued in front of this alarm can have started them again.
@@ -945,7 +951,9 @@ static void protocol_do_alarm(void* alarmVoid) {
     // spindle's spin-down was waited for first, and a Cycle Start in that time
     // ran the job on with the E-stop pressed.
     const bool estop = lastAlarm == ExecAlarm::HardStop;
-    if (spindle && (estop || spindle->_off_on_alarm)) {
+    // A laser or a torch standing still burns through: off in every alarm,
+    // whatever its off_on_alarm says (T-r3-040 b).
+    if (spindle && (estop || spindle->_off_on_alarm || spindle->burns())) {
         spindle->offNow();
         // What the parser remembers too: after an unlock an override or the
         // next move would switch it on again.
@@ -980,9 +988,17 @@ static void protocol_do_alarm(void* alarmVoid) {
     // latter can cause a task switch that can introduce a race condition
     // whereby polling_loop() does not see the state change.
     set_state(critical ? State::Critical : State::Alarm);
+    if (critical) {
+        // A hold behind it is over too: this task waited in it for the Cycle
+        // Start that does nothing any more, and no command was answered until
+        // a reset ($Expander/State with the reason, $Bye).
+        auto suspend  = sys.suspend();
+        suspend.value = 0;
+        sys.set_suspend(suspend);
+    }
     alarm_msg(lastAlarm);
     if (critical) {
-        report_error_message(lastAlarm == ExecAlarm::ExpanderReset ? Message::MustReboot : Message::CriticalEvent);
+        report_error_message(Message::CriticalEvent);
     }
 }
 
@@ -1739,6 +1755,13 @@ static void protocol_do_fault_pin(void* arg) {
     log_info("Stopped by " << pin->legend());
 }
 void protocol_do_rt_reset() {
+    _stops++;
+    const bool expander_was_lost = UartChannel::expanderLost();
+    // An IO16 that lost its setup: only this clears it, and only when the IO16
+    // itself says that it runs the setup again. Not with the E-stop pressed: it
+    // has no 24 V for its outputs then.
+    const bool expander_out = UartChannel::expanderLost() && (protocol_estop_pressed() || !UartChannel::setUpAgain());
+
     if (state_is(State::Homing)) {
         Machine::Homing::fail(ExecAlarm::HomingFailReset);
     } else if (state_is(State::Cycle) || state_is(State::Jog) || sys.step_control.executeHold || sys.step_control.executeSysMotion ||
@@ -1749,8 +1772,8 @@ void protocol_do_rt_reset() {
         // alarm_msg() slept, so the machine kept moving after the reset.
         Stepper::reset();  // Stop stepping immediately, possibly losing position
         protocol_do_alarm((void*)ExecAlarm::AbortCycle);
-    } else if (state_is(State::Critical) && estop_pressed()) {
-        // stays locked; the restart says why
+    } else if (state_is(State::Critical) && (protocol_estop_pressed() || expander_out)) {
+        // stays locked; the restart or setUpAgain() says why
     } else if (state_is(State::Critical)) {
         if (Homing::unhomed_axes()) {
             set_state(State::Alarm);  // this reset ends Critical; an alarm by itself does not
@@ -1766,6 +1789,12 @@ void protocol_do_rt_reset() {
         set_state(State::Idle);
     }
     protocol_do_late_reset();
+    if (expander_was_lost) {
+        config->_userOutputs->all_off(true);  // its keep_on outputs went off with it: not on again by themselves
+    }
+    if (!protocol_estop_pressed()) {
+        UartChannel::resumeOutputs();  // e.g. a status light; spindle, coolant and user outputs are off now
+    }
     protocol_send_event(&restartEvent);
 }
 

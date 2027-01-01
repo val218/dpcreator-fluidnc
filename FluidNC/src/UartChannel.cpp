@@ -11,6 +11,10 @@
 #include "Serial.h"                 // allChannels
 #include "Report.h"                 // report_realtime_status
 #include "ExpanderMonitor.h"
+#include "Pins/ChannelPinDetail.h"
+#include "Protocol.h"         // feedHoldEvent, send_alarm()
+#include "System.h"
+#include "Driver/watchdog.h"  // feed_watchdog()
 
 #ifndef CONFIG_ASYNC_TCP_PRIORITY
 #    define CONFIG_ASYNC_TCP_PRIORITY 10  // platformio.ini sets it
@@ -275,7 +279,224 @@ void UartChannel::startMonitor() {
     _uart->setSwFlowControl(false, 0, 0);
     _monitor = new ExpanderMonitor(int(_num), _expander_id);
     ExpanderMonitor::all().push_back(_monitor);
-    out("MON=1", "EXP:");
+    _mon2      = expanderAtLeast(1, 4, 0);
+    _estopGate = expanderAtLeast(1, 3, 1);
+    out(_mon2 ? "MON=2" : "MON=1", "EXP:");
+}
+
+// ---- Watching the expander. Until T-r3-035 / T-r3-039 a job went on when the
+// IO16 went silent: its limits, door and vacuum inputs kept their last value.
+// After a restart of the IO16 a Ctrl-X cleared the alarm although nothing had
+// set its pins up again, and the job ran with dead inputs and outputs.
+
+static std::atomic<bool> _expanderAlarm { false };  // ALARM:16 was raised for what is lost now
+
+bool UartChannel::outputAllowed(int index) const {
+    if (!_estopGate || !_monitor || !_monitor->valid()) {
+        return true;
+    }
+    return _monitor->estopClosed(index >= 32);
+}
+
+void UartChannel::fault(const std::string& why) {
+    if (_lost.exchange(true)) {
+        return;
+    }
+    log_error("I/O expander (IO16) on " << name() << ": " << why << ". A reset sets it up again");
+}
+
+// PinRST comes at its start, when its E-stop or a missing link switched an
+// output off, and when its slave is gone.
+void UartChannel::expanderRestarted() {
+    if (_restoring) {
+        return;  // setUp() sees it in _ackwait and in the frames
+    }
+    if (_setup.empty()) {
+        Channel::expanderRestarted();
+        return;
+    }
+    fault("it restarted, or switched an output off (E-stop, no link)");
+}
+
+void UartChannel::watch(uint32_t now) {
+    // Time counts only while this task runs: when it was busy for a second the
+    // frames wait in the UART, they are not missing.
+    const uint32_t dt = std::min<uint32_t>(now - _wLast, 50);
+    _wLast            = now;
+    if (!_monitor || _setup.empty() || _lost || _restoring) {
+        _wSilent = 0;
+        return;
+    }
+    if (off() || allChannels.held() == this) {  // an update of the device, or an upload on this port
+        _wWasOff = _wWasOff || _detached;
+        _wSilent = 0;
+        return;
+    }
+    if (_wWasOff) {
+        _wWasOff = false;
+        fault("it was updated and restarted");
+        return;
+    }
+    if (!_wSince) {
+        _wSince = now ? now : 1;
+    }
+    const uint32_t frames = _monitor->frames();
+    if (frames == _wFrames) {
+        _wSilent += dt;
+        const uint32_t limit = !_wFrames ? 5000 : _mon2 ? 1500 : 3000;  // it sends one at least every second
+        if (_wSilent > limit) {
+            fault("no data from it. Check its cable and power");
+        }
+        return;
+    }
+    _wFrames = frames;
+    _wSilent = 0;
+
+    if (_mon2) {
+        const uint8_t sticky = _monitor->sticky();
+        const bool    bad    = sticky || _monitor->fingerprint() != int(_crc.load());
+        // Frames from before the last pin was set up can still be waiting
+        if (!bad || now - _wSince > 3000) {
+            _wArmed = true;
+        }
+        // Two in a row: a single wrong byte on the cable is no lost setup
+        _wBad = bad && _wArmed ? _wBad + 1 : 0;
+        if (_wBad >= 2) {
+            fault(sticky & 1   ? "it restarted"
+                  : sticky & 2 ? "the second IO16 behind it restarted or is gone"
+                  : sticky & 4 ? "it switched an output off (E-stop, no link)"
+                               : "its setup is not the one from config.yaml");
+            return;
+        }
+        if (bad) {
+            return;
+        }
+    }
+    const bool slave = _monitor->slave() == 2;
+    for (auto p : _pins_on) {
+        const int i = p->index();
+        if (!p->isOutput() || i < 16 || (i >= 32 && (i < 48 || !slave))) {
+            continue;
+        }
+        const bool seen = i < 32 ? (_monitor->outputs() >> (i - 16)) & 1 : (_monitor->slaveOutputs() >> (i - 48)) & 1;
+        switch (p->compare(seen, _monitor->estopClosed(i >= 32), _monitor->lastMs())) {
+            case Pins::ChannelPinDetail::Seen::Fine:
+                break;
+            case Pins::ChannelPinDetail::Seen::Resent:
+                log_warn("I/O expander on " << name() << ": output " << (i & 15) + 1 << " did not follow, sent again");
+                break;
+            case Pins::ChannelPinDetail::Seen::Wrong:
+                fault("output " + std::to_string((i & 15) + 1) + " does not follow");
+                return;
+        }
+    }
+}
+
+// Something is lost: slow down first, so that the position is kept, then lock.
+static void stop_for_expander(uint32_t now) {
+    static uint32_t since = 0;
+    if (!UartChannel::expanderLost()) {
+        since = 0;
+        return;
+    }
+    if (_expanderAlarm) {
+        return;
+    }
+    const bool holding = state_is(State::Hold) && !sys.suspend().bit.holdComplete;
+    if (state_is(State::Cycle) || state_is(State::Jog) || holding) {
+        if (!since) {
+            since = now ? now : 1;
+            if (!holding) {
+                protocol_send_event(state_is(State::Jog) ? &motionCancelEvent : &feedHoldEvent);
+            }
+        }
+        if (now - since < 5000) {
+            return;
+        }
+    }
+    since          = 0;
+    _expanderAlarm = true;
+    send_alarm(ExecAlarm::ExpanderReset);
+}
+
+void UartChannel::watchExpanders() {
+    const uint32_t now = millis();
+    for (int i = 0; i < _reportCount.load(); i++) {
+        _reportChannels[i]->watch(now);
+    }
+    if (!state_is(State::Starting)) {
+        stop_for_expander(now);
+    }
+}
+
+bool UartChannel::expanderLost() {
+    for (int i = 0; i < _reportCount.load(); i++) {
+        if (_reportChannels[i]->_lost) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool UartChannel::setUp() {
+    _restoring = true;
+    bool ok    = !off();
+    if (ok) {
+        out("RST", "MSG:");  // drops what is left of the old setup, all outputs off
+        for (auto p : _pins_on) {
+            p->lost();
+        }
+        for (auto& line : _setup) {
+            if (!sendAcked(line, 200)) {
+                ok = false;
+                break;
+            }
+        }
+    }
+    if (ok && _monitor) {
+        out(_mon2 ? "MON=2" : "MON=1", "EXP:");
+        // Believe it only when it says so itself
+        uint32_t frames = _monitor->frames();
+        ok              = false;
+        for (uint32_t start = millis(); !ok && millis() - start < 2500;) {
+            feed_watchdog();
+            delay_ms(5);
+            if (_monitor->frames() != frames) {
+                ok = !_mon2 || (_monitor->sticky() == 0 && _monitor->fingerprint() == int(_crc.load()));
+            }
+        }
+    }
+    if (ok) {
+        log_info("I/O expander (IO16) on " << name() << " is set up again");
+        _wFrames = _monitor ? _monitor->frames() : 0;
+        _wBad    = 0;
+        _lost    = false;
+    } else {
+        log_error("I/O expander (IO16) on " << name() << " could not be set up again. Check its cable and power, then reset");
+    }
+    _restoring = false;
+    return ok;
+}
+
+bool UartChannel::setUpAgain() {
+    bool ok = true;
+    for (int i = 0; i < _reportCount.load(); i++) {
+        if (_reportChannels[i]->_lost && !_reportChannels[i]->setUp()) {
+            ok = false;
+        }
+    }
+    if (ok) {
+        _expanderAlarm = false;
+    }
+    return ok;
+}
+
+void UartChannel::resumeOutputs() {
+    for (int i = 0; i < _reportCount.load(); i++) {
+        for (auto p : _reportChannels[i]->_pins_on) {
+            p->resume();
+        }
+    }
 }
 
 bool UartChannel::expanderFrame(uint32_t cp) {
@@ -636,7 +857,12 @@ void UartChannel::registerEvent(pinnum_t pinnum, InputPin* obj) {
 }
 
 bool UartChannel::setAttr(pinnum_t index, bool* value, const std::string& attrString) {
-    return sendAcked(attrString, 75);
+    if (!sendAcked(attrString, 75)) {
+        return false;
+    }
+    _setup.push_back(attrString);
+    _crc = ExpanderMonitor::crc16(_crc, "[EXP:" + attrString + "]");
+    return true;
 }
 
 

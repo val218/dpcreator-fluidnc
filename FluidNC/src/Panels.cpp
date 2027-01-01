@@ -27,6 +27,7 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include "Protocol.h"  // protocol_estop_pressed()
 #include <string>
 #include <vector>
 
@@ -45,6 +46,11 @@ namespace {
         return true;
     }
 
+    Error refuse_on(Channel& out) {
+        log_error_to(out, "The E-stop is pressed: no output can be switched on");
+        return Error::CheckStartupPins;
+    }
+
     Error output_set(const char* value, AuthenticationLevel auth_level, Channel& out) {
         auto uo = outputs();
         int  n;
@@ -56,6 +62,9 @@ namespace {
             return Error::InvalidValue;
         }
         bool on = comma[1] == '1';
+        if (on && protocol_estop_pressed()) {
+            return refuse_on(out);
+        }
         if (!uo->setDigital(n, on)) {
             log_error_to(out, "No user output " << n);
             return Error::InvalidValue;
@@ -71,6 +80,9 @@ namespace {
             return Error::InvalidValue;
         }
         bool on = !((uo->digitalState() >> n) & 1);
+        if (on && protocol_estop_pressed()) {
+            return refuse_on(out);
+        }
         if (!uo->setDigital(n, on)) {
             log_error_to(out, "No user output " << n);
             return Error::InvalidValue;

@@ -1965,6 +1965,14 @@ Error gc_execute_line(const char* input_line, Channel& channel) {
             Spindles::Spindle* next     = JobCheck::spindle_for_tool(gc_state.selected_tool);
             const bool         still_in = !again && next && next != spindle && ToolMemory::tool_in(next) == int(gc_state.selected_tool);
 
+            // A changer drives to machine positions (G53): on a machine that homes
+            // and has not, they are anywhere (T-r3-035 c).
+            Spindles::Spindle* with = next ? next : spindle;
+            if (!still_in && with && with->changer() && !state_is(State::CheckMode) && ((Machine::Homing::homed_since_boot() & Axes::homingMask) != Axes::homingMask || (DpcPosition::lost_axes() & Axes::homingMask))) {
+                log_error("Tool change refused: home the machine first, the changer needs machine positions");
+                return Error::PositionLost;
+            }
+
             Spindles::Spindle* old = spindle;
             Spindles::Spindle::switchSpindle(
                 gc_state.selected_tool, Spindles::SpindleFactory::objects(), spindle, stopped_spindle, new_spindle);
@@ -2074,6 +2082,9 @@ Error gc_execute_line(const char* input_line, Channel& channel) {
                 }
             }
             bool turnOn = gc_block.modal.io_control == IoControl::DigitalOnSync || gc_block.modal.io_control == IoControl::DigitalOnImmediate;
+            if (turnOn && protocol_outputs_locked()) {
+                return stopped();
+            }
             if (!config->_userOutputs->setDigital((int)gc_block.values.p, turnOn)) {
                 return deferred_err(Error::PParamMaxExceeded);
             }

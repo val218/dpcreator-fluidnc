@@ -17,6 +17,11 @@ the real firmware (val218/dpcreator-io16, src/proto.c):
   <...> lines      heartbeat (status reports); outputs drop after 1 s without
   U+0100+N/0140+N  output N off / on;  U+10000+(N<<10)+duty  PWM
 
+An ID of v1.4.0 or newer also speaks [EXP:MON=2] (setup fingerprint, sticky
+flags). v1.3.1 or newer drops an "on" while its E-stop input is open (PinRST).
+<dir>/io16_cmd: "restart" (power dip), "silent 1/0", "estop 1/0" (1 = open),
+"lose N" (the next N output changes get lost), "forget" (setup gone, nothing said).
+
 Monitor frame: 5 x U+A000 + (index<<8) + byte (IN1-8, IN9-16, OUT1-8,
 OUT9-16, flags). Inputs come from <dir>/io16_inputs (hex, re-read every
 100 ms; --inputs sets the start value); an input change on a configured
@@ -46,7 +51,11 @@ class IO16:
         self.busy = False  # other bytes stand around the ID answer
         self.inputs_path = inputs_path
         self.quiet = quiet
+        v = ident.split(" v")[-1].split(" ")[0].split(".")
+        self.ver = tuple(int(x) for x in v) if len(v) == 3 and all(x.isdigit() for x in v) else (0, 0, 0)
+        self.sticky, self.silent, self.estop, self.lose = 1, False, False, 0
         self.reset()
+        self.sticky = 1
         self.inputs = self.read_inputs(0)
         self.mon_last = None
         self.mon_t = 0.0
@@ -64,6 +73,8 @@ class IO16:
         self.cfg_error = False
         self.mon = False
         self.mon_once = False
+        self.mon2 = False
+        self.crc = 0xFFFF
         self.reported = 0
 
     def log(self, *a):
@@ -84,12 +95,14 @@ class IO16:
         return self.configured and self.hb_t is not None and now - self.hb_t < HB_TIMEOUT
 
     def flags(self, now):
-        return (1 if self.link(now) else 0) | (2 if self.configured else 0) | (4 if self.link(now) else 0) | (8 if self.cfg_error else 0)
+        return (1 if self.link(now) else 0) | (2 if self.configured else 0) | (4 if self.link(now) else 0) | (8 if self.cfg_error else 0) | (16 if self.ver >= (1, 2, 0) and not self.estop else 0)
 
     # ---- receive
     def rx(self, data):
         if self.boot:
             self.boot_rx += len(data)  # a real ROM bootloader would take these for autobaud
+            return
+        if self.silent:
             return
         for b in data:
             if self.utf or b >= 0xC0:
@@ -116,6 +129,15 @@ class IO16:
         if 0x100 <= c < 0x180:
             n, on = (c - 0x100) & 0x3F, c >= 0x140
             if 16 <= n < 32 and self.modes.get(n) == "out":
+                if self.lose:
+                    self.lose -= 1
+                    self.log("OUT%d lost" % (n - 15))
+                    return
+                if self.estop and on and self.ver >= (1, 3, 1):
+                    self.log("OUT%d on during the E-stop: dropped" % (n - 15))
+                    self.sticky |= 4
+                    self.send(cp(0xB4))
+                    return
                 bit = 1 << (n - 16)
                 phys = on != (n in self.low)
                 self.out = (self.out | bit) if phys else (self.out & ~bit)
@@ -134,6 +156,7 @@ class IO16:
         if s.startswith("[MSG:RST]"):
             self.log("RST")
             self.reset()
+            self.sticky = 0
             return
         if not s.startswith("[EXP:"):
             return
@@ -145,8 +168,9 @@ class IO16:
                 self.send(front + ("(EXP,%s)" % self.id).encode() + front)
         elif p.startswith("io."):
             self.config(p[3:].rstrip("]"))
-        elif p.startswith("MON=1]"):
+        elif p.startswith("MON=1]") or (p.startswith("MON=2]") and self.ver >= (1, 4, 0)):
             self.mon = True
+            self.mon2 = p[4] == "2"
             self.mon_last = None
         elif p.startswith("MON=0]"):
             self.mon = False
@@ -178,9 +202,15 @@ class IO16:
         if "low" in opts:
             self.low.add(n)
         self.configured = True
+        for c in ("[EXP:io." + spec + "]").encode():
+            self.crc ^= c << 8
+            for _ in range(8):
+                self.crc = ((self.crc << 1) ^ 0x1021) & 0xFFFF if self.crc & 0x8000 else (self.crc << 1) & 0xFFFF
         self.send(cp(0xB2))
         if mode == "in":
             self.send_input(n)
+        elif n in self.low:
+            self.out |= 1 << (n - 16)  # off, its level is high
 
     def send_input(self, n):
         active = bool(self.inputs >> n & 1) != (n in self.low)
@@ -201,6 +231,30 @@ class IO16:
             for i in range(0, len(data), 512):
                 self.send(data[i:i + 512])
                 time.sleep(0.02)
+        cmd = os.path.join(os.path.dirname(self.inputs_path), "io16_cmd")
+        if os.path.exists(cmd):
+            w = open(cmd).read().split()
+            os.remove(cmd)
+            self.log("cmd", *w)
+            if w[0] == "restart":
+                self.reset()
+                self.sticky = 1
+                self.send(cp(0xB4))
+            elif w[0] == "forget":
+                self.modes, self.crc, self.out = {}, 0xFFFF, 0
+            elif w[0] == "silent":
+                self.silent = w[1] == "1"
+            elif w[0] == "lose":
+                self.lose = int(w[1])
+            elif w[0] == "estop":
+                self.estop = w[1] == "1"
+                off = sum(1 << (n - 16) for n in self.low if n >= 16)
+                if self.estop and self.out != off:
+                    self.out = off
+                    self.sticky |= 4
+                    self.send(cp(0xB4))
+        if self.silent:
+            return
         self.inputs = self.read_inputs(self.inputs)
         for n, m in self.modes.items():
             if m == "in":
@@ -213,9 +267,13 @@ class IO16:
         if not (self.mon or self.mon_once):
             return
         f = [self.inputs & 0xFF, self.inputs >> 8, self.out & 0xFF, self.out >> 8, self.flags(now)]
+        idx = [0, 1, 2, 3, 4]
+        if self.mon2:
+            f[4:4] = [self.crc & 0xFF, self.crc >> 8, self.sticky]
+            idx[4:4] = [12, 13, 14]
         age = now - self.mon_t
         if self.mon_once or self.mon_last is None or (f != self.mon_last and age >= MON_MIN) or age >= MON_PERIOD:
-            self.send(b"".join(cp(0xA000 + (i << 8) + v) for i, v in enumerate(f)))
+            self.send(b"".join(cp(0xA000 + (i << 8) + v) for i, v in zip(idx, f)))
             self.mon_last, self.mon_t, self.mon_once = f, now, False
 
 

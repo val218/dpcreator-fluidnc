@@ -115,7 +115,7 @@ jobs:
           ls -l out/r3-16m-diag-*
 
       # dpCREATOR Link, parallel-port mode (the Link's fluidnc_a / fluidnc_b
-      # slots, hw LINK-S3-16M): link-fluidnc-firmware.bin, signed by the shop
+      # slots, hw LINK-S3-16M): link-fluidnc-firmware.bin, signed below (T-r3-038)
       # (DPC-UP/1, dev_type 1). Never blocks the release.
       - name: Build firmware (wifi_s3_link, dpCREATOR Link parallel-port mode)
         continue-on-error: true
@@ -180,7 +180,7 @@ jobs:
           trap 'rm -f "$RUNNER_TEMP/k.pem"' EXIT
           # --test-set: signatures the R3 must refuse, for the board test of T-r3-025
           SET=""; if [ "$GITHUB_REF" = refs/heads/signed-updates ]; then SET=--test-set; fi
-          for f in firmware r3-16m-firmware r3-16m-diag-firmware; do
+          for f in firmware r3-16m-firmware r3-16m-diag-firmware link-fluidnc-firmware; do
             if [ -f out/$f.bin ]; then python3 tools/dpc_sign.py $SET "$RUNNER_TEMP/k.pem" out/$f.bin; fi
           done
 

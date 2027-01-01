@@ -473,6 +473,10 @@ namespace Automation {
 
     bool Engine::runInline(Env& env, const std::vector<Action>& actions) {
         for (auto& a : actions) {
+            // The E-stop during a wait: the output after it went on (T-r3-040 a)
+            if (env.stopped()) {
+                return false;
+            }
             switch (a.act) {
                 case Act::Out:
                     env.output(a.n, a.v != 0);
@@ -627,6 +631,24 @@ namespace Automation {
                     }
                     if (al) {
                         c = false;  // nothing is switched on in an alarm
+                    }
+                    // An output that holds the work: its rule does not let go of it
+                    // at an alarm, the E-stop or a Stop, while the spindle runs
+                    // down. It stays on until it is switched off, or until the
+                    // rule's next turn ends by itself (T-r3-040 e).
+                    if (env.keepsOn(r.out)) {
+                        if (c) {
+                            r.stops_on = env.stops();
+                            r.kept     = false;
+                        } else if (!r.kept && env.outputState(r.out) == 1 &&
+                                   (al || r.out_state < 0 || env.stops() != r.stops_on)) {
+                            r.kept = true;
+                        }
+                        if (r.kept) {
+                            r.cond_last = false;
+                            r.out_state = -1;
+                            continue;
+                        }
                     }
                     if (c != r.cond_last || r.out_state < 0) {
                         if (c != r.cond_last) {

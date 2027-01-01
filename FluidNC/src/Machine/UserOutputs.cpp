@@ -3,6 +3,7 @@
 // Use of this source code is governed by a GPLv3 license that can be found in the LICENSE file.
 
 #include "UserOutputs.h"
+#include <cstdlib>  // strtoul
 #include "Config.h"  // log_*
 #include "Modbus/ModbusBus.h"
 
@@ -34,8 +35,38 @@ namespace Machine {
         }
     }
 
-    void UserOutputs::all_off() {
+    bool UserOutputs::keepsOn(size_t io_num) const {
+        const char* p = _keepOn.c_str();
+        while (*p) {
+            if (*p < '0' || *p > '9') {
+                ++p;
+                continue;
+            }
+            char*         e;
+            unsigned long v = strtoul(p, &e, 10);
+            if (v == io_num) {
+                return true;
+            }
+            p = e;
+        }
+        return false;
+    }
+
+    int UserOutputs::keptOn() const {
+        for (size_t n = 0; n < MaxUserDigitalPin; n++) {
+            if (((_digitalState >> n) & 1) && keepsOn(n)) {
+                return int(n);
+            }
+        }
+        return -1;
+    }
+
+    void UserOutputs::all_off(bool expander_lost) {
         for (size_t io_num = 0; io_num < MaxUserDigitalPin; io_num++) {
+            uint32_t sent, skipped;
+            if (keepsOn(io_num) && !(expander_lost && _digitalOutput[io_num].sendCounts(sent, skipped))) {
+                continue;
+            }
             setDigital(io_num, false);
         }
         for (size_t io_num = 0; io_num < MaxUserAnalogPin; io_num++) {
@@ -129,6 +160,18 @@ namespace Machine {
         // @default 5000
         // PWM frequency for analog output slot 3.
         handler.item("analog3_hz", _analogFrequency[3], 1, 20000000);
+
+        // @config keep_on
+        // @default ""
+        // @default_note empty
+        // @tuning per-machine
+        // dpCREATOR: numbers of digital outputs that hold the work, separated by
+        // spaces, e.g. keep_on: 1 for a vacuum table on digital1_pin. Such an output
+        // keeps its state at an alarm, the E-stop and a reset, so that the part does
+        // not come loose under a cutter that still turns. It goes off by M65,
+        // $Output/Set=<n>,0 or a rule of automation.json, and when the R3 loses its
+        // power. Not for an output on an IO16: the E-stop takes away its 24 V.
+        handler.item("keep_on", _keepOn, 0, 64);
 
         // @config digital0_pin
         // @default NO_PIN

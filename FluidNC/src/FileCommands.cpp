@@ -15,6 +15,7 @@
 #include "FilesLock.h"    // no file changes while a job runs
 #include "xmodem.h"       // xmodemReceive(), xmodemTransmit()
 #include "Serial.h"       // allChannels.hold()
+#include "Machine/MachineConfig.h"  // config
 #include "Protocol.h"     // drain_messages()
 #include "string_util.h"  // split_prefix()
 
@@ -902,6 +903,10 @@ static Error xmodem_send(const char* value, AuthenticationLevel auth_level, Chan
 }
 
 static Error restart(const char* parameter, AuthenticationLevel auth_level, Channel& out) {
+    if (config && config->_userOutputs && config->_userOutputs->keptOn() >= 0) {
+        log_error_to(out, "Not restarted: output " << config->_userOutputs->keptOn() << " (keep_on) holds the work and would go off. Switch it off first");
+        return Error::IdleError;
+    }
     log_info("Restarting");
     protocol_send_event(&fullResetEvent);
     return Error::Ok;
