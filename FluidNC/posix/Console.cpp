@@ -203,6 +203,19 @@ public:
         //        fflush(STDOUT);
         return ::write(STDOUT_FILENO, &c, 1);
     }
+    // A message in one piece, as the UART and the web sockets do. Letter by letter,
+    // two tasks mixed their messages and the tests could not read them.
+    size_t write(const uint8_t* buffer, size_t size) override {
+        size_t n = 0;
+        while (n < size) {
+            auto ret = ::write(STDOUT_FILENO, buffer + n, size - n);
+            if (ret <= 0) {
+                break;
+            }
+            n += ret;
+        }
+        return n;
+    }
 
     // Stream methods (Channel inherits from Stream)
 

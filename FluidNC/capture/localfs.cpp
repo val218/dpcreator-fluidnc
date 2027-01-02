@@ -46,7 +46,7 @@ bool sd_card_hung() {
 void sd_unmount() {}
 
 std::error_code sd_mount(uint32_t max_files) {
-    std::cout << "Mounting sd from " << SD.prefix << std::endl;
+    std::cerr << "Mounting sd from " << SD.prefix << std::endl;
 
     if (stdfs::is_directory(SD.prefix)) {
         return {};
