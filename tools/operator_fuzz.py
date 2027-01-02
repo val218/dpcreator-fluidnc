@@ -14,6 +14,7 @@ drive, the output pins, the position):
   D  after Hold nothing in X or Y moves until Start
   E  the tool never leaves the path of the job, never cuts at a wrong depth
   F  it always answers
+  K  the parser's M3/M5 and the spindle agree
   J  no spindle alarm with a drive that is fine
   I  no job goes on without its IO16
   H  nothing moves in an alarm or after a reset
@@ -161,8 +162,8 @@ class Run:
 
     def act(self, only=None):
         r, m = self.r, self.m
-        a = r.choice(only) if only else r.choices(["hold", "start", "start2", "estop", "door", "stop", "reset", "sstop", "ovr", "ovr100", "cable", "trip", "flood", "holdstart", "starthold", "jog", "g", "fovr", "silent", "loop", "restart", "lose", "damage", "home", "probe", "mdi"],
-                      [8, 14, 3, 3, 6, 2, 2, 5, 6, 3, 2, 2, 2, 3, 5, 2, 2, 3] + ([4, 4, 1, 3, 3] if self.kind == "IO" else [0] * 5) + [3, 2, 4])[0]
+        a = r.choice(only) if only else r.choices(["hold", "start", "start2", "estop", "door", "stop", "reset", "sstop", "ovr", "ovr100", "cable", "trip", "flood", "holdstart", "starthold", "jog", "g", "fovr", "silent", "loop", "restart", "lose", "damage", "home", "probe", "mdi", "spin"],
+                      [8, 14, 3, 3, 6, 2, 2, 5, 6, 3, 2, 2, 2, 3, 5, 2, 2, 3] + ([4, 4, 1, 3, 3] if self.kind == "IO" else [0] * 5) + [3, 2, 4, 2])[0]
         if a in ("cable", "trip") and not self.hy or a == "trip" and self.kind != "FB":
             a = "start"
         if a == "hold":
@@ -232,6 +233,32 @@ class Run:
             time.sleep(r.random() * n); self.io("estop 0"); self.loop = None; self.say("  closed")
         elif a in ("restart", "lose", "damage"):
             self.say("IO16 " + a); self.io(a + ("" if a == "restart" else " 1"))
+        elif a == "spin":
+            # starts and stops with keys in their waits; then the parser and the spindle must agree
+            self.held = self.quiet = None
+            if m.state != "Idle":
+                return
+            for line in r.sample(["M3 S20000", "M5", "M3 S8000", "M5", "S15000", "M3 S20000"], 4) + ["M5"] * r.randint(0, 1):
+                self.say(line); m.send(line + "\n")
+                for _ in range(r.randint(0, 5)):
+                    time.sleep(r.random() * 0.5)
+                    c = r.choice([b"\x9a", b"\x9b", b"\x99", b"\x9e", b"!", b"~", b"!~", b"door", b"\xa0"])
+                    self.say("  %r" % c)
+                    if c == b"door":
+                        m.pin(16, True); time.sleep(r.random()); m.pin(16, False)
+                    else:
+                        self.rt(c)
+            for _ in range(40):  # let it go on, and come to rest
+                time.sleep(0.25)
+                if m.state in ("Hold",) or m.state.startswith("Door"):
+                    m.send("~")
+                elif _ > 30 and m.state == "Idle":
+                    break
+            if m.state == "Idle":
+                g = m.g()
+                time.sleep(0.3)
+                if ("M5" in g) == self.spinning():
+                    self.fault("K", "the parser has %s, the spindle is %s" % (g, "on" if self.spinning() else "off"))
         elif a == "home":
             self.say("$HZ"); self.held = self.quiet = None; m.send("$HZ\n")
         elif a == "probe":
@@ -318,7 +345,7 @@ for seed in range(first, first + seeds):
         if m.state == "Idle":  # the same without a job: homing, probing, typed lines
             R.say("-- by hand")
             for _ in range(3):
-                R.act(only=("home", "probe", "mdi", "jog"))
+                R.act(only=("home", "probe", "mdi", "jog", "spin", "spin"))
                 time.sleep(R.r.random() * 1.5)
                 R.act(only=("estop", "door", "hold", "reset", "stop", "starthold", "sstop", "ovr"))
                 time.sleep(R.r.random())

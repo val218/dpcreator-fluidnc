@@ -69,6 +69,8 @@ namespace Spindles {
         // the E-stop is pressed (protocol_outputs_locked), whoever asks: a line
         // that was waiting, an override, the end of a hold (T-r3-034).
         void setState(SpindleState state, uint32_t speed);
+        // In setState(), waiting for the speed or for the stop (protocol task)
+        static bool changing() { return _changing > 0; }
         // Off now, without waiting for it to stand still: an alarm or a reset
         // does not wait, and takes no other command, before everything is off.
         void offNow();
@@ -84,6 +86,7 @@ namespace Spindles {
     protected:
         // What the spindle type does for setState()
         virtual void applyState(SpindleState state, uint32_t speed) = 0;
+        static int   _changing;
         static bool  _no_wait;  // in offNow(): no spin-down delay, no speed sync
 
     public:

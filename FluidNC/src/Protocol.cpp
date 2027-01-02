@@ -1871,7 +1871,8 @@ static void protocol_do_spindle_override(void* incrementvp) {
         // Not when it was stopped in a hold, by the door or by sleep: a new speed
         // started it, also with the door open. It counts from the next Start on.
         const bool stopped = (state_is(State::Hold) && spindle_stop_ovr.value) || state_is(State::SafetyDoor) || state_is(State::Sleep);
-        if (gc_state.modal.spindle != SpindleState::Disable && !inMotionState() && !stopped) {
+        // Nor while it starts or stops: see Spindle::setState()
+        if (gc_state.modal.spindle != SpindleState::Disable && !inMotionState() && !stopped && !Spindles::Spindle::changing()) {
             spindle->setState(gc_state.modal.spindle, gc_state.spindle_speed);
             gc_ovr_changed();
         }

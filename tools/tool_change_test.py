@@ -3699,6 +3699,81 @@ def t_alarm10():
         m.done()
 
 
+def t_override_wait():
+    """The speed override pressed while the spindle starts, stops or is held: never on again behind M5, no alarm, and the last value counts"""
+    from huanyang_sim import Huanyang
+
+    pwm = "#keep\nPWM:\n  output_pin: gpio.21\n  enable_pin: gpio.38\n  spinup_ms: 1500\n  spindown_ms: 1500\n  speed_map: 0=0% 24000=100%\n"
+    job = "G21 G90\nM3 S20000\nG1 X90 F900\nM5\nM30\n"
+    for name, cfg in (("reports its speed", FB), ("does not report it", NOFB), ("PWM", pwm)):
+        m = M("ovrwait", cfg, files={"a.nc": job}, extra="control:\n  safety_door_pin: gpio.16\n", start=False)
+        os.makedirs(m.d + "/native_out", exist_ok=True)
+        hy = Huanyang(m.d, uart=1) if cfg != pwm else None
+        m.on()
+        time.sleep(1)
+        on = lambda: hy.running if hy else "K1" in outs(m)
+        down, up, full = b"\x9b", b"\x9a", b"\x99"
+        for k in (1, 3, 12):  # behind M5
+            m.p.stdin.write(full)
+            m.cmd("M3 S20000", 15)
+            m.send("M5\n")
+            time.sleep(0.25)
+            seen = False
+            for _ in range(k):
+                m.p.stdin.write(down if k < 12 else (up, down)[_ % 2])
+                time.sleep(0.04)
+            time.sleep(4)
+            check(not on() and "M5" in m.g() and (not hy or hy.rpm < 300), "%s: %d override keys while M5 waits: stays off: %s %s" % (name, k, on(), m.g()[:60]))
+        for k in (1, 4):  # while M3 waits
+            m.p.stdin.write(full)
+            n = len(m.lines)
+            m.send("M3 S20000\n")
+            time.sleep(0.3)
+            for _ in range(k):
+                m.p.stdin.write(down)
+                time.sleep(0.03)
+            time.sleep(5)
+            want = 20000 * (100 - 10 * k) / 100
+            a = [l for l in m.lines[n:] if "ALARM" in l or "ERR" in l]
+            check(on() and not a and (not hy or abs(hy.rpm - want) < 500), "%s: %d keys while M3 waits: %s rpm (%d) %s" % (name, k, int(hy.rpm) if hy else "-", want, a[:2]))
+            m.cmd("M5", 15)
+        # in a hold, one after the other, as with a key held down
+        m.p.stdin.write(full)
+        m.start("a.nc")
+        m.wait_state("Run", 10)
+        time.sleep(1)
+        m.send("!")
+        m.wait_state("Hold", 3)
+        time.sleep(0.5)
+        n = len(m.lines)
+        for keys in (down * 3, down * 2 + up * 4, (up + down) * 8):
+            for c in keys:
+                m.p.stdin.write(bytes((c,)))
+                time.sleep(0.03)
+            time.sleep(0.4)
+        m.p.stdin.write(full)
+        time.sleep(5)
+        a = [l for l in m.lines[n:] if "ALARM" in l or "ERR" in l]
+        check(m.state == "Hold" and on() and not a, "%s: 25 keys in a hold: no alarm, held, on: %s %s" % (name, m.state, a[:2]))
+        x = m.mpos[0]
+        m.send("~")
+        time.sleep(2)
+        check(m.mpos[0] > x + 5 and (not hy or abs(hy.rpm - 20000) < 500), "%s: and cuts on: %.1f mm, %s rpm" % (name, m.mpos[0] - x, int(hy.rpm) if hy else "-"))
+        # the door opens in the middle of it
+        m.send("!")
+        time.sleep(0.6)
+        m.p.stdin.write(down * 3)
+        time.sleep(0.2)
+        m.pin(16, True)
+        for _ in range(6):
+            time.sleep(0.15)
+            m.p.stdin.write(up)
+        time.sleep(3.5)
+        check(not on(), name + ": the door opens in an override's wait: off, and stays off")
+        m.pin(16, False)
+        m.done()
+
+
 def t_lift_start():
     """Start pressed while the tool is still being lifted after a fault: down again first, never on at half height"""
     from huanyang_sim import Huanyang

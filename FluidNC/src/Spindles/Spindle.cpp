@@ -42,8 +42,21 @@ namespace Spindles {
         }
         // before the pins: a step in between must not write them back
         setHandsOff(state == SpindleState::Disable);
-        applyState(state, speed);
+        // applyState() waits for the spindle, and handles events meanwhile. An
+        // override key in that time came back in here with the parser's old M3:
+        // behind M5 the spindle was on again and the parser had it off. It only
+        // stores its value now (protocol_do_spindle_override), and that counts here.
+        Percent ovr;
+        ++_changing;
+        do {
+            ovr = sys.spindle_speed_ovr();
+            applyState(state, speed);
+        } while (state != SpindleState::Disable && ovr != sys.spindle_speed_ovr() && !isr_hands_off && !protocol_stopped() &&
+                 !state_is(State::SafetyDoor) && !state_is(State::Sleep));
+        --_changing;
     }
+
+    int Spindle::_changing = 0;
 
     void Spindle::offNow() {
         setHandsOff(true);
