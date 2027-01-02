@@ -31,9 +31,16 @@ void Status_Outputs::init() {
         _Door_pin.setAttr(Pin::Attr::Output);
     }
 
+    for (Pin* p : { &_Red_pin, &_Green_pin, &_Blue_pin }) {
+        if (p->defined()) {
+            p->setAttr(Pin::Attr::Output);
+        }
+    }
+
     log_info("Status outputs"
              << " Interval:" << _report_interval_ms << " Idle:" << _Idle_pin.name() << " Cycle:" << _Run_pin.name()
-             << " Hold:" << _Hold_pin.name() << " Alarm:" << _Alarm_pin.name()<< "Door:" << _Door_pin.name()) ;
+             << " Hold:" << _Hold_pin.name() << " Alarm:" << _Alarm_pin.name()<< " Door:" << _Door_pin.name()
+             << " RGB:" << _Red_pin.name() << " " << _Green_pin.name() << " " << _Blue_pin.name());
 
     allChannels.registration(this);
     setReportInterval(_report_interval_ms);
@@ -63,6 +70,9 @@ size_t Status_Outputs::write(uint8_t data) {
 
 Error Status_Outputs::pollLine(char* line) {
     autoReport();
+    if (_next != _shown && millis() - _nextSince >= LIGHT_MS) {
+        show();
+    }
     return Error::NoData;
 }
 
@@ -80,6 +90,37 @@ void Status_Outputs::parse_status_report() {
     _Hold_pin.write(_state.substr(0, 4) == "Hold");
     _Alarm_pin.write(_state == "Alarm");
     _Door_pin.write(_state.substr(0,4) == "Door");
+
+    // No flicker: a jog changes nothing, and another state must last a second,
+    // or a pause between two moves and every step jog would blink. An alarm at
+    // once.
+    char c = _state == "Idle" ? 'I' : _state == "Run" ? 'R' : _state.substr(0, 4) == "Hold" ? 'H' : _state == "Alarm" ? 'A' : '?';
+    if (_state == "Jog") {
+        c = _shown == 'A' || !_shown ? 'I' : _shown;
+    }
+    if (c != _next) {
+        _next      = c;
+        _nextSince = millis();
+    }
+    if (c == 'A' || !_shown) {
+        show();
+    }
+}
+
+void Status_Outputs::show() {
+    _shown           = _next;
+    const bool idle = _shown == 'I', run = _shown == 'R', hold = _shown == 'H', alarm = _shown == 'A';
+    const bool other = !idle && !run && !hold && !alarm;
+    // Off before on: between two colours never a third one that means something
+    const bool want[] = { idle || alarm || other, idle || run || other, idle || hold };
+    Pin*       pins[] = { &_Red_pin, &_Green_pin, &_Blue_pin };
+    for (bool on : { false, true }) {
+        for (int i = 0; i < 3; i++) {
+            if (want[i] == on && pins[i]->defined()) {
+                pins[i]->write(on);
+            }
+        }
+    }
 }
 
 // Configuration registration

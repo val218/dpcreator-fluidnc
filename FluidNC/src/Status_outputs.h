@@ -10,6 +10,9 @@ class Status_Outputs : public Channel, public ConfigurableModule {
     Pin _Hold_pin;
     Pin _Alarm_pin;
     Pin _Door_pin;
+    Pin _Red_pin;
+    Pin _Green_pin;
+    Pin _Blue_pin;
 
 public:
 private:
@@ -20,6 +23,12 @@ private:
 
     void parse_report();
     void parse_status_report();
+
+    // The RGB light: the state shown, and the one that waits to be
+    static constexpr uint32_t LIGHT_MS = 1000;
+    char                      _shown = 0, _next = 0;  // I R H A ?, 0: none yet
+    uint32_t                  _nextSince = 0;
+    void                      show();
 
 public:
     Status_Outputs(const char* name) : Channel(name), ConfigurableModule(name) {}
@@ -88,5 +97,27 @@ public:
         // @pin_attributes output
         // Active while the safety door input is active.
         handler.item("door_pin", _Door_pin);
+
+        // dpCREATOR: one RGB light (LED strip) instead of a lamp per state:
+        // Idle white, Run green, Hold blue, Alarm red, anything else (Home, Door,
+        // Check, Sleep) yellow. A state must last a second, a jog changes nothing.
+
+        // @config red_pin
+        // @default NO_PIN
+        // @pin_attributes output
+        // Red of an RGB status light: Alarm; with green yellow, with green and blue white.
+        handler.item("red_pin", _Red_pin);
+
+        // @config green_pin
+        // @default NO_PIN
+        // @pin_attributes output
+        // Green of an RGB status light: Run.
+        handler.item("green_pin", _Green_pin);
+
+        // @config blue_pin
+        // @default NO_PIN
+        // @pin_attributes output
+        // Blue of an RGB status light: Hold.
+        handler.item("blue_pin", _Blue_pin);
     }
 };

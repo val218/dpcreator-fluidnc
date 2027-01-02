@@ -36,7 +36,9 @@ namespace Lift {
     void request(Why why);
     bool busy();        // asked for, or moving: whoever resets or raises an alarm waits
     bool up();          // lifted in a hold: Start must lower first
-    void ask_down();    // Start
+    void ask_down();    // Start. While it still goes up: down again after that
+    bool moving();      // on its way up now
+    void stay();        // Hold while it goes down: no start behind it
     void suspend_poll();  // protocol task, in the hold
     void forget();      // a reset, an alarm, or the job goes on
     bool now();         // protocol task, Idle, in a job line: lift before an alarm

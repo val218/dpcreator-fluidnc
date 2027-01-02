@@ -129,6 +129,23 @@ void Channel::resume() {
     _paused = false;
 }
 
+void Channel::seeResets() {
+    const uint32_t n = protocol_reset_count();
+    if (_resetsSeen.exchange(n) == n) {
+        return;
+    }
+    xSemaphoreTake(_queue_mutex, portMAX_DELAY);
+    while (_queue.size()) {
+        _queue.pop();
+    }
+    _queue_newlines      = 0;
+    _queue_lastCR        = false;
+    _pop_lastCR          = false;
+    _queue_at_line_start = true;
+    _queue_discarding    = false;
+    xSemaphoreGive(_queue_mutex);
+}
+
 void Channel::flushRx() {
     _linelen   = 0;
     _lastWasCR = false;

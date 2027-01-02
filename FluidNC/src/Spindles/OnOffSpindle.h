@@ -73,6 +73,9 @@ namespace Spindles {
             Spindle::groupDelaySettings(handler);
         }
 
+        bool fixedSpeed() override { return true; }
+        bool turnsAtZero() override { return _enable_pin.defined() && !_disable_with_zero_speed; }
+
         virtual ~OnOff() {}
 
     protected:

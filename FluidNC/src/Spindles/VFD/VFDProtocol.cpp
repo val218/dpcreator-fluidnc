@@ -41,7 +41,6 @@ namespace Spindles {
             uint32_t              fails_in_row = 0;
             uint32_t              error_count  = 0;
             std::atomic<uint32_t> last_rpm { 0 };
-            std::atomic<bool>     turned { false };    // reported a speed since boot
             std::string           last_why;
             bool                  warned = false;  // "not answering" was printed for this run of failures
 
@@ -92,8 +91,9 @@ namespace Spindles {
             return true;
         }
 
-        bool VFDProtocol::has_turned() {
-            return turned;
+        bool VFDProtocol::stands() {
+            return active && active == spindle && active->measuresSpeed() && SpindleState(want_mode.load()) != SpindleState::Disable &&
+                   last_rpm.load() < want_speed.load() / 2;
         }
 
         bool VFDProtocol::lost() {
@@ -161,9 +161,6 @@ namespace Spindles {
 
         void VFDProtocol::report_speed(VFDSpindle* spindle, uint32_t dev_speed) {
             last_rpm = dev_speed;
-            if (dev_speed) {
-                turned = true;
-            }
             if (spindle->_syncing) {
                 xQueueSend(vfd_speed_queue, &dev_speed, 0);
             }

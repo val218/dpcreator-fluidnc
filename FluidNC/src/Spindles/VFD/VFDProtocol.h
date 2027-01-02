@@ -119,7 +119,7 @@ namespace Spindles {
             // still, while a job cuts: feed hold (T-r3-034 f).
             static void watch();
             static bool lost();        // it runs and does not answer: no resume
-            static bool has_turned();  // the drive has reported a speed since boot
+            static bool stands();      // it should turn and reports less than half the speed
 
             // A protocol's speed parser hands the drive's speed here. The
             // spindle's speed sync gets it only while it waits for it, so

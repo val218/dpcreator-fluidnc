@@ -33,7 +33,7 @@ bool dwell_ms(uint32_t milliseconds, DwellMode mode) {
                 return false;  // Bail, if safety door reopens.
             }
         }
-        if (sys.abort()) {
+        if (protocol_stopped()) {
             return false;
         }
         delay_ms(1);

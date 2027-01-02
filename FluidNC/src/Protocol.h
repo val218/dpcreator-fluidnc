@@ -51,6 +51,8 @@ bool protocol_sync_ok();
 // dpCREATOR: an alarm, or the E-stop / fault input is active: no spindle and no
 // coolant may be switched on, by whatever asks for it.
 bool protocol_outputs_locked();
+uint32_t protocol_reset_count();  // resets asked for so far, also those not taken yet
+bool protocol_stopped();  // a reset or an alarm: whoever waits in a loop ends, moves nothing and starts nothing more
 bool protocol_estop_pressed();
 void protocol_pause_accessories();  // M0: spindle and coolant off in the hold that follows, Start brings them back
 bool protocol_kept_back();  // an IO16 did not take the last "on" of this task: says so

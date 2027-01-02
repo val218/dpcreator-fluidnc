@@ -44,6 +44,7 @@ namespace {
     volatile float _sTarget = 0.0f, _zTarget = 0.0f;
     volatile float _len     = 0.0f;  // path length, for clamping requests
     volatile bool  _activePub = false;
+    bool           _holdReq   = false;  // protocol task: Hold or the door while it moved
 
     plan_line_data_t _pd;
 
@@ -99,7 +100,7 @@ namespace {
     // A single "system motion" (as for safety-door parking): the held job and
     // its planner stay untouched. Blocks until the move is done.
     void move_to(const float p[4], float feed) {
-        if (sys.abort()) return;
+        if (protocol_stopped()) return;
         float target[MAX_N_AXIS];
         motor_now(target);
         auto n = std::min<int>(Axes::_numberAxis, 4);
@@ -123,7 +124,7 @@ namespace {
             Stepper::wake_up();
             do {
                 protocol_exec_rt_system();
-                if (sys.abort()) return;
+                if (protocol_stopped()) return;
             } while (sys.step_control.executeSysMotion);
             Stepper::parking_restore_buffer();
         } else {
@@ -171,7 +172,8 @@ namespace {
             float p[4];
             _path.at(s, p);
             float d = 0.0f;
-            for (int i = 0; i < 2; ++i) d += (p[i] - now[i]) * (p[i] - now[i]);
+            p[2] += _zCur;
+            for (int i = 0; i < 3 && i < (int)Axes::_numberAxis; ++i) d += (p[i] - now[i]) * (p[i] - now[i]);
             return d;
         };
         int   n     = std::max(1, std::min(400, (int)((b - a) / 0.02f)));
@@ -210,7 +212,7 @@ namespace {
         bool  broken = false;
         int32_t line = _path.lineAt(_sCur);
         for (;;) {
-            bool  more = state_is(State::Hold) && Job::active() && !_cancelReq && !_contReq &&
+            bool  more = state_is(State::Hold) && Job::active() && !_cancelReq && !_contReq && !_holdReq &&
                         std::fabs(_zTarget - _zCur) <= 1e-4f;
             float st   = std::max(0.0f, std::min((float)_sTarget, _path.length()));
             if (more) {
@@ -229,7 +231,7 @@ namespace {
                 }
             }
             if (plan_get_current_block() && !Stepper::running()) {
-                if (sys.step_control.endMotion) {  // stopped by something else (not expected in Hold)
+                if (sys.step_control.endMotion) {  // rewind_hold() stopped it
                     broken = true;
                     break;
                 }
@@ -238,7 +240,7 @@ namespace {
             }
             wd_mark(WD_PROTO, "rewind: moving");
             protocol_exec_rt_system();  // fills the segment buffer (Hold)
-            if (sys.abort()) break;
+            if (protocol_stopped()) break;
 
             float s = sQ - dir * plan_queued_mm();
             set_tool(std::max(0.0f, std::min(s, _path.length())));
@@ -260,19 +262,31 @@ namespace {
         }
         _streaming = false;
         if (sys.abort()) return;  // rewind_reset() put the planner back; the reset clears the rest
+        if (protocol_stopped()) {  // an alarm: the rest of these moves must not run
+            rewind_reset();
+            return;
+        }
+        const float left = plan_queued_mm();  // not done yet
         Stepper::rewind_restore();
         plan_rewind_end();
         sys.step_control.endMotion = true;  // nothing of the job is prepared while it is held
         if (broken) {
             // Back onto the path where the tool stopped
             sys.step_control.executeHold = false;
-            sQ = nearest_s(sStart, sQ);
+            // (only near where the planner says: the path may come by here twice)
+            const float s = sQ - dir * left, lo = std::min(sStart, sQ), hi = std::max(sStart, sQ);
+            sQ = nearest_s(std::max(lo, std::min(hi, s - 0.5f)), std::max(lo, std::min(hi, s + 0.5f)));
             float p[4];
             _path.at(sQ, p);
             p[2] += _zCur;
             move_to(p, Z_FEED);
         }
         _sCur = sQ;
+        if (_holdReq) {  // stays here, rewound: Start goes on
+            _holdReq    = false;
+            _continuing = _cancelling = false;
+            _sTarget    = _sCur;
+        }
         set_tool(_sCur);
         report();
         _lastLine = _path.lineAt(_sCur);
@@ -421,6 +435,23 @@ void rewind_suspend_poll() {
     }
 }
 
+void rewind_hold() {
+    if (!_active) return;
+    _contReq = _cancelReq = false;
+    if (_streaming) {
+        _holdReq = true;
+        if (Stepper::running() && !sys.step_control.executeHold) {
+            sys.step_control = {};
+            Stepper::update_plan_block_parameters();
+            sys.step_control.executeHold = true;
+        }
+    } else {
+        _continuing = _cancelling = false;
+        _sTarget = _sCur;
+        _zTarget = _zCur;
+    }
+}
+
 bool rewind_cycle_start() {
     if (!_active) return false;
     _contReq = true;  // cycle start while rewound = Continue (re-cut, then resume)
@@ -436,7 +467,7 @@ void rewind_reset() {
         _continuing = _cancelling = false;
         zadj_freeze(false);
     }
-    _startReq = _contReq = _cancelReq = false;
+    _startReq = _contReq = _cancelReq = _holdReq = false;
 }
 
 bool rewind_active() { return _activePub; }

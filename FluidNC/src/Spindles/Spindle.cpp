@@ -201,6 +201,21 @@ namespace Spindles {
         _speeds[i].scale  = scaler;
     }
 
+    void Spindle::check_spinup() {
+        const bool missing = !_delays_read || _spinup_ms == SPINUP_MISSING;
+        if (missing) {
+            _spinup_ms = SPINUP_DEFAULT;
+        }
+        if (measuresSpeed()) {
+            return;
+        }
+        if (missing) {
+            log_warn(name() << ": spinup_ms is missing, waiting " << SPINUP_DEFAULT << " ms at full speed. Set the time your spindle needs");
+        } else if (!_spinup_ms) {
+            log_warn(name() << ": spinup_ms is 0, a job cuts without waiting for the spindle");
+        }
+    }
+
     void Spindle::afterParse() {
         if (_speeds.size() && !maxSpeed()) {
             log_error("Speed map max speed is 0. Using default");
@@ -305,15 +320,16 @@ namespace Spindles {
         // log_debug("rpm " << speed << " speed " << dev_speed); // This will spew quite a bit of data on your output
         return dev_speed;
     }
-    void Spindle::spindleDelay(SpindleState state, SpindleSpeed speed) {
-        uint32_t up = 0, down = 0;
+    void Spindle::spindleDelay(SpindleState state, SpindleSpeed speed, SpindleState from) {
+        uint32_t       up = 0, down = 0;
+        const uint32_t start = fixedSpeed() || (!speed && turnsAtZero()) ? maxSpeed() : speed;
         switch (state) {
             case SpindleState::Unknown:
                 // Unknown is only used for an initializer value,
                 // never as a new target state.
                 break;
             case SpindleState::Disable:
-                switch (_current_state) {
+                switch (from) {
                     case SpindleState::Unknown:
                         down = maxSpeed();
                         break;
@@ -326,12 +342,12 @@ namespace Spindles {
                 }
                 break;
             case SpindleState::Cw:
-                switch (_current_state) {
+                switch (from) {
                     case SpindleState::Unknown:
                         down = maxSpeed();
                         // fall through
                     case SpindleState::Disable:
-                        up = speed;
+                        up = start;
                         break;
                     case SpindleState::Cw:
                         if (speed > _current_speed) {
@@ -342,27 +358,27 @@ namespace Spindles {
                         break;
                     case SpindleState::Ccw:
                         down = _current_speed;
-                        up   = speed;
+                        up   = start;
                         break;
                 }
                 break;
             case SpindleState::Ccw:
-                switch (_current_state) {
+                switch (from) {
                     case SpindleState::Unknown:
                         down = maxSpeed();
                         // fall through
                     case SpindleState::Disable:
-                        up = speed;
+                        up = start;
                         break;
                     case SpindleState::Cw:
                         down = _current_speed;
-                        up   = speed;
+                        up   = start;
                         break;
                     case SpindleState::Ccw:
                         if (speed > _current_speed) {
                             up = speed - _current_speed;
                         } else {
-                            down = speed - _current_speed;
+                            down = _current_speed - speed;
                         }
                         break;
                 }
@@ -379,12 +395,12 @@ namespace Spindles {
 
         int32_t dwell = 0;
         if (down) {
-            dwell = (down < maxSpeed() ? _spindown_ms * down / maxSpeed() : _spindown_ms);
+            dwell = (down < maxSpeed() ? uint64_t(_spindown_ms) * down / maxSpeed() : _spindown_ms);
             log_debug("Spin down delay ms:" << dwell);
             dwell_ms((uint32_t)dwell, DwellMode::SysSuspend);
         }
         if (up) {
-            dwell = (up < maxSpeed() ? _spinup_ms * up / maxSpeed() : _spinup_ms);
+            dwell = (up < maxSpeed() ? uint64_t(_spinup_ms) * up / maxSpeed() : _spinup_ms);
             log_debug("Spin up delay ms:" << dwell);
             dwell_ms((uint32_t)dwell, DwellMode::SysSuspend);
         }

@@ -6,14 +6,15 @@
 #include "Stepper.h"                // Stepper::
 #include "Machine/MachineConfig.h"  // config
 #include "Spindles/Spindle.h"       // spindle
+#include "Job.h"
 #include "Protocol.h"               // protocol_kept_back()
 #include "UartChannel.h"            // takeHeldBack()
 
 // Plans and executes the single special motion case for parking. Independent of main planner buffer.
 // NOTE: Uses the always free planner ring buffer head to store motion parameters for execution.
 void Parking::moveto(float* target) {
-    if (sys.abort()) {
-        return;  // Block during abort.
+    if (protocol_stopped()) {
+        return;  // The E-stop in the pull-out: the fast lift came after it, in the alarm.
     }
     if (plan_buffer_line(target, &plan_data)) {
         sys.step_control.executeSysMotion = true;
@@ -23,7 +24,7 @@ void Parking::moveto(float* target) {
         Stepper::wake_up();
         do {
             protocol_exec_rt_system();
-            if (sys.abort()) {
+            if (protocol_stopped()) {
                 return;
             }
         } while (sys.step_control.executeSysMotion);
@@ -35,7 +36,7 @@ void Parking::moveto(float* target) {
 }
 
 bool Parking::can_park() {
-    if (!_enable) {
+    if (!_enable || _nothing_held) {
         return false;
     }
     if (spindle->isRateAdjusted()) {
@@ -86,6 +87,10 @@ void Parking::set_target() {
 
 void Parking::park(bool restart) {
     if (!restart) {
+        // No job and no move that waits: whoever opens the door of a machine at
+        // rest reaches in. Z rose to its parking height then, and Start sent it
+        // down again. Only the spindle and the coolant go off.
+        _nothing_held = !plan_get_current_block() && !Job::active();
         // Get current position and store restore location and spindle retract waypoint.
         copyAxes(restore_target, parking_target);
         retract_waypoint += restore_target[_axis];
@@ -138,7 +143,7 @@ bool Parking::unpark() {
     // Asked again before each step: the door can open again, or an alarm come,
     // during the one before. It was asked once at the start, and the spindle went
     // on with the door open.
-    auto stopped = []() { return sys.suspend().bit.restartRetract || sys.abort() || !state_is(State::SafetyDoor); };
+    auto stopped = []() { return sys.suspend().bit.restartRetract || protocol_stopped() || !state_is(State::SafetyDoor); };
     UartChannel::takeHeldBack();
     // Execute fast restore motion to the pull-out position. Parking requires homing enabled.
     // NOTE: State is will remain DOOR, until the de-energizing and retract is complete.

@@ -369,9 +369,10 @@ GCUpdatePos mc_probe_cycle(float* target, plan_line_data_t* pl_data, bool away, 
     protocol_send_event(&autoCycleStartEvent);  // a hold pressed just now stays
     do {
         protocol_execute_realtime();
-        if (sys.abort()) {
+        if (protocol_stopped()) {
+            probing = false;
             Stepping::endLowLatency();
-            return GCUpdatePos::None;  // Check for system abort
+            return GCUpdatePos::None;  // a reset or an alarm
         }
     } while (!state_is(State::Idle));
 

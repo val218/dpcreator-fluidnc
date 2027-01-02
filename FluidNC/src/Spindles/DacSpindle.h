@@ -22,6 +22,8 @@ namespace Spindles {
     // This uses one of the DAC pins to output a voltage
     class Dac : public OnOff {
     public:
+        bool fixedSpeed() override { return false; }
+
         Dac(const char* name) : OnOff(name) {}
 
         Dac(const Dac&)            = delete;

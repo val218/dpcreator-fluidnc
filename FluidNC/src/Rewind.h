@@ -34,6 +34,7 @@ void rewind_record(const float* target, const plan_line_data_t* pl);  // planner
 void rewind_job_start();                                     // a new top-level file job starts
 void rewind_suspend_poll();                                  // protocol task, Hold suspend loop
 bool rewind_cycle_start();                                   // cycle start in Hold: true = taken (Continue)
+void rewind_hold();                                          // Hold, or the door: its own moves slow down and stop
 void rewind_reset();                                         // reset / abort
 bool rewind_command(const char* line, Channel& channel);     // $Rewind...; false = not ours
 bool rewind_active();

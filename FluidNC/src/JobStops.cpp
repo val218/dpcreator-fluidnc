@@ -73,6 +73,8 @@ namespace Lift {
         std::atomic<uint8_t>  _st { None };
         std::atomic<uint32_t> _askedMs { 0 };
         std::atomic<Why>      _why { Why::Stop };
+        std::atomic<bool>     _stay { false };  // Hold came while it went down
+        std::atomic<bool>     _downNext { false };  // Start came while it went up
         float                 _fromZ = 0;  // motor position of the cut, where Start lowers to
         constexpr uint32_t    ASK_MS = 8000;  // the hold never came: forget it
 
@@ -107,6 +109,9 @@ namespace Lift {
         // As a parking move: the held job and its planner stay untouched.
         // False: a reset or an alarm came.
         bool move_z(float z, float feed) {
+            if (protocol_stopped()) {
+                return false;
+            }
             float target[MAX_N_AXIS];
             motor_now(target);
             target[Z_AXIS] = z;
@@ -130,7 +135,7 @@ namespace Lift {
             Stepper::wake_up();
             do {
                 protocol_exec_rt_system();
-                if (sys.abort() || state_is(State::Alarm) || state_is(State::Critical)) {
+                if (protocol_stopped()) {
                     return false;
                 }
             } while (sys.step_control.executeSysMotion);
@@ -157,9 +162,19 @@ namespace Lift {
 
     bool up() { return _st == Up || _st == Down; }
 
+    void stay() {
+        _stay     = true;
+        _downNext = false;
+    }
+
+    bool moving() { return _st == Asked && sys.step_control.executeSysMotion; }
+
     void ask_down() {
+        _stay = false;
         if (_st == Up) {
             _st = Down;
+        } else if (moving() && _why.load() != Why::Stop) {
+            _downNext = true;
         }
     }
 
@@ -172,7 +187,9 @@ namespace Lift {
             log_info("Lift: back at the cut");
             forget();
             allChannels.print("[MSG:Lift:off]\r\n");
-            protocol_send_event(&cycleStartEvent);
+            if (!_stay.exchange(false)) {
+                protocol_send_event(&cycleStartEvent);
+            }
             return;
         }
         if (!busy()) {
@@ -195,10 +212,11 @@ namespace Lift {
         snprintf(m, sizeof(m), "[MSG:Lift:up:%.2f]\r\n", h);
         allChannels.print(m);
         log_info("Lift: Z up " << h << " mm" << (_why.load() == Why::Stop ? "" : ", Start lowers it again first"));
-        _st = Up;
+        _st = _downNext.exchange(false) ? Down : Up;
     }
 
     void forget() {
+        _downNext = false;
         if (_st.exchange(None) != None) {
             zadj_freeze(false);
         }

@@ -61,13 +61,26 @@ def check(ok, what):
     print(("ok   " if ok else "FAIL ") + what, flush=True)
     if not ok:
         fails.append(what)
+        if M.last:  # the whole console: a rare failure must be explained, not repeated away
+            f = os.path.join(top, "fail_%d.txt" % len(fails))
+            open(f, "w").write(what + "\n\n" + "\n".join(M.last.out[-400:]))
+            print("     console: " + f, flush=True)
+
+
+def no_wait(cfg):
+    """A spindle section without spinup_ms: 0, as before it got a safe default (a 5 s wait in every test)"""
+    return re.sub(r"(?m)^(PWM|Relay|OnOff|10V|Huanyang|H2A|H100|YL620|ModbusVFD):\n((?:  .*\n?)*)",
+                  lambda m: m.group(0) if "spinup_ms" in m.group(2) else m.group(1) + ":\n  spinup_ms: 0\n" + m.group(2), cfg)
 
 
 class M:
     """One machine: a run directory, started and cut off as often as needed."""
 
+    last = None
+
     def __init__(self, name, spindles, home=False, extra="", files=None, start=True):
         self.d = os.path.join(top, name)
+        M.last = self
         shutil.rmtree(self.d, ignore_errors=True)
         for s in ("native_localfs", "native_gpio"):
             os.makedirs(self.d + "/" + s)
@@ -81,7 +94,7 @@ class M:
         for a in "xyz":
             z = home and a == "z"
             cfg += AX.format(a=a, h=HZ if z else "", l=LZ if z else "")
-        open(self.d + "/native_localfs/config.yaml", "w").write(cfg + spindles)
+        open(self.d + "/native_localfs/config.yaml", "w").write(cfg + (spindles if "#keep" in spindles else no_wait(spindles)))
         for n, t in (files or {}).items():
             open(self.d + "/native_sd/" + n, "w").write(t)
         self.p, self.home, self.out, self.mpos, self.state, self.wco = None, home, [], [0, 0, 0], "", [0, 0, 0]
@@ -3241,6 +3254,536 @@ def t_lift():
         if m.mpos[2] < z - 0.1 and hy.rpm < 10000:
             bad += 1
     check(not bad and m.state == "Run" and abs(m.mpos[2] - z0) < 0.05, "Start: the spindle first, then down, then the cut: %s Z%.2f %d" % (m.state, m.mpos[2], bad))
+    m.done()
+
+
+def t_spinup():
+    """No cut before the spindle turns: spinup_ms missing, 0, relay, M3 without S, resume after M0"""
+    def first_move(m, line):
+        m.cmd("M5")
+        m.cmd("G0 X0")
+        m.idle(5)
+        t = time.time()
+        m.send(line + "\nG1 X20 F3000\n")
+        while m.mpos[0] < 0.05 and time.time() - t < 12:
+            time.sleep(0.005)
+        dt = time.time() - t
+        m.idle(5)
+        return dt
+
+    from huanyang_sim import Huanyang
+
+    for name, cfg, warn, cases in (
+        ("missing", "#keep\nPWM:\n  output_pin: gpio.21\n  tool_num: 0\n  speed_map: 0=0% 24000=100%\n", "missing", (("M3 S24000", 5.0), ("M3 S12000", 2.5))),
+        ("empty", "#keep\nRelay:\n  output_pin: gpio.21\n", "missing", (("M3 S1000", 5.0), ("M3 S1", 5.0))),
+        ("given", "#keep\nPWM:\n  output_pin: gpio.21\n  spinup_ms: 1500\n  speed_map: 0=0% 24000=100%\n", "", (("M3 S24000", 1.5),)),
+        ("zero", "#keep\nPWM:\n  output_pin: gpio.21\n  spinup_ms: 0\n", "is 0", (("M3 S10000", 0.0),)),
+        ("relay", "#keep\nRelay:\n  output_pin: gpio.21\n  spinup_ms: 2000\n  speed_map: 0=0% 24000=100%\n", "", (("M3 S3000", 2.0),)),
+        ("enable", "#keep\nPWM:\n  output_pin: gpio.21\n  enable_pin: gpio.38\n  spinup_ms: 2000\n", "", (("S0 M3", 2.0),)),
+        ("s0", "#keep\nPWM:\n  output_pin: gpio.21\n  spinup_ms: 2000\n", "", (("S0 M3", 0.0),)),
+        ("laser", "#keep\nLaser:\n  output_pin: gpio.21\n", "", (("M3 S900", 0.0),)),
+        ("vfd", "#keep\nuart1:\n  txd_pin: gpio.1\n  rxd_pin: gpio.2\n  rts_pin: gpio.14\n  baud: 9600\n  mode: 8N1\nHuanyang:\n  uart_num: 1\n  modbus_id: 1\n  speed_map: 0=0% 24000=100%\n", "", (("M3 S24000", 1.0),)),
+    ):
+        m = M("spin_" + name, cfg, start=False)
+        hy = Huanyang(m.d, uart=1) if name == "vfd" else None
+        m.on()
+        w = [l for l in m.lines if "spinup_ms" in l]
+        check((len(w) == 1 and warn in w[0]) if warn else not w, "%s: %s" % (name, w or "no warning"))
+        for line, want in [c for c in cases for _ in (1, 2)]:  # twice: the second start forgot to wait
+            dt = first_move(m, line)
+            if hy:
+                for k, lim in enumerate((1e9, 1e9, 15000, 1e9)):  # a real speed: waited for at every start, not only the first
+                    hy.limit = lim
+                    n = len(m.lines)
+                    m.cmd("M5", 20)
+                    off = hy.rpm
+                    m.cmd("G0 X0")
+                    time.sleep(0.3)
+                    m.idle(5)
+                    time.sleep(0.2)
+                    m.send("M3 S24000\nG1 X20 F3000\n")
+                    t = time.time()
+                    while m.mpos[0] < 0.05 and time.time() - t < 12:
+                        time.sleep(0.003)
+                    rpm = hy.rpm
+                    m.idle(5)
+                    slow = m.seen("only 6[23]% of the speed", 0, n) != ""
+                    check(off < 400 and rpm > min(lim, 24000) * 0.97 and slow == (lim == 15000), "start %d: M5 waits for 0 (%d), the cut starts at %d rpm%s" % (k + 2, off, rpm, ", and says that it is slow" if slow else ""))
+                hy.limit = 1e9
+                for where in ("before M3", "during the spin-up"):  # the speed override: wait for the new speed
+                    m.cmd("M5", 20)
+                    m.p.stdin.write(b"\x99")
+                    m.cmd("G0 X0")
+                    time.sleep(0.3)
+                    m.idle(5)
+                    if where == "before M3":
+                        m.p.stdin.write(b"\x9b\x9b\x9b")
+                        time.sleep(0.3)
+                    m.send("M3 S24000\nG1 X20 F3000\n")
+                    if where != "before M3":
+                        time.sleep(0.3)
+                        m.p.stdin.write(b"\x9b\x9b\x9b")
+                    t = time.time()
+                    while m.mpos[0] < 0.05 and time.time() - t < 12:
+                        time.sleep(0.003)
+                    rpm = hy.rpm
+                    m.idle(5)
+                    check(16300 < rpm < 17300, "speed override 70%% %s: the cut starts at %d rpm (16800)" % (where, rpm))
+                m.p.stdin.write(b"\x99")
+                m.send("M5\nG1 X0 F3000\n")
+                t = time.time()
+                while m.mpos[0] > 19.9 and time.time() - t < 8:
+                    time.sleep(0.003)
+                check(hy.rpm < 400, "a move behind M5 waits for the stop: %d rpm" % hy.rpm)
+            check(want - 0.05 < dt < want * 1.15 + 0.4, "%s, %s: the cut starts after %.2f s (%.1f)" % (name, line, dt, want))
+        m.done()
+    m = M("spin_m0", "#keep\nPWM:\n  output_pin: gpio.21\n  enable_pin: gpio.38\n  speed_map: 0=0% 24000=100%\n", files={"m0.nc": "G21 G90\nM3 S24000\nG1 X10 F2000\nM0\nG1 X40\nM30\n"})
+    m.start("m0.nc")
+    m.wait_state("Hold", 15)
+    time.sleep(0.5)
+    t = time.time()
+    m.send("~")
+    while m.mpos[0] < 10.05 and time.time() - t < 12:
+        time.sleep(0.005)
+    check(4.9 < time.time() - t < 6.2, "M0, Start: waits for the spin-up again: %.2f s" % (time.time() - t))
+    m.done()
+
+
+NOFB = """#keep
+uart1:
+  txd_pin: gpio.1
+  rxd_pin: gpio.2
+  rts_pin: gpio.14
+  baud: 9600
+  mode: 8N1
+ModbusVFD:
+  uart_num: 1
+  modbus_id: 1
+  min_RPM: 0
+  max_RPM: 24000
+  cw_cmd: 03 01 01 > echo
+  ccw_cmd: 03 01 11 > echo
+  off_cmd: 03 01 08 > echo
+  set_rpm_cmd: 05 02 rpm*100/60 > echo
+  spinup_ms: 1500
+  spindown_ms: 1500
+  speed_map: 0=0% 24000=100%
+"""
+FB = """#keep
+uart1:
+  txd_pin: gpio.1
+  rxd_pin: gpio.2
+  rts_pin: gpio.14
+  baud: 9600
+  mode: 8N1
+Huanyang:
+  uart_num: 1
+  modbus_id: 1
+  speed_map: 0=0% 24000=100%
+"""
+
+
+def t_resume():
+    """Every way back into a cut waits for the spindle: M0, door, spindle stop in Hold, a second start; M5 waits too"""
+    from huanyang_sim import Huanyang
+
+    job = "G21 G90\nM3 S24000\nG1 X5 F600\nM0\nG1 X90 F600\nM5\nG1 X92\nM3 S24000\nG1 X94\nM5\nM30\n"
+    for name, cfg, vfd in (("drive that reports its speed", FB, True), ("drive without speed report", NOFB, True), ("PWM", "#keep\nPWM:\n  output_pin: gpio.21\n  enable_pin: gpio.38\n  spinup_ms: 1500\n  spindown_ms: 1500\n  speed_map: 0=0% 24000=100%\n", False)):
+        for park in (False, True):
+            what = name + (", parking" if park else "")
+            extra = "control:\n  safety_door_pin: gpio.16\n"
+            if park:
+                extra += "parking:\n  enable: true\n  axis: Z\n  target_mpos_mm: -1\n  rate_mm_per_min: 800\n  pullout_distance_mm: 3\n  pullout_rate_mm_per_min: 300\n"
+            m = M("resume", cfg, files={"a.nc": job}, extra=extra, home=park, start=False)
+            hy = Huanyang(m.d, uart=1) if vfd else None
+            m.on()
+            time.sleep(1)
+            if park:
+                m.cmd("G53 G0 Z-20")
+                m.idle()
+            n = len(m.lines)
+            check(m.start("a.nc") == "started", what + ": starts")
+
+            def go(how):
+                x, t = m.mpos[0], time.time()
+                m.send("~")
+                while abs(m.mpos[0] - x) < 0.03 and time.time() - t < 20:
+                    time.sleep(0.003)
+                dt = time.time() - t
+                check(dt < 20 and (hy.rpm > 23000 if hy else dt > 1.45), "%s: %s: cuts after %.2f s%s" % (what, how, dt, ", %d rpm" % hy.rpm if hy else ""))
+                time.sleep(1)
+
+            m.wait_state("Hold", 15)
+            time.sleep(2.5)
+            go("Start after M0")
+            m.pin(16, True)
+            time.sleep(4)
+            check(not hy or hy.rpm < 400, what + ": the door stops the spindle")
+            m.pin(16, False)
+            time.sleep(0.6)
+            go("Start after the door")
+            m.send("!")
+            time.sleep(1)
+            m.p.stdin.write(b"\x9e")
+            time.sleep(3)
+            go("Start after the spindle stop in Hold")
+            for x, on in ((90, False), (92, True)):  # M5 in the job, then the second M3
+                t = time.time()
+                while not m.mpos[0] > x + 0.03 and time.time() - t < 30:
+                    time.sleep(0.003)
+                if hy:
+                    check(hy.rpm > 23000 if on else hy.rpm < 400, "%s: %s in the job is waited for: %d rpm" % (what, "the second M3" if on else "M5", hy.rpm))
+            check(m.finish(n, 30), what + ": finishes")
+            m.done()
+
+
+def t_hold_start():
+    """Hold pressed while a Start still prepares: nothing moves until the next Start"""
+    from huanyang_sim import Huanyang
+
+    job = "G21 G90\nM3 S24000\nG1 X5 F600\nM0\n" + "".join("G1 X%d Y%d F900\n" % (10 + i, i % 2) for i in range(60)) + "M5\nM30\n"
+    for park in (False, True):
+        extra = "control:\n  safety_door_pin: gpio.16\n"
+        if park:
+            extra += "parking:\n  enable: true\n  axis: Z\n  target_mpos_mm: -1\n  rate_mm_per_min: 800\n  pullout_distance_mm: 3\n  pullout_rate_mm_per_min: 300\n"
+        m = M("holdstart", FB, files={"a.nc": job}, extra=extra, home=park, start=False)
+        hy = Huanyang(m.d, uart=1)
+        m.on()
+        time.sleep(1)
+        if park:
+            m.cmd("G53 G0 Z-20")
+            m.idle()
+        n = len(m.lines)
+        m.start("a.nc")
+        m.wait_state("Hold", 15)
+        time.sleep(2.5)
+
+        def begin(what, wait=0.4, start=lambda: m.send("~"), moved=0.0):
+            start()
+            time.sleep(wait)
+            x = list(m.mpos)
+            m.send("!")
+            time.sleep(4)
+            d = max(abs(m.mpos[0] - x[0]), abs(m.mpos[1] - x[1]))
+            check(d <= moved + 0.01 and m.state == "Hold", "%s%s, then Hold: stays, %.2f mm (may: %.2f), %s, %d rpm" % (what, ", parking" if park else "", d, moved, m.state, hy.rpm))
+
+        def go(what):
+            x, t = m.mpos[0], time.time()
+            m.send("~")
+            while abs(m.mpos[0] - x) < 0.03 and time.time() - t < 15:
+                time.sleep(0.003)
+            check(time.time() - t < 15 and hy.rpm > 23000, "%s: the next Start cuts on, at %d rpm" % (what, hy.rpm))
+            time.sleep(1.2)
+
+        begin("Start after M0")
+        go("M0")
+        m.pin(16, True)
+        time.sleep(3)
+        m.pin(16, False)
+        time.sleep(0.6)
+        begin("Start after the door")
+        go("door")
+        m.send("!")
+        time.sleep(1)
+        m.p.stdin.write(b"\x9e")
+        time.sleep(2)
+        begin("Start after the spindle stop")
+        m.p.stdin.write(b"\x9e")
+        time.sleep(2)
+        for c in "~!~":
+            m.send(c)
+            time.sleep(0.2)
+        time.sleep(0.2)
+        check(m.state == "Hold" and hy.running, "Start, Hold, Start while the spindle comes up: waits for it, %s" % m.state)
+        time.sleep(2)
+        check(m.state == "Run" and hy.rpm > 23000, "and cuts on: %s %d rpm" % (m.state, hy.rpm))
+        x0 = m.mpos[0]
+        # rewound: Continue cuts the path again
+        m.send("!")
+        m.wait_state("Hold", 3)
+        time.sleep(1)
+        hp = list(m.mpos)
+        usual = hp[0] - x0  # how far a Hold in the job itself takes
+        k = len(m.lines)
+        m.send("$Rewind/Start\n")
+        time.sleep(0.4)
+        for _ in range(10):
+            m.send("$Rewind/Move=-1.2\n")
+            time.sleep(0.12)
+        time.sleep(2)
+        check(m.seen(r"\[MSG:Rewind:active", 1, k) != "" and abs(m.mpos[0] - hp[0]) > 4, "rewound: %.1f mm" % (hp[0] - m.mpos[0]))
+        begin("Continue of a rewind", 0.25, moved=usual + 0.5)
+        on_path = min(abs(m.mpos[1] - (x % 2 + (m.mpos[0] - x) * (1 if x % 2 == 0 else -1))) for x in [int(m.mpos[0])])
+        check(on_path < 0.05, "stopped on the path: %.3f" % on_path)
+        m.send("~")
+        time.sleep(0.3)
+        m.pin(16, True)
+        time.sleep(0.5)
+        x = list(m.mpos)
+        time.sleep(2)
+        check(abs(m.mpos[0] - x[0]) < 0.01 and hy.rpm < 400 and m.state == "Door", "the door stops it too: %s %d rpm" % (m.state, hy.rpm))
+        m.pin(16, False)
+        time.sleep(0.6)
+        m.send("~")
+        time.sleep(4)
+        check(m.state == "Hold", "door closed, Start: still rewound, in Hold: " + m.state)
+        m.send("~")
+        check(m.finish(n, 40) and abs(m.mpos[0] - 69) < 0.02, "Continue: re-cuts and runs to its end: %.2f" % m.mpos[0])
+        m.done()
+
+
+def t_reset_lines():
+    """Lines that wait behind a hold, a move, a dwell or homing when a reset comes: none of them runs after it; what follows the reset does"""
+    m = M("resetlines", "#keep\nPWM:\n  output_pin: gpio.21\n  enable_pin: gpio.38\n  spinup_ms: 500\n  speed_map: 0=0% 24000=100%\n", home=True, start=False)
+    os.makedirs(m.d + "/native_out", exist_ok=True)
+    m.on()
+    m.cmd("G53 G0 Z-20")
+    m.idle()
+    for what, first in (("a hold", "!"), ("a dwell", "G4 P3\n"), ("a spin-up", "M5\nM3 S24000\nG4 P2\n"), ("homing", "$HZ\n"), ("a move", "G1 X%d F600\n")):
+        for n in (1, 2, 5):
+            m.cmd("$DPC/Position/Trust")
+            m.send(first % (m.mpos[0] + 30) if "%" in first else first)
+            time.sleep(0.25)
+            m.send("".join("G0 X%d\n" % (100 + i) for i in range(n)) + "M3 S9000\nM64 P0\n")
+            time.sleep(0.25)
+            m.send("\x18")
+            time.sleep(0.4)
+            p, on, t, moved = list(m.mpos), set(), time.time(), 0
+            while time.time() - t < 3:
+                on.update(outs(m))
+                moved = max(moved, abs(m.mpos[0] - p[0]))
+                time.sleep(0.01)
+            check(moved < 0.01 and not on, "%d lines behind %s: none runs after the reset: %.2f mm %s %s" % (n, what, moved, sorted(on), m.state))
+            m.cmd("$X", 4)
+            r = m.cmd("$Tools/List", 4)
+            check("ToolCurrent" in r, "and it answers again")
+            m.cmd("$DPC/Position/Trust")
+            m.cmd("G90 G0 X0", 5)
+            m.idle(8)
+    m.done()
+
+
+def t_lift_start():
+    """Start pressed while the tool is still being lifted after a fault: down again first, never on at half height"""
+    from huanyang_sim import Huanyang
+
+    job = "G21 G90\nG0 Z5\nM3 S24000\nG1 Z-2 F600\n" + "G1 X60 F900\nG1 X0\n" * 5 + "M5\nM30\n"
+    m = M("liftstart", FB, files={"a.nc": job}, home=True, start=False)
+    hy = Huanyang(m.d, uart=1)
+    m.on()
+    time.sleep(1)
+    m.cmd("G53 G0 Z-20")
+    m.idle()
+    m.cmd("G10 L20 P1 X0 Y0 Z5")
+    n = len(m.lines)
+    m.start("a.nc")
+    m.wait_state("Run", 8)
+    time.sleep(5)
+    for wait in (0.05, 0.3, 0.6, 0.9):
+        k = len(m.zs)
+        hy.running = False
+        ok = m.wait_state("Hold", 12)
+        time.sleep(wait)
+        m.send("~")
+        if ok and not m.wait_state("Run", 5):  # it still slowed down: not taken, press again
+            m.send("~")
+        ok = ok and m.wait_state("Run", 15)
+        time.sleep(1.5)
+        z = m.mpos[2]
+        cut = [(round(b[0], 2), round(b[2] - z, 2)) for a, b in zip(m.zs[k:], m.zs[k + 1:]) if abs(b[0] - a[0]) > 0.02 and abs(b[2] - z) > 0.03]
+        check(ok and not cut and abs(z + 27) < 0.02 and hy.rpm > 23000, "Start %.2f s after the hold: cuts on at the old depth %.2f, %d rpm %s" % (wait, z + 25, hy.rpm, cut[:3]))
+    check(m.finish(n, 60), "finishes")
+    m.done()
+
+
+def t_park_estop():
+    """E-stop, limit, reset at every moment of the door's parking and of its way back: nothing moves or starts after it"""
+    job = "G21 G90\nG0 Z5\nM3 S24000\nM8\nG1 Z-2 F600\n" + "G1 X60 F900\nG1 X0\n" * 9 + "M5\nM30\n"
+    extra = ("control:\n  estop_pin: gpio.15\n  safety_door_pin: gpio.16\ncoolant:\n  flood_pin: gpio.39\nparking:\n  enable: true\n  axis: Z\n  target_mpos_mm: -1\n"
+             "  rate_mm_per_min: 800\n  pullout_distance_mm: 3\n  pullout_rate_mm_per_min: 300\n")
+    cfg = "#keep\nPWM:\n  output_pin: gpio.21\n  enable_pin: gpio.38\n  spinup_ms: 800\n  spindown_ms: 800\n  speed_map: 0=0% 24000=100%\n  off_on_alarm: true\n"
+    m = M("parkstop", cfg, files={"a.nc": job}, extra=extra, home=True, start=False)
+    os.makedirs(m.d + "/native_out", exist_ok=True)
+    m.on()
+    m.cmd("G53 G0 Z-20")
+    m.idle()
+    m.cmd("G10 L20 P1 X0 Y0 Z5")
+    for what in ("E-stop", "reset"):
+        for phase in ("opens", "goes back"):
+            bad, stuck, late = [], [], []
+            for k in range(7):
+                wait = 0.05 + k * (0.4 if phase == "opens" else 0.6)
+                if m.start("a.nc") != "started":
+                    stuck.append("%.2f no start" % wait)
+                    break
+                m.wait_state("Run", 5)
+                time.sleep(2.2)
+                m.pin(16, True)
+                if phase == "goes back":
+                    time.sleep(5)
+                    m.pin(16, False)
+                    time.sleep(0.5)
+                    m.send("~")
+                time.sleep(wait)
+                if what == "E-stop":
+                    m.pin(15, True)
+                    time.sleep(0.25)
+                else:
+                    m.send("\x18")
+                    time.sleep(0.15)
+                p = list(m.mpos)
+                time.sleep(0.35)
+                m.pin(15, False)
+                on = set()
+                for c in "~ ~~":
+                    m.send(c.strip())
+                    t = time.time()
+                    while time.time() - t < 0.6:
+                        on.update(outs(m))
+                        time.sleep(0.01)
+                if max(abs(a - b) for a, b in zip(p, m.mpos)) > 0.01 or on:
+                    bad.append("%.2f: %s %s" % (wait, [round(b - a, 2) for a, b in zip(p, m.mpos)], sorted(on)))
+                m.pin(16, False)
+                n = len(m.lines)
+                m.send("$Tools/List\n")
+                if not m.seen("ToolCurrent", 2, n):
+                    stuck.append("%.2f" % wait)
+                m.send("\x18")
+                time.sleep(1.6)
+                r = m.cmd("$X", 5)
+                if not m.wait_state("Idle", 3):
+                    stuck.append("%.2f %s %s" % (wait, m.state, " | ".join(m.lines[n:])[-900:]))
+                time.sleep(0.5)
+                if outs(m) or "M3" in m.g():
+                    late.append("%.2f: %s %s" % (wait, outs(m), m.g()[:60]))
+                m.cmd("$DPC/Position/Trust")
+                m.cmd("$Job/Discard")
+                m.cmd("G90 G0 Z5", 8)
+                m.cmd("G0 X0", 8)
+                m.idle(10)
+            check(not bad, "%s while the door %s, 7 moments: nothing moves or goes on after it %s" % (what, phase, bad[:4]))
+            check(not stuck, "%s, %s: it answers, and works again after a reset %s" % (what, phase, stuck[:4]))
+            check(not late, "%s, %s: all off when it is ready %s" % (what, phase, late[:4]))
+    m.done()
+
+
+def t_light():
+    """RGB status light on an IO16: a colour per state, and after an E-stop a reset is enough"""
+    names = {0: "dark", 1: "red", 2: "green", 4: "blue", 3: "yellow", 7: "white", 5: "red+blue", 6: "green+blue"}
+    m = M("light", PWM + "  off_on_alarm: true\ncontrol:\n  estop_pin: gpio.15\n  safety_door_pin: gpio.16\ncoolant:\n  flood_pin: uart_channel1.19\nstatus_outputs:\n  report_interval_ms: 200\n"
+          "  red_pin: uart_channel1.16\n  green_pin: uart_channel1.17\n  blue_pin: uart_channel1.18\n", start=False, extra=IO16,
+          files={"a.nc": "G21 G90\nM3 S900\nG1 X90 F1500\nG1 X0\nM30\n"})
+    sim = io16(m.d, "--id", "dpCREATOR IO16 v1.4.0")
+    m.pin(15, False)
+    m.pin(16, False)
+    m.on()
+    time.sleep(2)
+
+    def do(c):
+        p = m.d + "/io16_cmd"
+        open(p + ".tmp", "w").write(c)
+        os.rename(p + ".tmp", p)
+        time.sleep(0.4)
+
+    def light(want, what):
+        for _ in range(6):
+            n = len(m.lines)
+            m.send("$Expander/State\n")
+            r = re.search(r"OUT=(\w+)", m.seen(r"\[EXP:1,ID", 3, n))
+            c = names.get(int(r.group(1), 16) & 7, "?") if r else "?"
+            if c == want:
+                break
+            time.sleep(0.3)
+        check(c == want, "%s (%s): %s" % (what, m.state, c))
+    light("white", "Idle")
+    m.start("a.nc")
+    m.wait_state("Run", 6)
+    light("green", "Run")
+    m.send("!")
+    m.wait_state("Hold", 4)
+    light("blue", "Hold")
+    m.pin(16, True)
+    m.wait_state("Door", 4)
+    light("yellow", "Door")
+    m.pin(16, False)
+    time.sleep(0.5)
+    m.send("~")
+    m.wait_state("Run", 5)
+    light("green", "Run again")
+    m.send("\x18")
+    time.sleep(1.5)
+    light("red", "a reset while moving")
+    m.cmd("$X")
+    light("white", "unlocked")
+    def colours(t):
+        seen, t0 = [], time.time()
+        while time.time() - t0 < t:
+            n = len(m.lines)
+            m.send("$Expander/State\n")
+            r = re.search(r"OUT=(\w+)", m.seen(r"\[EXP:1,ID", 3, n))
+            c = names.get(int(r.group(1), 16) & 7) if r else None
+            if c and (not seen or seen[-1] != c):
+                seen.append(c)
+            time.sleep(0.02)
+        return seen
+    time.sleep(1)
+    m.send("$J=G91 X40 F900\n")
+    m.wait_state("Jog", 3)
+    c = colours(2)
+    m.send("\x85")
+    m.idle(4)
+    for i in range(6):
+        m.send("$J=G91 X1 F900\n")
+        time.sleep(0.25)
+    c += colours(1.5)
+    check(set(c) == {"white"}, "a long jog and steps: stays white: %s" % c)
+    m.cmd("$DPC/Position/Trust")
+    m.cmd("$Job/Discard")
+    m.cmd("G90 G0 X0")
+    m.idle(5)
+    time.sleep(1.2)
+    m.start("a.nc")
+    m.wait_state("Run", 6)
+    time.sleep(1.5)
+    m.send("!")
+    m.wait_state("Hold", 3)
+    time.sleep(0.2)
+    m.send("~")
+    c = colours(1.5)
+    check(c == ["green"], "a Hold of half a second: stays green: %s" % c)
+    m.send("\x18")
+    m.wait_state("Alarm", 2)
+    t = time.time()
+    while colours(0.05) != ["red"] and time.time() - t < 3:
+        pass
+    check(time.time() - t < 0.6, "an alarm is red at once: %.2f s" % (time.time() - t))
+    time.sleep(1)
+    m.cmd("$X")
+    m.idle(3)
+    # the E-stop takes the IO16's 24 V too: no light; release, reset
+    m.pin(15, True)
+    do("estop 1")
+    time.sleep(1)
+    check(m.state == "Alarm", "E-stop: " + m.state)
+    light("dark", "its 24 V are off")
+    m.pin(15, False)
+    do("estop 0")
+    m.send("\x18")
+    time.sleep(3)
+    m.cmd("$X")
+    time.sleep(0.5)
+    light("white", "released and reset, no restart")
+    # lights that change all the time must not hide a kept-back coolant
+    do("estop 1")
+    time.sleep(2)
+    m.send("\x18")
+    time.sleep(3)
+    bad = 0
+    for i in range(20):
+        r = m.cmd("M8")
+        bad += "error:40" not in r and "ok" in r
+    check(not bad, "M8 with the loop open: %d of 20 without an error" % bad)
+    sim.kill()
     m.done()
 
 

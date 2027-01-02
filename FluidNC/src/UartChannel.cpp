@@ -292,19 +292,24 @@ void UartChannel::startMonitor() {
 
 static std::atomic<bool> _expanderAlarm { false };  // ALARM:16 was raised for what is lost now
 
-static std::atomic<TaskHandle_t> _heldTask { nullptr };
-static std::atomic<int>          _heldPin { -1 };  // channel number * 64 + index
+extern TaskHandle_t pollingTask;  // Protocol.cpp
+// One for the polling task (rules, status lights), one for everybody else: a
+// light that was kept back just then must not hide a kept-back M8
+static std::atomic<int> _heldPins[2] { { -1 }, { -1 } };  // channel number * 64 + index
+
+static std::atomic<int>& held_pin() {
+    return _heldPins[xTaskGetCurrentTaskHandle() == pollingTask ? 1 : 0];
+}
 
 void UartChannel::heldBack(int index) {
-    _heldPin  = int(_num) * 64 + index;
-    _heldTask = xTaskGetCurrentTaskHandle();
+    held_pin() = int(_num) * 64 + index;
 }
 
 std::string UartChannel::takeHeldBack() {
-    if (_heldPin < 0 || _heldTask != xTaskGetCurrentTaskHandle()) {
+    const int p = held_pin().exchange(-1), i = p & 63;
+    if (p < 0) {
         return "";
     }
-    const int p = _heldPin.exchange(-1), i = p & 63;
     return std::string(i >= 32 ? "slave " : "") + "OUT" + std::to_string((i & 15) + 1) + " on uart_channel" + std::to_string(p >> 6);
 }
 

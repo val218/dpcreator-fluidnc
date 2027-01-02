@@ -36,6 +36,7 @@ private:
 
     void moveto(float* target);
 
+    bool _nothing_held = false;  // the door opened on a machine at rest
     bool can_park();
 
 public:

@@ -59,7 +59,8 @@ namespace Spindles {
 
         static void switchSpindle(uint32_t new_tool, SpindleList spindles, Spindle*& spindle, bool& stop_spindle, bool& new_spindle);
 
-        void         spindleDelay(SpindleState state, SpindleSpeed speed);
+        void         spindleDelay(SpindleState state, SpindleSpeed speed) { spindleDelay(state, speed, _current_state); }
+        void         spindleDelay(SpindleState state, SpindleSpeed speed, SpindleState from);  // from: what it did before
         virtual void init() = 0;  // not in constructor because this also gets called when $$ settings change
         virtual void init_atc();
         std::string  atc_info() { return _atc_info; };
@@ -133,6 +134,16 @@ namespace Spindles {
         // scaler units are ms/rpm * 2^16.
         // The computation is deltaRPM * scaler >> 16
         uint32_t _spinup_ms   = 0;
+
+        static constexpr uint32_t SPINUP_MISSING = UINT32_MAX;  // only while config.yaml is read
+        static constexpr uint32_t SPINUP_DEFAULT = 5000;
+        bool                      _delays_read   = false;
+        void                      check_spinup();
+        // Runs up to one speed whatever S says: a relay. Its start always takes
+        // the whole time. With an enable pin it also turns at S0 (M3 without S).
+        virtual bool              fixedSpeed() { return false; }
+        virtual bool              turnsAtZero() { return false; }
+        virtual bool              measuresSpeed() { return false; }  // a drive that reports its speed: waited for, not timed
         uint32_t _spindown_ms = 0;
 
         int32_t _tool = 0;
@@ -262,8 +273,17 @@ namespace Spindles {
         // want these fields call this explicitly (OnOff::group(), HBridge::group(),
         // VFDSpindle::group()); Laser/PlasmaSpindle simply never call it.
         void groupDelaySettings(Configuration::HandlerBase& handler) {
+            // dpCREATOR: a missing spinup_ms was 0, and the job cut at once with
+            // a spindle that did not turn yet (Val, 2 Jan 2027). 0 is only what
+            // the owner writes himself.
+            const auto type = handler.handlerType();
+            if (type == Configuration::HandlerType::Parser && !_delays_read) {
+                _delays_read = true;
+                _spinup_ms   = SPINUP_MISSING;
+            }
+
             // @config spinup_ms
-            // @default 0
+            // @default 5000
             // @tuning typical
             // Time given for the spindle to reach the commanded RPM (per the speed
             // map) before the following GCode line executes. Proportional to the RPM
@@ -275,6 +295,10 @@ namespace Spindles {
             // @tuning typical
             // Same as spinup_ms, but applied when the commanded RPM decreases.
             handler.item("spindown_ms", _spindown_ms, 0, 60000);
+
+            if (type == Configuration::HandlerType::AfterParse) {
+                check_spinup();
+            }
         }
 
         // Virtual base classes require a virtual destructor.

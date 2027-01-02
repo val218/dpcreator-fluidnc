@@ -28,6 +28,7 @@ class Huanyang:
         open("%s/native_uart%d" % (run_dir, uart), "w").write(os.ttyname(s))
         self.id, self.ramp = ident, ramp  # ramp: rpm per second
         self.connected, self.running, self.target, self.rpm = True, False, 0.0, 0.0
+        self.limit = 1e9  # its own highest speed, rpm
         self.log = []  # (time, function, data)
         threading.Thread(target=self._serve, daemon=True).start()
 
@@ -36,7 +37,7 @@ class Huanyang:
         while True:
             r, _, _ = select.select([self.fd], [], [], 0.01)
             now = time.time()
-            want, step = (self.target if self.running else 0.0), self.ramp * (now - last)
+            want, step = (min(self.target, self.limit) if self.running else 0.0), self.ramp * (now - last)
             self.rpm += max(-step, min(step, want - self.rpm))
             last = now
             if not r:

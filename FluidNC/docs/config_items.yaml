@@ -492,6 +492,16 @@ user_outputs:
     description: |
       PWM frequency for analog output slot 3.
 
+  keep_on:
+    type: string
+    min: 0
+    max: 64
+    default: '""'
+    default_note: 'empty'
+    tuning: per-machine
+    description: |
+      dpCREATOR: numbers of digital outputs that hold the work, separated by spaces, e.g. keep_on: 1 for a vacuum table on digital1_pin. Such an output keeps its state at an alarm, the E-stop and a reset, so that the part does not come loose under a cutter that still turns. It goes off by M65, $Output/Set=<n>,0 or a rule of automation.json, and when the R3 loses its power. Not for an output on an IO16: the E-stop takes away its 24 V.
+
   digital0_pin:
     type: pin
     default: 'NO_PIN'
@@ -743,6 +753,27 @@ status_outputs:
     pin_attributes: output
     description: |
       Active while the safety door input is active.
+
+  red_pin:
+    type: pin
+    default: 'NO_PIN'
+    pin_attributes: output
+    description: |
+      Red of an RGB status light: Alarm; with green yellow, with green and blue white.
+
+  green_pin:
+    type: pin
+    default: 'NO_PIN'
+    pin_attributes: output
+    description: |
+      Green of an RGB status light: Run.
+
+  blue_pin:
+    type: pin
+    default: 'NO_PIN'
+    pin_attributes: output
+    description: |
+      Blue of an RGB status light: Hold.
 
 ethernet:
   cs_pin:
@@ -2432,7 +2463,7 @@ PWM:
     type: integer
     min: 0
     max: 60000
-    default: '0'
+    default: '5000'
     tuning: typical
     description: |
       Time given for the spindle to reach the commanded RPM (per the speed map) before the following GCode line executes. Proportional to the RPM change -- a half-scale speed change only waits half of this value.
@@ -2648,7 +2679,7 @@ Laser:
     type: integer
     min: 0
     max: 60000
-    default: '0'
+    default: '5000'
     tuning: typical
     description: |
       Time given for the spindle to reach the commanded RPM (per the speed map) before the following GCode line executes. Proportional to the RPM change -- a half-scale speed change only waits half of this value.
@@ -2782,7 +2813,7 @@ BESC:
     type: integer
     min: 0
     max: 60000
-    default: '0'
+    default: '5000'
     tuning: typical
     description: |
       Time given for the spindle to reach the commanded RPM (per the speed map) before the following GCode line executes. Proportional to the RPM change -- a half-scale speed change only waits half of this value.
@@ -2920,7 +2951,7 @@ HBridge:
     type: integer
     min: 0
     max: 60000
-    default: '0'
+    default: '5000'
     tuning: typical
     description: |
       Time given for the spindle to reach the commanded RPM (per the speed map) before the following GCode line executes. Proportional to the RPM change -- a half-scale speed change only waits half of this value.
@@ -3041,7 +3072,7 @@ OnOff:
     type: integer
     min: 0
     max: 60000
-    default: '0'
+    default: '5000'
     tuning: typical
     description: |
       Time given for the spindle to reach the commanded RPM (per the speed map) before the following GCode line executes. Proportional to the RPM change -- a half-scale speed change only waits half of this value.
@@ -3153,7 +3184,7 @@ Relay:
     type: integer
     min: 0
     max: 60000
-    default: '0'
+    default: '5000'
     tuning: typical
     description: |
       Time given for the spindle to reach the commanded RPM (per the speed map) before the following GCode line executes. Proportional to the RPM change -- a half-scale speed change only waits half of this value.
@@ -3265,7 +3296,7 @@ DAC:
     type: integer
     min: 0
     max: 60000
-    default: '0'
+    default: '5000'
     tuning: typical
     description: |
       Time given for the spindle to reach the commanded RPM (per the speed map) before the following GCode line executes. Proportional to the RPM change -- a half-scale speed change only waits half of this value.
@@ -3475,7 +3506,7 @@ ModbusVFD:
     type: integer
     min: 0
     max: 60000
-    default: '0'
+    default: '5000'
     tuning: typical
     description: |
       Time given for the spindle to reach the commanded RPM (per the speed map) before the following GCode line executes. Proportional to the RPM change -- a half-scale speed change only waits half of this value.

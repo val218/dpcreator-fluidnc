@@ -14,6 +14,7 @@ void execute_realtime_command(Cmd command, Channel& channel) {
     switch (command) {
         case Cmd::Reset:
             protocol_send_event(&rtResetEvent);
+            channel.seeResets();  // here, in the order of the bytes: what follows stays
             break;
         case Cmd::StatusReport:
             jog_status_request(channel);      // dpCREATOR: jog keep-alive (Jog.h)

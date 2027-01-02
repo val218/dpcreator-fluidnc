@@ -109,6 +109,25 @@ union SpindleStop {
 static SpindleStop spindle_stop_ovr;
 static bool        coolant_paused = false;  // by M0: on again at Start
 
+// Start takes time: the spindle comes up, the lifted tool goes down, the door's
+// parking is undone, the rewound path is cut again. A Hold (or the door) in that
+// time was ignored, the state was Hold already, and the machine moved after it.
+static bool spindle_restoring = false;  // waits for its speed now
+static bool hold_in_door      = false;  // Hold while the door's restore ran
+
+static void stop_the_start() {
+    if (spindle_stop_ovr.bit.restoreCycle) {
+        spindle_stop_ovr.bit.restoreCycle = false;
+        if (spindle_restoring) {
+            spindle_stop_ovr.bit.restore = true;  // it comes up, and the hold stays
+        } else {
+            spindle_stop_ovr.bit.enabled = true;
+        }
+    }
+    Lift::stay();
+    rewind_hold();
+}
+
 void protocol_pause_accessories() {
     if (!JobStops::m0_spindle() || !spindle || spindle->burns()) {
         return;  // a laser: as before
@@ -133,6 +152,7 @@ void protocol_reset() {
     rtSafetyDoor           = false;
     spindle_stop_ovr.value = 0;
     coolant_paused         = false;
+    hold_in_door           = false;
     Lift::forget();
 }
 
@@ -227,9 +247,13 @@ bool poll_task_drain_one_message() {
 // item; xQueueSend/xQueueReceive supply the memory barrier that makes it safe
 // to read on the other core.  Depth 1 keeps the strict one-line-in-flight flow
 // control of the previous single-slot handoff.
+static std::atomic<uint32_t> reset_count { 0 };
+uint32_t                     protocol_reset_count() { return reset_count.load(); }
+
 struct LineItem {
     Channel* channel;  // source; holds a processing_ref until the line is acked
     uint32_t cancels;  // dpCREATOR: jog_cancel_number() when queued (Jog.h)
+    uint32_t resets;   // dpCREATOR: resets asked for before it came
     char     line[Channel::maxLine];
 };
 static constexpr UBaseType_t CMD_QUEUE_DEPTH = 1;
@@ -239,6 +263,9 @@ bool cmd_queue_defer(const char* line, Channel& channel) {
     LineItem item;
     item.channel = &channel;
     item.cancels = jog_cancel_number();
+    // As the channel stood when this line was read, not now: a reset in between
+    // must drop it
+    item.resets  = Job::channel() == &channel ? reset_count.load() : channel.resetsSeen();
     strncpy(item.line, line, Channel::maxLine - 1);
     item.line[Channel::maxLine - 1] = '\0';
     return xQueueSend(cmd_queue, &item, 0) == pdTRUE;
@@ -610,7 +637,13 @@ void protocol_main_loop() {
         if (xQueueReceive(cmd_queue, &item, 0)) {
             Channel* channel = item.channel;
             wd_mark_text(WD_PROTO, "line", item.line);
-            if (channel->is_closing()) {
+            if (item.resets != reset_count.load()) {
+                // It waited behind a hold, a wait or a move that the reset ended,
+                // and would run now, on a machine that was just stopped.
+                log_debug("Dropped by the reset: " << item.line);
+                channel->clear_pending_ack();
+                channel->release_processing_ref();
+            } else if (channel->is_closing()) {
                 // No ack() -- the channel is on its way out -- but still
                 // clear its pending-ack gate: the ref release just below is
                 // what actually lets it be reaped, so nothing else will ever
@@ -796,6 +829,10 @@ bool protocol_estop_now() {
     return config && config->_control && config->_control->estop_now();
 }
 
+bool protocol_stopped() {
+    return sys.abort() || in_alarm();
+}
+
 bool protocol_outputs_locked() {
     return in_alarm() || protocol_estop_pressed();
 }
@@ -911,6 +948,12 @@ static void protocol_do_soft_restart() {
     // the after_reset macro can start anything.
     if (state_is(State::Idle) && config->_control->safety_door_ajar()) {
         protocol_do_safety_door();
+        // Nothing to park and nothing to go back to: with parking: Z rose to its
+        // height right after the reset, and Start brought it down again.
+        auto suspend                = sys.suspend();
+        suspend.bit.retractComplete = true;
+        suspend.bit.restoreComplete = true;
+        sys.set_suspend(suspend);
     }
 
     if (state_is(State::Idle)) {
@@ -952,12 +995,14 @@ static void protocol_do_alarm(void* alarmVoid) {
     _stops++;
     Lift::forget();
     coolant_paused = false;
+    hold_in_door   = false;
     lastAlarm = (ExecAlarm)((int)(intptr_t)alarmVoid);
     // Still moving: stop the steps. Most callers did; a Cycle Start that was
     // queued in front of this alarm can have started them again.
     const bool was_moving = inMotionState() || sys.step_control.executeHold || sys.step_control.executeSysMotion || rewind_moving();
     if (was_moving) {
         Stepper::reset();
+        sys.step_control = {};  // a parking, lift or rewind move is over too, or the next reset counts as one in motion
     }
     // dpCREATOR: motion stopped abruptly (a reset or E-stop while moving, a hard
     // limit or stop, a failed homing, a probe into a limit): steps may be lost,
@@ -1025,10 +1070,10 @@ static void protocol_do_alarm(void* alarmVoid) {
     // latter can cause a task switch that can introduce a race condition
     // whereby polling_loop() does not see the state change.
     set_state(critical ? State::Critical : State::Alarm);
-    if (critical) {
-        // A hold behind it is over too: this task waited in it for the Cycle
-        // Start that does nothing any more, and no command was answered until
-        // a reset ($Expander/State with the reason, $Bye).
+    // A hold behind it is over too: this task waited in it for the Cycle
+    // Start that does nothing any more, and no command was answered until
+    // a reset ($Expander/State with the reason, $Bye).
+    {
         auto suspend  = sys.suspend();
         suspend.value = 0;
         sys.set_suspend(suspend);
@@ -1120,8 +1165,10 @@ static void protocol_do_feedhold() {
         case State::Alarm:
         case State::Critical:  // a hold and Cycle Start would unlock it
         case State::CheckMode:
-        case State::SafetyDoor:
         case State::Sleep:
+            return;  // Do not change the state to Hold
+        case State::SafetyDoor:
+            hold_in_door = sys.suspend().bit.initiateRestore;
             return;  // Do not change the state to Hold
 
         case State::Homing:
@@ -1129,6 +1176,7 @@ static void protocol_do_feedhold() {
             log_info("Feedhold ignored while homing; use Reset instead");
             return;
         case State::Hold:
+            stop_the_start();
             break;
 
         case State::Idle:
@@ -1167,6 +1215,8 @@ static void protocol_do_safety_door() {
             return;  // Do not change the state to SafetyDoor
 
         case State::Hold:
+            Lift::stay();
+            rewind_hold();  // its queued moves ran on with the door open
             break;
         case State::Homing:
             Machine::Homing::fail(ExecAlarm::HomingFailDoor);
@@ -1306,13 +1356,16 @@ static void protocol_initiate_homing_cycle() {
 // rewind still on - Continue re-cuts to the hold point and resumes, Cancel
 // returns to it.
 static void protocol_door_resume() {
-    if (rewind_active() || Lift::up()) {
+    if (rewind_active() || Lift::up() || hold_in_door) {
         auto suspend             = sys.suspend();
         suspend.value            = 0;
         suspend.bit.holdComplete = true;
         sys.set_suspend(suspend);
         set_state(State::Hold);
-        log_info((rewind_active() ? "Safety door closed. Rewind still on: Continue or Cancel it" : "Safety door closed. Start again lowers the tool and cuts on"));
+        log_info((rewind_active() ? "Safety door closed. Rewind still on: Continue or Cancel it"
+                  : Lift::up()    ? "Safety door closed. Start again lowers the tool and cuts on"
+                                  : "Held after the safety door. Start cuts on"));
+        hold_in_door = false;
         return;
     }
     set_state(State::Idle);
@@ -1347,10 +1400,11 @@ static void protocol_do_cycle_start() {
     // Resume door state when parking motion has retracted and door has been closed.
     switch (sys.state()) {
         case State::SafetyDoor:
-            if (!sys.suspend().bit.safetyDoorAjar && !(sys.suspend().bit.retractComplete && io16_open())) {
+            if (!sys.suspend().bit.safetyDoorAjar && !(sys.suspend().bit.retractComplete && (UartChannel::expanderLost() || io16_open()))) {
                 if (sys.suspend().bit.restoreComplete) {
                     protocol_door_resume();
                 } else if (sys.suspend().bit.retractComplete) {
+                    hold_in_door                = false;  // a newer Start
                     auto suspend                = sys.suspend();
                     suspend.bit.initiateRestore = true;
                     sys.set_suspend(suspend);
@@ -1368,8 +1422,19 @@ static void protocol_do_cycle_start() {
                 log_error("Not resumed: the spindle drive does not answer. Check the RS485 cable, or Stop");
                 break;
             }
+            if (UartChannel::expanderLost()) {
+                log_error("Not resumed: the IO16 has to be set up again. Reset");
+                break;
+            }
             if (io16_open()) {
                 break;
+            }
+            // The drive tripped just before or in the hold: start it again and
+            // wait for it, as after a spindle stop
+            if (!spindle_stop_ovr.value && Spindles::VFD::VFDProtocol::stands()) {
+                log_warn("The spindle stands still: started again first");
+                spindle->offNow();
+                spindle_stop_ovr.bit.enabled = true;
             }
             // Rewound with the spindle stopped by hand: it comes back first
             if (rewind_active() && spindle_stop_ovr.value) {
@@ -1393,7 +1458,8 @@ static void protocol_do_cycle_start() {
                 (plan_get_current_block() == nullptr && !sys.step_control.executeHold)) {
                 if (spindle_stop_ovr.value || coolant_paused) {
                     spindle_stop_ovr.bit.restoreCycle = true;  // Set to restore in suspend routine and cycle start after.
-                } else if (Lift::up()) {
+                } else if (Lift::up() || Lift::moving()) {
+                    // also while it goes up: the job went on with the tool half lifted
                     Lift::ask_down();  // it sends this event again at the bottom
                 } else {
                     Lift::forget();  // one asked for just now: too late
@@ -1602,7 +1668,9 @@ static void protocol_manage_spindle() {
                     // When in laser mode, defer turn on until cycle starts
                     sys.step_control.updateSpindleSpeed = true;
                 } else {
+                    spindle_restoring = true;
                     config->_parking->restore_spindle();
+                    spindle_restoring = false;
                     gc_ovr_changed();
                     if (protocol_kept_back()) {
                         spindle->offNow();
@@ -1672,6 +1740,9 @@ static void protocol_exec_rt_suspend() {
                     // current location not exceeding the parking target location, and laser mode disabled.
                     // NOTE: State will remain DOOR, until the de-energizing and retract is complete.
                     config->_parking->park(sys.suspend().bit.restartRetract);
+                    if (protocol_stopped()) {
+                        return;  // an alarm in it: its hold is over, do not begin one again
+                    }
 
                     auto suspend                = sys.suspend();
                     suspend.bit.retractComplete = true;
@@ -1700,7 +1771,11 @@ static void protocol_exec_rt_suspend() {
                         sys.set_suspend(suspend);
                     }
                     if (sys.suspend().bit.initiateRestore) {
-                        if (!config->_parking->unpark()) {
+                        const bool back = config->_parking->unpark();
+                        if (protocol_stopped()) {
+                            return;
+                        }
+                        if (!back) {
                             auto suspend                = sys.suspend();
                             suspend.bit.initiateRestore = false;  // waits for the next Start
                             sys.set_suspend(suspend);
@@ -1708,8 +1783,9 @@ static void protocol_exec_rt_suspend() {
                         }
 
                         if (!sys.suspend().bit.restartRetract && state_is(State::SafetyDoor) && !sys.suspend().bit.safetyDoorAjar) {
-                            coolant_paused = false;
-                            if (rewind_active() || Lift::up()) {
+                            coolant_paused         = false;
+                            spindle_stop_ovr.value = 0;  // on again by the restore
+                            if (rewind_active() || Lift::up() || hold_in_door) {
                                 protocol_door_resume();  // rewound: back to Hold, not the job
                             } else {
                                 set_state(State::Idle);
@@ -2013,6 +2089,10 @@ namespace {
 }
 
 void IRAM_ATTR protocol_send_event_from_ISR(const Event* evt, void* arg) {
+    if (evt == &rtResetEvent) {
+        reset_count++;
+        reset_sent.store(true);
+    }
     EventItem item { evt, arg };
     if (xQueueSendFromISR(event_queue, &item, NULL) != pdTRUE) {
         keep_or_count(evt, arg);
@@ -2020,6 +2100,7 @@ void IRAM_ATTR protocol_send_event_from_ISR(const Event* evt, void* arg) {
 }
 void protocol_send_event(const Event* evt, void* arg) {
     if (evt == &rtResetEvent) {
+        reset_count++;
         reset_sent.store(true);
     }
     EventItem item { evt, arg };

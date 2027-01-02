@@ -15,6 +15,8 @@
 namespace Spindles {
     class PWM : public OnOff {
     public:
+        bool fixedSpeed() override { return false; }
+
         const char* label() override { return "PWM 0-10V"; }
 
         PWM(const char* name) : OnOff(name) {}

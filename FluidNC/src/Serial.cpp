@@ -271,6 +271,7 @@ Channel* AllChannels::poll(char* line) {
             continue;
         }
 
+        channel->seeResets();
         auto status = channel->pollLine(line);
 
         if (status == Error::Ok) {
@@ -285,6 +286,7 @@ Channel* AllChannels::poll(char* line) {
     xSemaphoreGive(_mutex_pollLine);
     // If no other channel returned a line, try the last one
     if (_lastChannel && _lastChannel != held) {
+        _lastChannel->seeResets();
         auto status = _lastChannel->pollLine(line);
         if (status == Error::Ok) {
             if (!_lastChannel->try_acquire_processing_ref()) {

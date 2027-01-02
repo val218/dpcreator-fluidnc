@@ -122,6 +122,7 @@ namespace Spindles {
             setSpeed(dev_speed);
         }
 
+        const SpindleState before = _current_state;
         if (_current_state != state) {
             log_debug("set_mode " << int(state));
             set_mode(state, critical);  // critical if we are in a job
@@ -129,7 +130,9 @@ namespace Spindles {
         }
 
         if (!detail_->use_speed_feedback()) {
-            spindleDelay(state, speed);
+            // _current_state is the new one already: with it, M5 never waited, and
+            // the next M3 with the same S did not either.
+            spindleDelay(state, speed, before);
             return;
         }
 
@@ -145,6 +148,15 @@ namespace Spindles {
         if (VFD::VFDProtocol::vfd_speed_queue) {
             xQueueReset(VFD::VFDProtocol::vfd_speed_queue);
         }
+        // And so is the last reading. M5 kept the program's S as its goal, found
+        // that in the reading from the start, and did not wait; the next M3 found
+        // the same one and cut with the spindle standing (Val's question about
+        // the spin-up, 2 Jan 2027; in every build before). Now each change waits
+        // for a new answer of the drive, and M5 for a standing spindle.
+        _sync_dev_speed = UNKNOWN_SPEED;
+        if (state == SpindleState::Disable) {
+            dev_speed = 0;
+        }
         _syncing = true;  // poll for speed
 
         auto minSpeedAllowed = dev_speed > _slop ? (dev_speed - _slop) : 0;
@@ -154,11 +166,24 @@ namespace Spindles {
             log_info("Syncing to " << int(dev_speed));
         }
 
-        uint32_t   prev_sync_speed   = _sync_dev_speed;
+        uint32_t   prev_sync_speed   = UNKNOWN_SPEED;
         TickType_t last_change_ticks = xTaskGetTickCount();
 
-        while ((_last_override_value == sys.spindle_speed_ovr()) &&  // skip if the override changes
-               (_sync_dev_speed < minSpeedAllowed || _sync_dev_speed > maxSpeedAllowed)) {
+        _last_override_value = sys.spindle_speed_ovr();  // mapSpeed() above used it
+        while (_sync_dev_speed < minSpeedAllowed || _sync_dev_speed > maxSpeedAllowed) {
+            if (_last_override_value != sys.spindle_speed_ovr()) {
+                // The speed override changed: wait for the new speed. It used to
+                // end the wait, and so the cut began during the spin-up; changed
+                // between two starts, it took the whole wait from the next one.
+                _last_override_value = sys.spindle_speed_ovr();
+                if (state != SpindleState::Disable) {
+                    dev_speed = mapSpeed(state, speed);
+                    setSpeed(dev_speed);
+                    minSpeedAllowed = dev_speed > _slop ? (dev_speed - _slop) : 0;
+                    maxSpeedAllowed = dev_speed + _slop;
+                    _sync_dev_speed = UNKNOWN_SPEED;
+                }
+            }
             if (sys.abort()) {
                 _syncing = false;
                 return;
@@ -177,13 +202,15 @@ namespace Spindles {
                     break;
                 }
                 protocol_exec_rt_system();
-                if (sys.abort() || state_is(State::SafetyDoor) || sys.suspend().bit.restartRetract ||
+                // Not while the door's own restore starts the spindle again: that is
+                // in the door state too, and the cut began with it standing still.
+                if (sys.abort() || (state_is(State::SafetyDoor) && !sys.suspend().bit.initiateRestore) || sys.suspend().bit.restartRetract ||
                     (state != SpindleState::Disable && protocol_outputs_locked())) {
                     _syncing = false;  // reset, or the door stops the spindle: no speed to wait for
                     return;
                 }
                 if (_last_override_value != sys.spindle_speed_ovr()) {
-                    break;  // the override changed: the loop condition ends the wait
+                    break;  // the override changed: the loop takes the new speed
                 }
                 if ((xTaskGetTickCount() - wait_start) >= pdMS_TO_TICKS(3000)) {
                     break;
@@ -191,7 +218,8 @@ namespace Spindles {
             }
             if (!got && _last_override_value == sys.spindle_speed_ovr()) {
                 mc_critical(ExecAlarm::SpindleControl);
-                log_error(name() << ": spindle did not reach device units " << dev_speed << ". Reported value is " << _sync_dev_speed);
+                log_error(name() << ": spindle did not reach device units " << dev_speed << ". Reported value is "
+                                 << (_sync_dev_speed == UNKNOWN_SPEED ? std::string("none") : std::to_string(_sync_dev_speed)));
                 _syncing = false;
                 return;
             }
@@ -199,15 +227,23 @@ namespace Spindles {
                 continue;
             }
 
-            if (_sync_dev_speed == prev_sync_speed) {
+            // The same within a little: a reading that trembles must not wait for ever
+            const uint32_t moved = _sync_dev_speed > prev_sync_speed ? _sync_dev_speed - prev_sync_speed : prev_sync_speed - _sync_dev_speed;
+            if (prev_sync_speed != UNKNOWN_SPEED && moved <= uint32_t(_slop) / 4) {
                 if ((xTaskGetTickCount() - last_change_ticks) >= pdMS_TO_TICKS(3000)) {
-                    // A drive that has reported speeds before and now answers 0
-                    // has tripped: no cut with a spindle that stands still.
-                    if (dev_speed > _slop && _sync_dev_speed == 0 && VFD::VFDProtocol::has_turned()) {
+                    // Tripped, blocked, or still far too slow: no cut. It used to
+                    // go on when the drive had never reported a speed since the
+                    // power-on, so with a drive that was tripped from the start.
+                    if (dev_speed > _slop && _sync_dev_speed < dev_speed / 2) {
                         mc_critical(ExecAlarm::SpindleControl);
-                        log_error(name() << ": the drive answers, but the spindle does not turn - check the drive");
+                        log_error(name() << ": the drive reports " << int(uint64_t(_sync_dev_speed) * 100 / dev_speed)
+                                         << "% of the speed, no cut with that. Check the drive. One that cannot report its speed: get_rpm_cmd: with nothing behind it, and spinup_ms");
                         _syncing = false;
                         return;
+                    }
+                    if (dev_speed > _slop && _sync_dev_speed < minSpeedAllowed) {
+                        log_warn(name() << ": only " << int(uint64_t(_sync_dev_speed) * 100 / dev_speed)
+                                        << "% of the speed reached, going on. Check the drive's limits and the S value");
                     }
                     break;  // speed has not changed for 3 seconds; give up waiting
                 }
@@ -216,8 +252,7 @@ namespace Spindles {
                 prev_sync_speed   = _sync_dev_speed;
             }
         }
-        _last_override_value = sys.spindle_speed_ovr();
-        _current_speed       = speed;
+        _current_speed = speed;
         if (_debug > 1) {
             log_info("Synced speed to " << int(dev_speed));
         }
@@ -243,6 +278,10 @@ namespace Spindles {
         Spindle::validate();
 
         Assert(_uart != nullptr || _uart_num != -1, "VFD: missing UART configuration");
+    }
+
+    bool VFDSpindle::measuresSpeed() {
+        return detail_->use_speed_feedback();
     }
 
     void VFDSpindle::afterParse() {

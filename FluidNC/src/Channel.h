@@ -31,6 +31,8 @@
 #include <atomic>
 #include <queue>
 
+uint32_t protocol_reset_count();  // Protocol.cpp
+
 class Channel : public Stream {
 private:
     void pin_event(pinnum_t pinnum, bool active);
@@ -83,6 +85,7 @@ protected:
     bool                    _queue_at_line_start = true;   // last queued byte ended a line (or queue empty)
     bool                    _queue_discarding    = false;  // dropping the rest of an over-limit line
     bool                    _queue_overflow_logged = false;  // one debug line per overflow episode
+    std::atomic<uint32_t>   _resetsSeen { protocol_reset_count() };  // a new channel has no lines from before one
     size_t                  _queue_newlines        = 0;      // dpCREATOR: line ends in _queue (lines_received())
     bool                    _queue_lastCR          = false;  // the last byte queued was a CR (CR-LF is one line end)
     bool                    _pop_lastCR            = false;  // the last byte taken out was a CR
@@ -253,6 +256,10 @@ public:
     // flushRx() discards any characters that have already been received.  It is used
     // after a reset, so that anything already sent will not be processed.
     virtual void flushRx();
+    // dpCREATOR: a reset drops the lines that came before it and wait here. The
+    // next one used to run as soon as the reset had freed the way for it.
+    void     seeResets();
+    uint32_t resetsSeen() const { return _resetsSeen.load(); }
 
     // dpCREATOR: throw away this channel's input, realtime bytes included,
     // until it has been quiet for quiet_ms. For binary data that is not ours:
