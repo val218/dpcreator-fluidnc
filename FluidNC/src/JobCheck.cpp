@@ -11,8 +11,11 @@
 #include "Settings.h"        // coords[]: stored work offsets
 #include "Limit.h"           // limitsMinPosition / limitsMaxPosition: the work area
 #include "Machine/Axes.h"    // Axes::_numberAxis
+#include "Machine/MachineConfig.h"  // config
 #include "Machine/Axis.h"    // _softLimits
 #include "UartChannel.h"  // openLoop()
+#include "Automation.h"   // automation_has_mcode
+#include "Probe.h"
 #include "Machine/Homing.h"  // homed_since_boot()
 #include "State.h"           // state_is
 #include "DpcPosition.h"     // position trusted
@@ -95,6 +98,9 @@ namespace JobCheck {
         bool     spin_before_m6  = false;  // M3/M4 before any M6: the spindle active now
         std::string cant;  // why the travel cannot be checked (first reason)
         uint32_t    line = 0;
+        uint32_t    bad_line = 0;   // the first line with a code that the parser refuses
+        char        bad_code[16] = "";
+        int32_t     last_t = -1;    // the tool after the last M6
         uint32_t    long_line = 0;  // the first line whose code does not fit (LineKeep.h)
     };
     // ~700 bytes: in PSRAM, made on the first Prepare (internal RAM stays free).
@@ -198,6 +204,44 @@ namespace JobCheck {
         return true;
     }
 
+    // What gc_execute_line() takes; anything else ended the job in the cut with
+    // ALARM:17 (T-r3-044 d). tools/tool_change_test.py compares the two lists
+    // number by number. num: the number times 100
+    static bool code_known(char letter, int num, bool m6_before) {
+        const int n = num / 100, f = num % 100;
+        if (letter == 'G') {
+            switch (n) {
+                case 28: case 30: case 92: return f == 0 || f == 10;
+                case 38: return config->_probe->exists() && (f == 20 || f == 30 || f == 40 || f == 50 || f == 60 || f == 70 || f == 80 || f == 90);
+                case 43: return f == 10;
+                case 49: return true;
+                case 59: return f == 0 || f == 10 || f == 20 || f == 30;
+                case 91: return f == 0 || f == 10;
+                case 0: case 1: case 2: case 3: case 4: case 10: case 17: case 18: case 19: case 20: case 21: case 40: case 53: case 54:
+                case 55: case 56: case 57: case 58: case 61: case 80: case 90: case 93: case 94: return f == 0;
+                default: return false;
+            }
+        }
+        if (letter == 'M') {
+            if (n == 7 || n == 8) return f == 0 || f == 10;
+            if (f) return false;
+            if (n == 4) {
+                Spindles::Spindle* s = m6_before && _s.last_t >= 0 ? spindle_for_tool(uint32_t(_s.last_t)) : spindle;
+                return !s || s->is_reversable || s->isRateAdjusted();
+            }
+            if (n == 56) return config->_enableParkingOverrideControl;
+            if (n >= 100 && n <= 199) return automation_has_mcode(n);
+            return n <= 3 || n == 5 || n == 6 || n == 9 || n == 30 || (n >= 61 && n <= 68);
+        }
+        if (letter == 'H') return false;
+        static const char AXES[] = "ABCUVW";
+        if (strchr(AXES, letter)) {
+            static const int idx[] = { A_AXIS, B_AXIS, C_AXIS, U_AXIS, V_AXIS, W_AXIS };
+            return int(Machine::Axes::_numberAxis) > idx[strchr(AXES, letter) - AXES];
+        }
+        return true;
+    }
+
     static void process(char* ln) {
         ++_s.line;
         // Upper case, comments out.
@@ -238,7 +282,12 @@ namespace JobCheck {
             char L = *p++;
             if (!isalpha((unsigned char)L)) continue;
             float v;
+            const char* word = p - 1;
             if (!parse_num(p, v)) continue;
+            if (!_s.bad_line && !code_known(L, (int)lroundf(fabsf(v) * 100), _s.m6_seen)) {
+                _s.bad_line = _s.line;
+                snprintf(_s.bad_code, sizeof(_s.bad_code), "%.*s", (int)std::min<ptrdiff_t>(p - word, sizeof(_s.bad_code) - 1), word);
+            }
             switch (L) {
                 case 'G': {
                     int g = (int)lroundf(v * 10);
@@ -288,6 +337,7 @@ namespace JobCheck {
         // The tool change comes before the spindle start on the same line.
         if (m6) {
             _s.m6_seen = true;
+            _s.last_t  = _s.pend_t;
             if (_s.pend_t < 0) {
                 _s.m6_no_t = true;
             } else {
@@ -396,6 +446,8 @@ namespace JobCheck {
             r.check = "sd", r.text = "the SD card could not read the whole file";
         } else if (_s.long_line) {
             r.check = "line", r.text = "line " + std::to_string(_s.long_line) + " is too long";
+        } else if (_s.bad_line) {
+            r.check = "code", r.text = "line " + std::to_string(_s.bad_line) + " has " + _s.bad_code + ", which this controller does not know";
         } else if (!_s.cant.empty()) {
             r.check = "travel", r.text = "cannot be checked: " + _s.cant;
         } else if (r.moves == 0) {

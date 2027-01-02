@@ -4,6 +4,13 @@
 
 #pragma once
 
+#include "Types.h"  // AxisMask
+// Axes with soft limits that are neither homed nor set or trusted: only slow
+// jogs, probing, and moves up to BLIND_MOVE_MM
+AxisMask        jog_blind_axes();
+constexpr float BLIND_MOVE_MM   = 10.0f;
+constexpr float BLIND_JOG_SPEED = 1000.0f;  // mm/min
+
 #include "Error.h"
 #include "Planner.h"
 #include "GCode.h"

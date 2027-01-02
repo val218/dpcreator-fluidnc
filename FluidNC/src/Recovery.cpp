@@ -785,6 +785,7 @@ void recov_job_start(Channel* file, const std::string& path) {
     _r.unhomed  = (homing_axes() & ~Machine::Homing::homed_since_boot()) != 0;
     _r.setup    = setup_now();
     _startRestarts = protocol_restart_count();
+    gc_program_begin();
     _toolDirty     = false;
     _endTool       = -1;
     _startLosses   = _losses.load();
@@ -950,9 +951,14 @@ void recov_poll() {
                    !state_is(State::Critical)) {
             // Reached the end of the file and its last move ran out: finished.
             // A laser file without M5 / M30 left the beam on at full power with
-            // the machine standing still (T-r3-034 g). A router spindle stays as
-            // the file left it.
-            if (spindle && spindle->isRateAdjusted() && gc_state.modal.spindle != SpindleState::Disable) {
+            // the machine standing still (T-r3-034 g). The same for a router
+            // spindle, the coolant and the file's modes: the end of a job counts
+            // as M30 (T-r3-044 c). Not for macros (/.dpc/): M3 is what some do.
+            if (_r.path.find("/.dpc/") == std::string::npos && state_is(State::Idle)) {
+                if (gc_program_end()) {
+                    log_info("The file has no M2 / M30: ended as with M30");
+                }
+            } else if (spindle && spindle->isRateAdjusted() && gc_state.modal.spindle != SpindleState::Disable) {
                 spindle->stop();
                 gc_state.modal.spindle = SpindleState::Disable;
                 gc_ovr_changed();
@@ -1132,6 +1138,11 @@ void recov_axes_homed(uint32_t axes) {
         _posLost   = false;
         _clampLost = false;
     }
+}
+
+bool recov_cutting() {
+    Channel* jc = Job::channel();
+    return _r.st == St::Running && _file && (!jc || jc == _file) && _r.path.find("/.dpc/") == std::string::npos;
 }
 
 bool recov_pending() {

@@ -9,6 +9,8 @@
 #include "Stepper.h"        // st_prep_buffer, st_wake_up
 #include "Limit.h"          // constrainToSoftLimits()
 
+#include "DpcPosition.h"
+#include <algorithm>
 #include <atomic>
 #include "Settings.h"     // IntSetting
 #include "Channel.h"
@@ -17,6 +19,18 @@
 #include "System.h"       // state_is
 #include <cstring>  // strncasecmp
 #include <strings.h>
+
+AxisMask jog_blind_axes() {
+    const AxisMask lost = DpcPosition::lost_axes();
+    AxisMask       r    = 0;
+    for (axis_t axis = X_AXIS; lost && axis < Axes::_numberAxis; axis++) {
+        auto a = Axes::_axis[axis];
+        if (bitnum_is_true(lost, axis) && a->_softLimits && a->_homing) {
+            set_bitnum(r, axis);
+        }
+    }
+    return r;
+}
 
 // Sets up valid jog motion received from g-code parser, checks for soft-limits, and executes the jog.
 // cancelledInflight will be set to true if was not added to parser due to a cancelJog.
@@ -45,6 +59,13 @@ Error jog_execute(plan_line_data_t* pl_data, parser_block_t* gc_block, bool* can
         if (hard && came * d > 0) {
             log_error("Jog refused: " << Axes::axisName(axis) << " stands on its limit switch, jog the other way");
             return Error::TravelExceeded;
+        }
+    }
+
+    // No limit stops it where the position is not known: slowly
+    for (axis_t axis = X_AXIS; axis < Axes::_numberAxis; axis++) {
+        if (gc_block->values.xyz[axis] != gc_state.position[axis] && bitnum_is_true(jog_blind_axes(), axis)) {
+            pl_data->feed_rate = std::min(pl_data->feed_rate, BLIND_JOG_SPEED);
         }
     }
 

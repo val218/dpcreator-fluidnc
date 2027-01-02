@@ -52,6 +52,7 @@ bool protocol_sync_ok();
 // coolant may be switched on, by whatever asks for it.
 bool protocol_outputs_locked();
 bool protocol_estop_pressed();
+void protocol_pause_accessories();  // M0: spindle and coolant off in the hold that follows, Start brings them back
 bool protocol_kept_back();  // an IO16 did not take the last "on" of this task: says so
 bool protocol_estop_now();  // its level, also when no events are taken
 

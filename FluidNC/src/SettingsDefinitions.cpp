@@ -1,3 +1,4 @@
+#include "JobStops.h"
 #include "Jog.h"  // jog_make_settings()
 #include "PendantLink.h"  // pendant_make_settings()
 #include "Machine/MachineConfig.h"
@@ -129,6 +130,7 @@ void make_settings() {
     // the dpCREATOR IO expanders (see ExpanderMonitor.h). A change reports at once.
     MotionStats::make_settings();  // Stepping/SCurve
     jog_make_settings();           // dpCREATOR: Jog/KeepAlive
+    JobStops::make_settings();     // dpCREATOR: M0, Z lift
     pendant_make_settings();       // dpCREATOR: Pendant/Type
 
         report_expander = new EnumSetting("IO expander state in status report", EXTENDED, WG, NULL, "Report/Expander", 0, &onoffOptions);

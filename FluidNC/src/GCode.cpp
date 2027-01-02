@@ -5,6 +5,7 @@
 
 // RS274/NGC parser.
 
+#include "JobStops.h"
 #include "DpcPosition.h"  // dpCREATOR: G10 / G92 set the zero again
 #include "GCode.h"
 #include "Automation.h"
@@ -434,6 +435,62 @@ static int tool_by_hand(uint32_t tool) {
 // exported to internal functions in terms of (mm, mm/min) and absolute machine
 // coordinates, respectively.
 const char* gc_last_line = "";
+
+static bool _ended     = true;  // the program said M2 / M30
+static int  _startArea = 0;     // the operator's work area when it began
+
+void gc_program_begin() {
+    _ended     = false;
+    _startArea = ToolMemory::work_area();
+}
+
+static void program_end(bool in_job, int area) {
+    _ended = true;
+    // Upon program complete, only a subset of g-codes reset to certain defaults, according to
+    // LinuxCNC's program end descriptions and testing. Only modal groups [G-code 1,2,3,5,7,12]
+    // and [M-code 7,8,9] reset to [G1,G17,G90,G94,G40,G54,M5,M9,M48]. The remaining modal groups
+    // [G-code 4,6,8,10,13,14,15] and [M-code 4,5,6] and the modal words [F,S,T,H] do not reset.
+    gc_state.modal.motion       = Motion::Linear;
+    gc_state.modal.plane_select = Plane::XY;
+    gc_state.modal.distance     = Distance::Absolute;
+    gc_state.modal.feed_rate    = FeedRate::UnitsPerMin;
+    // gc_state.modal.cutter_comp = CutterComp::Disable; // Not supported.
+    // dpCREATOR: after a job, the work area the operator had selected
+    gc_state.modal.coord_select = in_job ? CoordIndex(int(CoordIndex::G54) + area) : CoordIndex::G54;
+    gc_state.modal.spindle      = SpindleState::Disable;
+    gc_state.modal.coolant      = {};
+    if (config->_enableParkingOverrideControl) {
+        if (config->_start->_deactivateParking) {
+            gc_state.modal.override = Override::Disabled;
+        } else {
+            gc_state.modal.override = Override::ParkingMotion;
+        }
+    }
+
+    // gc_state.modal.override = OVERRIDE_DISABLE; // Not supported.
+    if (RESTORE_OVERRIDES_AFTER_PROGRAM_END) {
+        sys.set_f_override(FeedOverride::Default);
+        sys.set_r_override(RapidOverride::Default);
+        sys.set_spindle_speed_ovr(SpindleSpeedOverride::Default);
+    }
+
+    // Execute coordinate change and spindle/coolant stop.
+    if (!state_is(State::CheckMode)) {
+        coords[gc_state.modal.coord_select]->get(gc_state.coord_system);
+        gc_wco_changed();  // Set to refresh immediately just in case something altered.
+        spindle->spinDown();
+        config->_coolant->off();
+        gc_ovr_changed();
+    }
+}
+
+bool gc_program_end() {
+    if (_ended) {
+        return false;
+    }
+    program_end(true, _startArea);  // the file's own area counts as the operator's by now
+    return true;
+}
 
 Error gc_execute_line(const char* input_line, Channel& channel) {
     gc_last_line = input_line;
@@ -873,8 +930,9 @@ Error gc_execute_line(const char* input_line, Channel& channel) {
                         mg_word_bit                 = ModalGroup::MM4;
                         break;
                     case 1:
-                        // M1 - Optional Stop not supported
-                        mg_word_bit = ModalGroup::MM4;
+                        // M1 - Optional Stop: as M0 while the switch is on
+                        gc_block.modal.program_flow = JobStops::m1() ? ProgramFlow::Paused : ProgramFlow::OptionalStop;
+                        mg_word_bit                 = ModalGroup::MM4;
                         break;
                     case 2:
                         // M2 - Stop
@@ -1861,6 +1919,27 @@ Error gc_execute_line(const char* input_line, Channel& channel) {
         // JogCancelled is not reported as a GCode error
         return status == Error::JogCancelled ? Error::Ok : status;
     }
+    // dpCREATOR: soft limits mean nothing while the position is not known, and a
+    // wrong line ran the whole travel into the end (T-r3-044 g). Jogs (slow) and
+    // probing go on, and the short retract behind a probe.
+    if (const AxisMask blind = state_is(State::CheckMode) ? 0 : jog_blind_axes()) {
+        const bool go_home = gc_block.non_modal_command == NonModal::GoHome0 || gc_block.non_modal_command == NonModal::GoHome1;
+        const bool moves   = axis_command == AxisCommand::MotionMode && axis_words && gc_block.modal.motion != Motion::None;
+        const bool probe   = moves && gc_block.modal.motion != Motion::Seek && gc_block.modal.motion != Motion::Linear &&
+                           gc_block.modal.motion != Motion::CwArc && gc_block.modal.motion != Motion::CcwArc;
+        const bool arc = moves && (gc_block.modal.motion == Motion::CwArc || gc_block.modal.motion == Motion::CcwArc);
+        for (axis_t axis = X_AXIS; (go_home || (moves && !probe)) && axis < n_axis; axis++) {
+            if (bitnum_is_false(blind, axis)) {
+                continue;
+            }
+            float d = go_home ? std::max(fabsf(coord_data[axis] - gc_state.position[axis]), fabsf(gc_block.values.xyz[axis] - gc_state.position[axis]))
+                              : fabsf(gc_block.values.xyz[axis] - gc_state.position[axis]);
+            if (d > BLIND_MOVE_MM || (arc && bitnum_is_true(axis_words, axis))) {
+                log_error("Move refused: the position of " << Axes::axisName(axis) << " is not known, its soft limits mean nothing. Home first");
+                return Error::PositionLost;
+            }
+        }
+    }
     // If in laser mode, setup laser power based on current and past parser conditions.
     if (spindle->isRateAdjusted()) {
         bool blockIsFeedrateMotion = (gc_block.modal.motion == Motion::Linear) || (gc_block.modal.motion == Motion::CwArc) ||
@@ -2339,14 +2418,16 @@ Error gc_execute_line(const char* input_line, Channel& channel) {
         case ProgramFlow::Running:
             break;
         case ProgramFlow::OptionalStop:
-            // TODO - to support M1 we would need some code to determine whether to stop
-            // Then either break or fall through to actually stop.
+            if (!state_is(State::CheckMode)) {
+                log_info("M1: not stopped, the optional stop is off");
+            }
             break;
         case ProgramFlow::Paused:
             if (!protocol_sync_ok()) {      // Sync and finish all remaining buffered motions before moving on.
                 return stopped();
             }
             if (!state_is(State::CheckMode)) {
+                protocol_pause_accessories();
                 protocol_send_event(&feedHoldEvent);
                 protocol_execute_realtime();  // Execute suspend.
             }
@@ -2361,42 +2442,7 @@ Error gc_execute_line(const char* input_line, Channel& channel) {
                 in_job = true;
                 jc->end();
             }
-            // Upon program complete, only a subset of g-codes reset to certain defaults, according to
-            // LinuxCNC's program end descriptions and testing. Only modal groups [G-code 1,2,3,5,7,12]
-            // and [M-code 7,8,9] reset to [G1,G17,G90,G94,G40,G54,M5,M9,M48]. The remaining modal groups
-            // [G-code 4,6,8,10,13,14,15] and [M-code 4,5,6] and the modal words [F,S,T,H] do not reset.
-            gc_state.modal.motion       = Motion::Linear;
-            gc_state.modal.plane_select = Plane::XY;
-            gc_state.modal.distance     = Distance::Absolute;
-            gc_state.modal.feed_rate    = FeedRate::UnitsPerMin;
-            // gc_state.modal.cutter_comp = CutterComp::Disable; // Not supported.
-            // dpCREATOR: after a job, the work area the operator had selected
-            gc_state.modal.coord_select = in_job ? CoordIndex(int(CoordIndex::G54) + ToolMemory::work_area()) : CoordIndex::G54;
-            gc_state.modal.spindle      = SpindleState::Disable;
-            gc_state.modal.coolant      = {};
-            if (config->_enableParkingOverrideControl) {
-                if (config->_start->_deactivateParking) {
-                    gc_state.modal.override = Override::Disabled;
-                } else {
-                    gc_state.modal.override = Override::ParkingMotion;
-                }
-            }
-
-            // gc_state.modal.override = OVERRIDE_DISABLE; // Not supported.
-            if (RESTORE_OVERRIDES_AFTER_PROGRAM_END) {
-                sys.set_f_override(FeedOverride::Default);
-                sys.set_r_override(RapidOverride::Default);
-                sys.set_spindle_speed_ovr(SpindleSpeedOverride::Default);
-            }
-
-            // Execute coordinate change and spindle/coolant stop.
-            if (!state_is(State::CheckMode)) {
-                coords[gc_state.modal.coord_select]->get(gc_state.coord_system);
-                gc_wco_changed();  // Set to refresh immediately just in case something altered.
-                spindle->spinDown();
-                config->_coolant->off();
-                gc_ovr_changed();
-            }
+            program_end(in_job, ToolMemory::work_area());
             report_feedback_message(Message::ProgramEnd);
             break;
     }

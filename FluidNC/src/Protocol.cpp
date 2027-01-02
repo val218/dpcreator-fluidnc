@@ -52,6 +52,7 @@
 #include <memory>   // std::unique_ptr
 #include "WdTrace.h"  // where the watched tasks are (task watchdog report)
 #include "SoftStop.h"  // soft_stop_poll()
+#include "JobStops.h"
 #include "UartChannel.h"             // watchExpanders(), setUpAgain()
 #include "Spindles/VFD/VFDProtocol.h"  // watch(), lost()
 
@@ -106,12 +107,33 @@ union SpindleStop {
 };
 
 static SpindleStop spindle_stop_ovr;
+static bool        coolant_paused = false;  // by M0: on again at Start
+
+void protocol_pause_accessories() {
+    if (!JobStops::m0_spindle() || !spindle || spindle->burns()) {
+        return;  // a laser: as before
+    }
+    if (gc_state.modal.spindle != SpindleState::Disable) {
+        spindle_stop_ovr.value        = 0;
+        spindle_stop_ovr.bit.initiate = true;
+    }
+    if (gc_state.modal.coolant.Flood || gc_state.modal.coolant.Mist) {
+        coolant_paused = true;
+        config->_coolant->off();
+    }
+    if (coolant_paused || spindle_stop_ovr.value) {
+        log_info("Stopped: spindle and coolant off, Start brings them back");
+    }
+    gc_ovr_changed();
+}
 
 void protocol_reset() {
     probing                = false;
     soft_limit             = false;
     rtSafetyDoor           = false;
     spindle_stop_ovr.value = 0;
+    coolant_paused         = false;
+    Lift::forget();
 }
 
 static int32_t idleEndTime = 0;
@@ -928,6 +950,8 @@ uint32_t                     protocol_stops() { return _stops.load(); }
 
 static void protocol_do_alarm(void* alarmVoid) {
     _stops++;
+    Lift::forget();
+    coolant_paused = false;
     lastAlarm = (ExecAlarm)((int)(intptr_t)alarmVoid);
     // Still moving: stop the steps. Most callers did; a Cycle Start that was
     // queued in front of this alarm can have started them again.
@@ -1282,13 +1306,13 @@ static void protocol_initiate_homing_cycle() {
 // rewind still on - Continue re-cuts to the hold point and resumes, Cancel
 // returns to it.
 static void protocol_door_resume() {
-    if (rewind_active()) {
+    if (rewind_active() || Lift::up()) {
         auto suspend             = sys.suspend();
         suspend.value            = 0;
         suspend.bit.holdComplete = true;
         sys.set_suspend(suspend);
         set_state(State::Hold);
-        log_info("Safety door closed. Rewind still on: Continue or Cancel it");
+        log_info((rewind_active() ? "Safety door closed. Rewind still on: Continue or Cancel it" : "Safety door closed. Start again lowers the tool and cuts on"));
         return;
     }
     set_state(State::Idle);
@@ -1367,9 +1391,12 @@ static void protocol_do_cycle_start() {
             // being released early.
             if (sys.suspend().bit.holdComplete ||
                 (plan_get_current_block() == nullptr && !sys.step_control.executeHold)) {
-                if (spindle_stop_ovr.value) {
+                if (spindle_stop_ovr.value || coolant_paused) {
                     spindle_stop_ovr.bit.restoreCycle = true;  // Set to restore in suspend routine and cycle start after.
+                } else if (Lift::up()) {
+                    Lift::ask_down();  // it sends this event again at the bottom
                 } else {
+                    Lift::forget();  // one asked for just now: too late
                     protocol_do_initiate_cycle();
                 }
             }
@@ -1585,6 +1612,16 @@ static void protocol_manage_spindle() {
                     }
                 }
             }
+            if (spindle_stop_ovr.bit.restoreCycle && coolant_paused) {
+                config->_coolant->set_state(gc_state.modal.coolant);
+                gc_ovr_changed();
+                if (protocol_kept_back()) {
+                    config->_coolant->stop();
+                    spindle_stop_ovr.value = 0;  // still held, its coolant still to come
+                    return;
+                }
+                coolant_paused = false;
+            }
             if (spindle_stop_ovr.bit.restoreCycle) {
                 protocol_send_event(&cycleStartEvent);  // Resume program.
             }
@@ -1671,7 +1708,8 @@ static void protocol_exec_rt_suspend() {
                         }
 
                         if (!sys.suspend().bit.restartRetract && state_is(State::SafetyDoor) && !sys.suspend().bit.safetyDoorAjar) {
-                            if (rewind_active()) {
+                            coolant_paused = false;
+                            if (rewind_active() || Lift::up()) {
                                 protocol_door_resume();  // rewound: back to Hold, not the job
                             } else {
                                 set_state(State::Idle);
@@ -1682,6 +1720,7 @@ static void protocol_exec_rt_suspend() {
                 }
             } else {
                 protocol_manage_spindle();
+                Lift::suspend_poll();
                 wd_mark(WD_PROTO, "hold: rewind_suspend_poll");
                 rewind_suspend_poll();  // handwheel rewind in Hold (system motions)
             }

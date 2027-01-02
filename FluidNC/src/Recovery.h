@@ -66,6 +66,7 @@ const char* recov_clamp_gate();   // "ok", "nohoming" (no homing switches), "unh
 // card, with or without "/sd" ("/jobs/door.nc"); a folder that holds it counts.
 bool recov_protects(const std::string& path);
 std::string recov_protected_file();  // "/sd/..." or empty (for $Files/Protected)
+bool recov_cutting();  // the job's own file is at work (or its last moves), not a macro or tool change in it
 bool recov_pending();  // an interrupted job is kept (or a job runs): DPC-UP updates wait (DpcUp/DpcUpdate.cpp)
 
 // Where the record is kept ($SST line [STEP:REC_STORE=...]).

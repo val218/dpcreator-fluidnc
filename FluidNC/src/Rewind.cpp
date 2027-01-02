@@ -2,6 +2,7 @@
 #include "Rewind.h"
 #include "RewindPath.h"
 #include "ZAdjust.h"
+#include "JobStops.h"
 #include "WdTrace.h"
 
 #include "Planner.h"
@@ -288,6 +289,7 @@ namespace {
 
     void start() {
         if (_active) { report(); return; }
+        if (Lift::up()) { report_err("the tool is lifted - Start lowers it and cuts on"); return; }
         if (!Job::active()) { report_err("no job running"); return; }
         if (!state_is(State::Hold) || !sys.suspend().bit.holdComplete) { report_err("wait until the machine stopped (Hold)"); return; }
         if (spindle->isRateAdjusted()) { report_err("not in laser mode"); return; }

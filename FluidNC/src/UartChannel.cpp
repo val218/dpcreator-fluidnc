@@ -12,6 +12,7 @@
 #include "Report.h"                 // report_realtime_status
 #include "ExpanderMonitor.h"
 #include "Pins/ChannelPinDetail.h"
+#include "JobStops.h"
 #include "Protocol.h"         // feedHoldEvent, send_alarm()
 #include "System.h"
 #include "Driver/watchdog.h"  // feed_watchdog()
@@ -444,12 +445,13 @@ static void stop_for_expander(uint32_t now) {
     if (_expanderAlarm) {
         return;
     }
-    const bool holding = state_is(State::Hold) && !sys.suspend().bit.holdComplete;
+    const bool holding = state_is(State::Hold) && (!sys.suspend().bit.holdComplete || Lift::busy());
     if (state_is(State::Cycle) || state_is(State::Jog) || holding) {
         if (!since) {
             since = now ? now : 1;
             if (!holding) {
                 protocol_send_event(state_is(State::Jog) ? &motionCancelEvent : &feedHoldEvent);
+                Lift::request(Lift::Why::Fault);
             }
         }
         if (now - since < 5000) {

@@ -27,6 +27,7 @@
 #include "Recovery.h"
 #include "Settings.h"
 #include "UartChannel.h"
+#include "JobStops.h"
 #include "SoftStop.h"
 #include "State.h"
 #include "System.h"
@@ -131,6 +132,7 @@ namespace {
         void hold(const std::string& text) override {
             log_warn("Automation: " << (text.empty() ? std::string("feed hold") : text));
             protocol_send_event(&feedHoldEvent);
+            Lift::request(Lift::Why::Fault);
         }
         bool     stopped() override { return sys.abort() || protocol_outputs_locked(); }
         bool     keepsOn(int n) override { return config->_userOutputs && n >= 0 && config->_userOutputs->keepsOn(n); }

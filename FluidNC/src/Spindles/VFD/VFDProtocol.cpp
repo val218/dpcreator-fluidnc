@@ -2,6 +2,7 @@
 
 #include "Spindles/VFDSpindle.h"
 #include "MotionControl.h"  // mc_critical
+#include "JobStops.h"
 #include "Protocol.h"       // feedHoldEvent
 #include "Modbus/ModbusBus.h"  // a bus shared with Modbus I/O modules
 
@@ -133,6 +134,7 @@ namespace Spindles {
                 log_error(active->name() << ": the drive does not answer, job held. Check the RS485 cable, then Resume or Stop");
                 held_at = now ? now : 1;
                 protocol_send_event(&feedHoldEvent);
+                Lift::request(Lift::Why::Fault);
                 return;
             }
             if (!up_to_speed || is >= want / 10) {
@@ -148,6 +150,7 @@ namespace Spindles {
                 log_error(active->name() << ": the spindle stands still while the job cuts, job held. Check the drive, then Resume or Stop");
                 held_at = now ? now : 1;
                 protocol_send_event(&feedHoldEvent);
+                Lift::request(Lift::Why::Drive);
                 protocol_send_event(&accessoryOverrideEvent, (void*)AccessoryOverride::SpindleStopOvr);
             }
         }

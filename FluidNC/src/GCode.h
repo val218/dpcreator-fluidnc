@@ -359,6 +359,9 @@ extern const char* gc_last_line;
 
 // Set g-code parser position. Input in steps.
 void gc_sync_position();
+// dpCREATOR: the end of a job file without M2 / M30. True: there was none.
+void gc_program_begin();
+bool gc_program_end();
 
 void gc_ngc_changed(CoordIndex coord);
 void gc_wco_changed();

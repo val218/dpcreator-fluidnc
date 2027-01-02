@@ -220,7 +220,8 @@ class M:
         l = self.seen(r"\[MSG:Prepared:(ready|nopendant|failed)", 15, n)
         if "failed" in l:
             return "\n".join(self.lines[n:])
-        self.cmd("$SD/Run=/" + f)
+        if "error:141" in self.cmd("$SD/Run=/" + f):  # refused; its reason was garbled (two tasks print at once on the PC)
+            return "\n".join(self.lines[n:])
         return "started"
 
     def finish(self, n, wait=40):
@@ -2590,7 +2591,7 @@ def t_io16_loop():
 def t_reset_off():
     """Ctrl-X: spindle, coolant and outputs off at once - while it cuts, in a jog, and right behind another alarm (the message's half second)"""
     files = {"long.nc": "G21 G90\nM3 S900\nM8\nM64 P2\n" + "G1 X100 F2400\nG1 X0\n" * 8 + "M30\n",
-             "bad.nc": "G21 G90\nM3 S900\nM8\nM64 P2\nG1 X20 F2400\nG999\nM30\n"}
+             "bad.nc": "G21 G90\nM3 S900\nM8\nM64 P2\nG1 X20 F2400\nG1 X30 X40\nM30\n"}
     m = M("rstoff", PWM + "  enable_pin: gpio.38\ncoolant:\n  flood_pin: gpio.39\nuser_outputs:\n  digital2_pin: gpio.35\n", files=files, start=False)
     os.makedirs(m.d + "/native_out")
     m.on()
@@ -2850,6 +2851,396 @@ def t_restore():
     m.send("~")
     time.sleep(7)
     check(m.state == "Run" and out() & 8 and abs(m.mpos[2] + 20) < 0.05, "closed, Start: cuts on at depth: %s %x Z%.2f" % (m.state, out(), m.mpos[2]))
+    m.done()
+
+
+def t_program():
+    """M0, M1, the end of a file, unknown codes, moves before homing (api 20, T-r3-044)"""
+    pins = "  enable_pin: gpio.38\n  off_on_alarm: true\ncoolant:\n  flood_pin: gpio.39\n"
+    files = {"m0.nc": "G21 G90\nM3 S900\nM8\nG1 X10 F2000\nM0\nG1 X40\nM30\n", "m0off.nc": "G21 G90\nG1 X10 F2000\nM0\nG1 X40\nM30\n",
+             "m1.nc": "G21 G90\nM3 S900\nG1 X10 F2000\nM1\nG1 X40\nM30\n", "end.nc": "G21 G90 G55\nG0 X0 Y0 Z0\nG91\nM3 S900\nM8\nG1 X5 F2000\nG1 X5\n",
+             "end30.nc": "G21 G90 G55\nG0 X0 Y0 Z0\nG91\nM3 S900\nG1 X5 F2000\nM30\n", "var.nc": "G21 G90\n#1=3\nG1 X#1 F900\nM30\n", ".dpc/macros/on.nc": "M3 S500\nG91 G1 X1 F900\nG90\n"}
+    bad = {"G81": "G81 X1 Y1 Z-1 R1 F100", "G43": "G43 H1", "M98": "M98 P10", "G41": "G41 D1", "M4": "M4 S100", "M110": "M110", "G64": "G64 P0.1", "A1": "G1 A1 F100", "G90.1": "G90.1"}
+    for k, v in bad.items():
+        files["bad%s.nc" % k.replace(".", "_")] = "G21 G90\nG1 X5 F900\n(G81 is fine here)\n%s\nG1 X10\nM30\n" % v
+
+    def go(name, **k):
+        m = M(name, PWM + pins, files={}, start=False, **k)
+        os.makedirs(m.d + "/native_sd/.dpc/macros", exist_ok=True)
+        for n, t in files.items():
+            open(m.d + "/native_sd/" + n, "w").write(t)
+        os.makedirs(m.d + "/native_out")
+        m.on()
+        m.cmd("G10 L2 P1 X0 Y0 Z0")
+        return m
+
+    def on():
+        return ("S" if os.path.exists(m.d + "/native_out/38") else "") + ("C" if os.path.exists(m.d + "/native_out/39") else "")
+    m = go("program")
+    check("api=20" in m.cmd("$BID"), "api 20")
+    m.start("m0.nc")
+    m.wait_state("Hold", 8)
+    time.sleep(0.6)
+    o, x = on(), m.mpos[0]
+    check(o == "" and abs(x - 10) < 0.02 and m.state == "Hold", "M0: spindle and coolant off: %r X%.1f" % (o, x))
+    m.send("~")
+    m.wait_state("Run", 4)
+    check(on() == "SC", "M0, Start: both on again before the cut: %r" % on())
+    check(m.idle(8) and abs(m.mpos[0] - 40) < 0.02 and on() == "", "and the job runs to its end")
+    m.start("m0.nc")
+    m.wait_state("Hold", 8)
+    time.sleep(0.5)
+    m.send("\x9e")
+    time.sleep(0.5)
+    check(on() == "S", "M0: the spindle by hand with the override: %r" % on())
+    m.send("~")
+    m.wait_state("Run", 4)
+    check(on() == "SC", "then Start: coolant too: %r" % on())
+    m.idle(8)
+    m.start("m0off.nc")
+    m.wait_state("Hold", 8)
+    time.sleep(0.4)
+    m.send("~")
+    m.wait_state("Run", 4)
+    check(on() == "", "M0 with nothing on: nothing goes on: %r" % on())
+    m.idle(8)
+    m.start("m0.nc")
+    m.wait_state("Hold", 8)
+    time.sleep(0.4)
+    m.send("\x18")
+    time.sleep(1.5)
+    m.cmd("G0 X0")
+    m.idle(5)
+    check(on() == "", "M0, then reset: nothing comes back with the next move: %r" % on())
+    m.cmd("$M0/Spindle=OFF")
+    m.start("m0.nc")
+    m.wait_state("Hold", 8)
+    time.sleep(0.5)
+    check(on() == "SC", "$M0/Spindle=OFF: as before: %r" % on())
+    m.send("~")
+    m.idle(8)
+    m.cmd("$M0/Spindle=ON")
+    n = len(m.lines)
+    m.start("m1.nc")
+    ok = m.finish(n)
+    check(ok and m.seen("M1: not stopped", 0, n) != "", "M1, switch off: not stopped, and says so")
+    check("[MSG:M1:off]" in m.cmd("$Job/M1") and "[MSG:M1:on]" in m.cmd("$Job/M1=1"), "the switch answers")
+    m.cmd("G0 X0")
+    m.idle(5)
+    m.start("m1.nc")
+    ok = m.wait_state("Hold", 8)
+    time.sleep(0.6)
+    check(ok and abs(m.mpos[0] - 10) < 0.02 and on() == "", "M1, switch on: stops like M0: %r" % on())
+    m.send("~")
+    check(m.idle(8) and abs(m.mpos[0] - 40) < 0.02, "and goes on")
+    m.cmd("$Job/M1=0")
+    m.cmd("G90 G0 X0")
+    for f in ("end.nc", "end30.nc"):
+        m.cmd("G54 G90")
+        m.idle(5)
+        n = len(m.lines)
+        r = m.start(f)
+        ran = m.wait_state("Run", 5)
+        m.idle(8)
+        time.sleep(0.5)
+        g = m.g()
+        check(ran and on() == "" and "G54" in g and "G90" in g and "M5" in g and "M9" in g, "%s: off, G54 G90 M5 M9: %r %s" % (f, on(), g))
+        check((m.seen("no M2 / M30", 2, n) != "") == (f == "end.nc"), "%s: says it when it was missing" % f)
+    m.cmd("$SD/Run=/.dpc/macros/on.nc")
+    time.sleep(1.5)
+    check(on() == "S" and "M3" in m.g(), "a macro leaves the spindle as it says: %r" % on())
+    m.cmd("M5")
+    for k in bad:
+        r = m.start("bad%s.nc" % k.replace(".", "_"))
+        if r != "started" and ":code:" not in r:  # not readable: once more
+            r = m.start("bad%s.nc" % k.replace(".", "_"))
+        check(":code:line 4 has " + k in r, "%s: refused at Prepare: %s" % (k, r[-130:]))
+    check(":code:" not in m.start("var.nc"), "a file with variables: no code named")
+    m.done()
+
+    # the list in Prepare against the parser itself
+    m = go("codes")
+    for l, top_ in (("G", 100), ("M", 125)):
+        wrong = []
+        lst = []
+        for n in range(top_):
+            for d in ("", ".1", ".2", ".3", ".4", ".5", ".6", ".7", ".8", ".9") if l == "G" or n in (7, 8, 3) else ("",):
+                lst.append("%s%d%s" % (l, n, d))
+        m.cmd("$C")
+        for c in lst:
+            if c in ("M2", "M30", "M0", "M1", "M6", "M61", "M66"):
+                continue
+            r = m.cmd(c + (" X1" if c in ("G0", "G1") else ""))
+            refused = re.search(r"error:(20|23)\b", r) is not None  # unsupported, not an integer
+            open(m.d + "/native_sd/one.nc", "w").write("G21\n" + c + "\nG1 X1 F900\nM30\n")
+            n0 = len(m.lines)
+            m.cmd("$Job/Prepare=/one.nc", 6)
+            p = m.seen(r"\[MSG:(PrepareFail|Prepared:(ready|nopendant))", 6, n0)
+            time.sleep(0.03)
+            if (":code:" in p) != refused:  # garbled text on the PC: once more
+                n0 = len(m.lines)
+                m.cmd("$Job/Prepare=/one.nc", 6)
+                p = m.seen(r"\[MSG:(PrepareFail|Prepared:(ready|nopendant))", 6, n0)
+                time.sleep(0.03)
+            if (":code:" in p) != refused:
+                wrong.append((c, r[-40:], p[-60:]))
+        m.cmd("$C")
+        check(not wrong, "%s codes: %d tried, Prepare and the parser agree: %s" % (l, len(lst), wrong[:6]))
+    m.done()
+
+    m = go("blind", home=True)
+    f = m.d + "/native_localfs/config.yaml"
+    m.cut()
+    t = open(f).read().replace("max_travel_mm", "soft_limits: true\n    max_travel_mm") if "soft_limits" not in open(f).read() else open(f).read()
+    open(f, "w").write(t)
+    m.home = False
+    m.on(trust=False)
+    m.cmd("$X")
+    for c in ("G90 G1 Z-30 F900", "G0 Z-30", "G91 G0 Z-30", "G53 G0 Z-50"):
+        r = m.cmd(c)
+        check("error:140" in r and "not known" in r, "not homed: %s refused: %s" % (c, r[:90]))
+    m.cmd("G90")
+    check("ok" in m.cmd("G91 G0 Z-5") and m.idle(5) and abs(m.mpos[2] + 5) < 0.02, "a short move goes on: Z%.1f" % m.mpos[2])
+    m.cmd("G90")
+    r = m.cmd("G0 X-20")
+    check("ok" in r and m.idle(5), "an axis without homing goes on: " + r)
+    t = time.time()
+    m.cmd("$J=G91 G21 Z-20 F6000")
+    time.sleep(0.2)
+    m.idle(8)
+    dt = time.time() - t
+    check(abs(m.mpos[2] + 25) < 0.05 and dt > 1.1, "a jog goes, slowly: %.1f s, Z%.1f" % (dt, m.mpos[2]))
+    r = m.cmd("G28")
+    check("error:140" in r, "G28 from there refused: " + r[:60])
+    m.home = True
+    m.cmd("$H", 25)
+    m.idle(20)
+    check("ok" in m.cmd("G90 G0 Z-30") and m.idle(8), "homed: everything as before")
+    t = time.time()
+    m.cmd("$J=G91 G21 Z-20 F6000")
+    time.sleep(0.2)
+    m.idle(8)
+    check(time.time() - t < dt - 0.2, "and the jog at full speed: %.1f s" % (time.time() - t))
+    m.done()
+
+
+def t_lift():
+    """Z goes up out of the cut at a Stop and at faults, before the spindle goes off; never at the E-stop, a limit, Ctrl-X (T-r3-045)"""
+    cut = "G21 G90\nG0 X0 Y0\nG0 Z-20\nM3 S900\n" + "G1 X100 F2000\nG1 X0\n" * 6 + "M5\nM30\n"
+    files = {"cut.nc": cut, "arc.nc": "G21 G90\nG0 Z-20\nM3 S900\nG1 X0 Y0 F1500\n" + "G2 X0 Y0 I20 J0\n" * 6 + "M30\n",
+             "err.nc": "G21 G90\nG0 Z-20\nM3 S900\nG1 X30 F2000\nG1 X40 X50\nG1 X90\nM30\n", "top.nc": "G21 G90\nG0 Z-3\nM3 S900\n" + "G1 X100 F2000\nG1 X0\n" * 4 + "M30\n"}
+    auto = """{"version":1,"rules":[{"name":"Vacuum","type":"input","input":{"user":0},"edge":"rise","actions":[{"do":"hold","text":"Vacuum lost"}]}]}"""
+
+    def go(name, sp=None, home=True, extra=""):
+        m = M(name, (sp or PWM + "  enable_pin: gpio.38\n") + "control:\n  estop_pin: gpio.15\n  safety_door_pin: gpio.16\n" + extra, home=home, files=files, start=False)
+        os.makedirs(m.d + "/native_out")
+        for g in (15, 16, 17):
+            m.pin(g, False)
+        m.on()
+        m.cmd("G10 L2 P1 X0 Y0 Z0")
+        return m
+
+    def spin():
+        return os.path.exists(m.d + "/native_out/38")
+
+    def cutting(f="cut.nc"):
+        r = m.start(f)
+        m.wait_state("Run", 6)
+        for _ in range(100):
+            if abs(m.mpos[2] + (3 if f == "top.nc" else 20)) < 0.05 and m.mpos[0] > 8:
+                return True
+            time.sleep(0.05)
+        print("     not cutting", r[-200:], m.state, m.mpos)
+        return False
+
+    def watch(t=3.0):
+        """Z and the spindle from now on: how high it went with the spindle on, where it ended"""
+        z0, hi, t0 = m.mpos[2], -99, time.time()
+        while time.time() - t0 < t:
+            if spin():
+                hi = max(hi, m.mpos[2])
+            time.sleep(0.01)
+        return hi, m.mpos[2]
+
+    def clear():
+        m.pin(15, False)
+        m.pin(16, False)
+        m.send("\x18")
+        time.sleep(1.5)
+        m.cmd("$X")
+        if m.home and "Z" in m.cmd("$DPC/Position"):
+            m.cmd("$H", 25)
+        for c in ("$DPC/Position/Trust", "$Job/Discard", "G90", "G0 Z-1", "G0 X0 Y0"):
+            m.cmd(c)
+        m.idle(15)
+    m = go("lift")
+    for f in ("cut.nc", "arc.nc"):
+        cutting(f)
+        n = len(m.lines)
+        m.send("\x8b")
+        hi, z = watch()
+        check(abs(z + 15) < 0.05 and hi > -15.3 and not spin() and m.state == "Idle" and not m.seen("ALARM|PosLost", 0, n),
+              "%s, Stop: up 5 mm with the spindle on, then off: Z%.2f (%.2f) %s" % (f, z, hi, m.state))
+        r = m.cmd("$Job/Recovery")
+        check("stopped" in "".join(m.lines[n:]) + r, "its record is kept")
+        if f == "cut.nc":
+            n = len(m.lines)
+            m.cmd("$Job/Resume=%s" % re.search(r"interrupted:(\d+)", "".join(m.lines[-40:]) + r).group(1))
+            low = 0
+            for _ in range(300):
+                time.sleep(0.05)
+                low = min(low, m.mpos[2])
+                if m.state == "Run" and low < -19.9 and m.mpos[0] > 5:
+                    break
+            check(low < -19.9 and spin(), "Resume goes back down to the cut: Z%.2f %s %s" % (low, m.state, [l for l in m.lines[n:] if l[:1] != "<"][-6:]))
+            m.send("\x8b")
+            time.sleep(3)
+        clear()
+    cutting()
+    m.send("!")
+    m.wait_state("Hold", 4)
+    time.sleep(0.8)
+    z = m.mpos[2]
+    m.send("\x8b")
+    hi, z2 = watch()
+    check(abs(z + 20) < 0.05 and abs(z2 + 15) < 0.05, "a Hold by hand does not lift (Z%.1f), a Stop in it does (Z%.1f)" % (z, z2))
+    clear()
+    for what, act in (("Ctrl-X", lambda: m.send("\x18")), ("E-stop", lambda: m.pin(15, True))):
+        cutting()
+        act()
+        time.sleep(0.1)
+        hi, z = watch(1.5)
+        check(abs(z + 20) < 0.05 and not spin(), "%s: nothing moves: Z%.2f" % (what, z))
+        clear()
+        cutting()
+        m.cmd("")
+        m.send("\x8b")
+        for _ in range(300):
+            if m.mpos[2] > -18.5:
+                break
+            time.sleep(0.005)
+        act()
+        time.sleep(0.25)
+        z = m.mpos[2]
+        time.sleep(0.8)
+        check(-19 < z < -15.1 and abs(m.mpos[2] - z) < 0.02 and not spin() and m.seen("PosLost", 1), "%s in the lift: stands at once, off: Z%.2f" % (what, z))
+        clear()
+    cutting("top.nc")
+    m.send("\x8b")
+    hi, z = watch()
+    check(-3 <= z <= 0.01 and m.state == "Idle", "near the top: only up to the end of its travel: Z%.2f %s" % (z, m.state))
+    clear()
+    cutting("err.nc")
+    n = len(m.lines)
+    hi, z = watch(3.5)
+    check(abs(m.mpos[0] - 30) < 0.05 and abs(z + 15) < 0.05 and hi > -15.3 and m.seen("ALARM:17", 1, n) and not m.seen("PosLost:X", 0, n), "a wrong line: the moves before it, up, then ALARM:17: X%.1f Z%.2f" % (m.mpos[0], z))
+    clear()
+    m.cmd("$Lift/Stop=0")
+    cutting()
+    m.send("\x8b")
+    hi, z = watch(2)
+    check(abs(z + 20) < 0.05 and m.state == "Idle", "$Lift/Stop=0: no lift: Z%.2f" % z)
+    m.cmd("$Lift/Stop=12")
+    clear()
+    cutting()
+    m.send("\x8b")
+    hi, z = watch()
+    check(abs(z + 8) < 0.05, "$Lift/Stop=12: Z%.2f" % z)
+    clear()
+    n = len(m.lines)
+    m.cmd("G0 Z-10")
+    m.send("G1 X60 F1200\n")
+    time.sleep(1)
+    m.send("\x8b")
+    time.sleep(2)
+    check(abs(m.mpos[2] + 10) < 0.05, "a move that is no job: no lift: Z%.2f" % m.mpos[2])
+    m.done()
+
+    # a rule holds the job: up, and Start goes down again first
+    m = go("lift_rule", extra="user_inputs:\n  digital0_pin: gpio.17\n")
+    m.cut()
+    open(m.d + "/native_localfs/automation.json", "w").write(auto)
+    m.on()
+    for door in (False, True):
+        cutting()
+        n = len(m.lines)
+        m.pin(17, True)
+        hi, z = watch(2.5)
+        x = m.mpos[0]
+        check(m.state == "Hold" and abs(z + 15) < 0.05 and spin() and m.seen("Lift:up", 0, n), "vacuum lost: held, up, the spindle turns on: Z%.2f %s %s" % (z, m.state, [l for l in m.lines[n:] if "utom" in l][:2]))
+        m.pin(17, False)
+        r = m.cmd("$Rewind/Start")
+        time.sleep(0.3)
+        check(m.seen("RewindErr:the tool is lifted", 1, n) != "", "no rewind while it is up")
+        if door:
+            m.pin(16, True)
+            time.sleep(1)
+            o = spin()
+            m.pin(16, False)
+            time.sleep(0.5)
+            m.send("~")
+            time.sleep(1.5)
+            check(not o and m.state == "Hold" and abs(m.mpos[2] + 15) < 0.05, "the door in between: back to Hold, still up: %s Z%.2f" % (m.state, m.mpos[2]))
+        m.send("~")
+        bad = 0
+        for _ in range(60):
+            time.sleep(0.03)
+            if abs(m.mpos[0] - x) > 0.05 and m.mpos[2] > -19.9:
+                bad += 1
+        check(m.state == "Run" and not bad and abs(m.mpos[2] + 20) < 0.05 and spin(), "Start: down first, then the cut: %s Z%.2f %d" % (m.state, m.mpos[2], bad))
+        m.send("\x8b")
+        time.sleep(3)
+        clear()
+    m.done()
+
+    m = go("lift_laser", sp="Laser:\n  output_pin: gpio.21\n  enable_pin: gpio.38\n  tool_num: 0\n")
+    cutting()
+    m.send("\x8b")
+    time.sleep(2)
+    check(abs(m.mpos[2] + 20) < 0.05 and m.state == "Idle", "a laser does not lift: Z%.2f" % m.mpos[2])
+    m.done()
+
+    m = go("lift_nohome", home=False)
+    cutting()
+    n = len(m.lines)
+    m.send("\x8b")
+    hi, z = watch()
+    check(abs(z + 15) < 0.05 and not m.seen("PosLost", 0, n), "without homing: up too: Z%.2f" % z)
+    m.done()
+
+    # the IO16 goes silent: up, and only then the alarm, with the position
+    m = M("lift_io16", PWM + "  enable_pin: gpio.38\nuser_outputs:\n  digital0_pin: uart_channel1.17\n", home=True, files=files, start=False, extra=IO16)
+    os.makedirs(m.d + "/native_out")
+    sim = io16(m.d, "--id", "dpCREATOR IO16 v1.4.0")
+    m.on()
+    time.sleep(2)
+    cutting()
+    n = len(m.lines)
+    open(m.d + "/io16_cmd", "w").write("silent 1")
+    a = m.seen("ALARM:16", 8, n)
+    time.sleep(0.5)
+    check(a != "" and abs(m.mpos[2] + 15) < 0.05 and not m.seen("PosLost:[XYZ]", 0, n), "IO16 silent: up, then ALARM:16, position kept: Z%.2f" % m.mpos[2])
+    sim.kill()
+    m.done()
+
+    m, hy = safe_machine("lift_drive", True, {"a.nc": cut.replace("S900", "S12000")})
+    m.start("a.nc")
+    m.wait_state("Run", 8)
+    time.sleep(6)
+    z0 = m.mpos[2]
+    hy.running = False
+    ok = m.wait_state("Hold", 15)
+    time.sleep(3)
+    z = m.mpos[2]
+    check(ok and abs(z - z0 - 5) < 0.05, "the drive tripped: held and up: Z%.2f -> %.2f" % (z0, z))
+    x = m.mpos[0]
+    m.send("~")
+    bad = 0
+    for _ in range(160):
+        time.sleep(0.05)
+        if m.mpos[2] < z - 0.1 and hy.rpm < 10000:
+            bad += 1
+    check(not bad and m.state == "Run" and abs(m.mpos[2] - z0) < 0.05, "Start: the spindle first, then down, then the cut: %s Z%.2f %d" % (m.state, m.mpos[2], bad))
     m.done()
 
 
