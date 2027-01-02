@@ -272,7 +272,7 @@ jobs:
           echo "$SHORT $(git log -1 --format=%s)" > out/version.txt
           gh release delete sd-absent-test -y --cleanup-tag || true
           gh release create sd-absent-test out/* --prerelease --target "$GITHUB_SHA" \
-            --title "TEST sd-absent ($SHORT) - not for customers" \
+            --title "BETA - TEST sd-absent ($SHORT) - not for customers" \
             --notes "Test build of branch sd-absent: SPI bus interrupt on core 0, SD card fixes. R3: r3-16m-firmware.bin.sig in the WebUI's System update (keeps config.yaml)."
 
       - name: TEMP publish test build "ram-web-test"
@@ -284,7 +284,7 @@ jobs:
           echo "$SHORT $(git log -1 --format=%s)" > out/version.txt
           gh release delete ram-web-test -y --cleanup-tag || true
           gh release create ram-web-test out/* --prerelease --target "$GITHUB_SHA" \
-            --title "TEST ram-web ($SHORT) - not for customers" \
+            --title "BETA - TEST ram-web ($SHORT) - not for customers" \
             --notes "Test build of branch ram-web: the web server's allocations in PSRAM, fragmentation in \$Heap/Show. R3: r3-16m-firmware.bin.sig in the WebUI's System update (keeps config.yaml), or r3-16m-firmware.bin at 0x10000."
 
       - name: TEMP publish test build "spindle-isr-test"
@@ -296,7 +296,7 @@ jobs:
           echo "$SHORT $(git log -1 --format=%s)" > out/version.txt
           gh release delete spindle-isr-test -y --cleanup-tag || true
           gh release create spindle-isr-test out/* --prerelease --target "$GITHUB_SHA" \
-            --title "TEST spindle-isr ($SHORT) - not for customers" \
+            --title "BETA - TEST spindle-isr ($SHORT) - not for customers" \
             --notes "Test build of branch spindle-isr: ram-web (web allocations in PSRAM) plus the step ISR driving the spindle through one pointer. R3: r3-16m-firmware.bin at 0x10000 over USB (keeps config.yaml and settings)."
 
       - name: TEMP publish test build "jobwait-test"
@@ -308,7 +308,7 @@ jobs:
           echo "$SHORT $(git log -1 --format=%s)" > out/version.txt
           gh release delete jobwait-test -y --cleanup-tag || true
           gh release create jobwait-test out/* --prerelease --target "$GITHUB_SHA" \
-            --title "TEST jobwait-progress ($SHORT) - not for customers" \
+            --title "BETA - TEST jobwait-progress ($SHORT) - not for customers" \
             --notes "Test build of branch jobwait-progress: spindle-isr plus JobWait waiting only while the preview moves, 60 s at most, with the reason for every start. R3: r3-16m-firmware.bin at 0x10000 over USB (keeps config.yaml and settings)."
 
       - name: TEMP publish test build "sd-lowram-test"
@@ -320,7 +320,7 @@ jobs:
           echo "$SHORT $(git log -1 --format=%s)" > out/version.txt
           gh release delete sd-lowram-test -y --cleanup-tag || true
           gh release create sd-lowram-test out/* --prerelease --target "$GITHUB_SHA" \
-            --title "TEST sd-lowram ($SHORT) - not for customers" \
+            --title "BETA - TEST sd-lowram ($SHORT) - not for customers" \
             --notes "Test build of branch sd-lowram: jobwait-progress plus an SD mount that failed for lack of internal RAM no longer marks the card missing. R3: r3-16m-firmware.bin at 0x10000 over USB (keeps config.yaml and settings)."
 
       - name: TEMP publish test build "rc1-ram-test"
@@ -333,7 +333,7 @@ jobs:
           echo "$SHORT $(git log -1 --format=%s)" > out/version.txt
           gh release delete rc1-ram-test -y --cleanup-tag || true
           gh release create rc1-ram-test out/* --prerelease --target "$GITHUB_SHA" \
-            --title "TEST R3.1 RC1 ($SHORT) - not for customers" \
+            --title "BETA - TEST R3.1 RC1 ($SHORT) - not for customers" \
             --notes "R3.1 release candidate 1 (dpCORE R3.1-rc1): ~36 KB internal RAM freed, at most 10 web connections, Prepare with all checks and the operator's Run (no automatic start), pinned libraries, dpc.local / dpCORE names. R3: r3-16m-firmware.bin at 0x10000 over USB."
 
       - name: TEMP publish test build "rc1-next-test"
@@ -345,7 +345,7 @@ jobs:
           echo "$SHORT $(git log -1 --format=%s)" > out/version.txt
           gh release delete rc1-next-test -y --cleanup-tag || true
           gh release create rc1-next-test out/* --prerelease --target "$GITHUB_SHA" \
-            --title "TEST R3.1 RC1 next after the soak ($SHORT) - not for customers" \
+            --title "BETA - TEST R3.1 RC1 next after the soak ($SHORT) - not for customers" \
             --notes "After the 20 Dec soak build (769b106): SD card probed before the driver (a hung card fails in about 1 s, never freezes the R3), pendant link black box (\$Pendant/Log). R3: r3-16m-firmware.bin at 0x10000 over USB."
 
       - name: TEMP publish test build "mpg-state-test"
@@ -357,7 +357,7 @@ jobs:
           echo "$SHORT $(git log -1 --format=%s)" > out/version.txt
           gh release delete mpg-state-test -y --cleanup-tag || true
           gh release create mpg-state-test out/* --prerelease --target "$GITHUB_SHA" \
-            --title "TEST R3 mpg-state ($SHORT, api 16) - not for customers" \
+            --title "BETA - TEST R3 mpg-state ($SHORT, api 16) - not for customers" \
             --notes "The soaked r3-files e71028f plus: wireless pendant receiver on UART1, Pendant/Type setting, no ESP-NOW (Wi-Fi unchanged). Flash the SmartTabUI 1.0.1 (pendant-wired-test) first. R3: r3-16m-firmware.bin at 0x10000 over USB (keeps config.yaml and settings)."
 
       - name: TEMP publish test build "signed-updates-test"
@@ -383,8 +383,8 @@ jobs:
             return 1
           }
           create signed-updates-test out/* --prerelease --target "$GITHUB_SHA" \
-            --title "TEST R3 signed-updates, no Wi-Fi ($SHORT, api 19) - not for customers" \
-            --notes "No Wi-Fi, ESP-NOW or Bluetooth in this firmware (T-r3-029, proof in no-radio-check.txt): a controller that used Wi-Fi must be connected with a network cable after this update. Without a usable ethernet: section in config.yaml the network starts on the board's own pins. mpg-state 866cce35 plus T-r3-025: network updates only in the DPC-UP/1 signature form, older versions refused (exception over USB: \$DPC/Service/AllowDowngrade), the R3 reports its version as 4.1.1-dpc.N. R3: r3-16m-firmware.bin at 0x10000 over USB (keeps config.yaml and settings)."
+            --title "BETA - TEST R3 signed-updates, no Wi-Fi ($SHORT, api 20) - not for customers" \
+            --notes "BETA, for testing only. No Wi-Fi, ESP-NOW or Bluetooth in this firmware (T-r3-029, proof in no-radio-check.txt): a controller that used Wi-Fi must be connected with a network cable after this update. Without a usable ethernet: section in config.yaml the network starts on the board's own pins. mpg-state 866cce35 plus T-r3-025: network updates only in the DPC-UP/1 signature form, older versions refused (exception over USB: \$DPC/Service/AllowDowngrade), the R3 reports its version as 4.1.1-dpc.N. R3: r3-16m-firmware.bin at 0x10000 over USB (keeps config.yaml and settings)."
 
       - name: TEMP publish test build "r3-files-test"
         if: github.ref == 'refs/heads/r3-files' && hashFiles('.github/backtrace.txt') == ''
@@ -395,7 +395,7 @@ jobs:
           echo "$SHORT $(git log -1 --format=%s)" > out/version.txt
           gh release delete r3-files-test -y --cleanup-tag || true
           gh release create r3-files-test out/* --prerelease --target "$GITHUB_SHA" \
-            --title "TEST R3 integration r3-files ($SHORT, api 15) - not for customers" \
+            --title "BETA - TEST R3 integration r3-files ($SHORT, api 15) - not for customers" \
             --notes "Soaked rc1-next (8b9bbff) plus: SD tool list, protected recovery file + job log, clamps/offcuts, PC-built previews, hostname fallback dpc, IO16 master/slave + hold + report gaps. R3: r3-16m-firmware.bin at 0x10000 over USB (keeps config.yaml and settings)."
 
       - name: Publish as release "w5500-latest"
