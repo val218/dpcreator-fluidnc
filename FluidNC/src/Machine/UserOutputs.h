@@ -4,6 +4,8 @@
 
 #pragma once
 
+#include <atomic>
+
 #include "Configuration/Configurable.h"
 #include <string>
 #include "GCode.h"  // MaxUserDigitalPin MaxUserAnalogPin
@@ -25,6 +27,7 @@ namespace Machine {
         // At an E-stop and a reset. Not the keep_on outputs, unless they are on an
         // I/O expander that was lost: it has switched them off already.
         void all_off(bool expander_lost = false);
+        std::atomic<uint32_t> _allOffs { 0 };  // how often
         bool keepsOn(size_t io_num) const;
         void check_keep_on();
         int  keptOn() const;  // a keep_on output that is on now, -1: none

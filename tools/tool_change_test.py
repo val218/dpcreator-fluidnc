@@ -2208,7 +2208,7 @@ def t_io16_watch():
         ok = m.seen("is set up again", 5, n)
         time.sleep(1)
         m.cmd("$X")
-        check(h and a != "" and ok != "" and m.idle(4), ident + ": restarted while cutting: held, locked, set up again by a reset: " + m.state)
+        check(h and a != "" and ok != "" and m.idle(4), ident + ": restarted while cutting: held, locked, set up again by a reset: %s %s %s %s" % (h, a[:20], ok[:40], m.state))
         p = line()
         m.cmd("M64 P0")
         time.sleep(0.5)
@@ -2633,6 +2633,223 @@ def t_reset_off():
     time.sleep(0.3)
     on, dt = off()
     check(on >= 1 and dt < 0.15, "reset in a jog: %d on, all off after %.3f s" % (on, dt))
+    m.done()
+
+
+def t_restore():
+    """Nothing cuts on with the spindle standing, and the spindle never starts by itself: Hold, spindle stop, door, overrides, rewind, IO16 loop open (T-r3-043)"""
+    import signal
+    park = "parking:\n  enable: true\n  axis: z\n  target_mpos_mm: -2\n  rate_mm_per_min: 300\n  pullout_distance_mm: 3\n  pullout_rate_mm_per_min: 600\n"
+    auto = """{"version":1,"rules":[{"name":"Light","type":"follow","when":"idle","out":1}]}"""
+    files = {"cut.nc": "G21 G90\nG0 Z-20\nM3 S900\nM8\n" + "G1 X100 F2000\nG1 X0\n" * 6 + "M5\nM9\nM30\n"}
+    files["dry.nc"] = files["cut.nc"].replace("M8\n", "")
+
+    def go(name, exp, spin=0, home=False, rules=auto):
+        a = ("uart_channel1.20", "uart_channel1.19", "uart_channel1.18") if exp else ("gpio.38", "gpio.39", "gpio.35")
+        m = M(name, PWM + "  enable_pin: %s\n  spinup_ms: %d\n  off_on_alarm: true\ncontrol:\n  safety_door_pin: gpio.15\ncoolant:\n  flood_pin: %s\nuser_outputs:\n  digital1_pin: %s\n" % (a[0], spin, a[1], a[2])
+              + (park if home else ""), start=False, extra=IO16 if exp else "", files=files, home=home)
+        os.makedirs(m.d + "/native_out")
+        if rules:
+            open(m.d + "/native_localfs/automation.json", "w").write(rules)
+        sim = io16(m.d, "--id", "dpCREATOR IO16 v1.4.0") if exp else None
+        m.pin(15, False)
+        m.on()
+        time.sleep(2)
+
+        def do(c):
+            p = m.d + "/io16_cmd"
+            open(p + ".tmp", "w").write(c)
+            os.rename(p + ".tmp", p)
+            time.sleep(0.4)
+
+        def out():  # bit 3 spindle, 2 coolant, 1 light
+            if not exp:
+                return sum(b for g, b in (("38", 8), ("39", 4), ("35", 2)) if os.path.exists(m.d + "/native_out/" + g))
+            n = len(m.lines)
+            m.send("$Expander/State\n")
+            r = re.search(r"OUT=(\w+)", m.seen(r"\[EXP:1,ID", 3, n))
+            return int(r.group(1), 16) >> 1 if r else -1
+
+        def cut(f="cut.nc"):
+            m.start(f)
+            m.wait_state("Run", 6)
+            for _ in range(60):
+                if 15 < m.mpos[0] < 90:
+                    break
+                time.sleep(0.05)
+
+        def clear():
+            m.pin(15, False)
+            m.send("\x18")
+            time.sleep(2)
+            for c in ("$X", "$DPC/Position/Trust", "$Job/Discard", "G90 G0 X0"):
+                m.cmd(c)
+            return m.idle(8)
+        return m, sim, do, out, cut, clear
+
+    def still(m, t=0.8):
+        x = list(m.mpos)
+        time.sleep(t)
+        return max(abs(a - b) for a, b in zip(x, m.mpos)) < 0.02
+
+    m, sim, do, out, cut, clear = go("rest_io", True)
+    for how in ("spindle stop", "door"):
+        cut("dry.nc")
+        if how == "door":
+            m.send("\x84")
+        else:
+            m.send("!")
+            time.sleep(0.8)
+            m.send("\x9e")
+        time.sleep(1.2)
+        st = m.state
+        o = out()
+        do("estop 1")
+        n = len(m.lines)
+        m.send("~")
+        time.sleep(0.6)
+        ok = still(m)
+        w = m.seen("E-stop loop", 1, n)
+        check(not o & 8 and ok and m.state == st and w != "", "%s, loop open, Start: no move, still %s: %s %s" % (how, st, m.state, w[:110]))
+        n = len(m.lines)
+        if how != "door":
+            m.send("\x9e")
+            time.sleep(0.6)
+            check(still(m) and m.seen("E-stop loop", 0, n) != "" and m.state == st, "spindle on by hand in the hold: says why not: " + m.state)
+        do("estop 0")
+        time.sleep(0.5)
+        check(still(m) and not out() & 8, "%s: closed again: nothing by itself" % how)
+        m.send("~")
+        time.sleep(1)
+        check(m.state == "Run" and not still(m, 0.3) and out() & 8, "%s: then Start cuts on with the spindle: %s %x" % (how, m.state, out()))
+        clear()
+    for i in range(4):
+        m.send("\x18")
+        time.sleep(2)
+        check(m.state == "Idle" and out() == 2, "the light of an idle rule comes back after reset %d: %x" % (i + 1, out()))
+    m.cmd("$Output/Set=1,0")
+    time.sleep(0.5)
+    check(out() == 0, "switched off by hand it stays off")
+    sim.kill()
+    m.done()
+
+    m, sim, do, out, cut, clear = go("rest_cool", True, rules=None)
+    do("estop 1")
+    n = len(m.lines)
+    m.send("\xa0")
+    time.sleep(0.5)
+    check(m.seen("Not switched on", 1, n) != "" and "M9" in m.cmd("$G"), "coolant button, loop open: says so and $G stays M9")
+    do("estop 0")
+    time.sleep(0.5)
+    check(out() == 0, "closed again: no coolant by itself: %x" % out())
+    m.send("\xa0")
+    time.sleep(0.5)
+    check(out() == 4 and "M8" in m.cmd("$G"), "the button again: coolant on: %x" % out())
+    sim.kill()
+    m.done()
+
+    # the loop opens while the spindle spins up again, tool lifted
+    m, sim, do, out, cut, clear = go("rest_park", True, 2500, True)
+    cut()
+    m.send("\x84")
+    time.sleep(6)
+    z = m.mpos[2]
+    m.send("~")
+    time.sleep(1)
+    for _ in range(40):
+        if out() & 8:
+            break
+        time.sleep(0.05)
+    do("estop 1")
+    n = len(m.lines)
+    time.sleep(3.5)
+    check(z > -3 and m.mpos[2] > -17.5 and still(m) and m.state == "Alarm", "loop opens in the spin-up: the tool does not go down: Z%.1f %s" % (m.mpos[2], m.state))
+    do("estop 0")
+    clear()
+    m.cmd("G0 Z0")
+    m.idle(10)
+    cut()
+    m.send("\x84")
+    time.sleep(6)
+    m.send("~")
+    time.sleep(0.5)
+    do("estop 1")  # on the way down to the pull-out point, before the spindle
+    time.sleep(5)
+    check(m.mpos[2] > -17.5 and still(m) and m.state == "Door" and not out() & 8, "loop opens on the way back: stays up: Z%.1f %s" % (m.mpos[2], m.state))
+    do("estop 0")
+    m.send("~")
+    time.sleep(6)
+    check(m.state == "Run" and out() & 8, "then Start goes on: %s %x" % (m.state, out()))
+    clear()
+    sim.kill()
+    m.done()
+
+    # a plain R3
+    m, sim, do, out, cut, clear = go("rest_plain", False, 300, False, None)
+    cut()
+    m.send("!")
+    time.sleep(0.8)
+    m.send("\x9e")
+    time.sleep(0.8)
+    o = out()
+    m.send("\x9a")
+    time.sleep(1)
+    check(not o & 8 and not out() & 8, "spindle stopped in a hold, speed +10: it stays off: %x" % out())
+    m.send("~")
+    time.sleep(1)
+    check(m.state == "Run" and out() & 8, "Start: spindle and cut: %s %x" % (m.state, out()))
+    m.pin(15, True)
+    time.sleep(1)
+    o = out()
+    m.send("\x9a")
+    time.sleep(1)
+    check(m.state == "Door" and not o & 8 and not out() & 8, "door open, speed +10: the spindle stays off: %x" % out())
+    m.send("~")
+    time.sleep(0.8)
+    check(still(m) and not out() & 8, "door open, Start: nothing: %x" % out())
+    m.pin(15, False)
+    time.sleep(0.5)
+    m.send("~")
+    time.sleep(1.2)
+    check(m.state == "Run" and out() & 8 and "S900" in m.g(), "door closed, Start: %s %x" % (m.state, out()))
+    m.send("!")
+    time.sleep(0.8)
+    m.send("\x9e")
+    time.sleep(0.8)
+    r = m.cmd("$Rewind/Start")
+    m.cmd("$Rewind/Move=-5")
+    time.sleep(2)
+    x = m.mpos[0]
+    o = out()
+    m.send("~")
+    bad = 0
+    for _ in range(60):
+        a = m.mpos[0]
+        time.sleep(0.05)
+        bad = max(bad, abs(m.mpos[0] - a) if not out() & 8 else 0)
+    check(not o & 8 and bad < 0.05 and m.state == "Run", "rewound with the spindle stopped, Start: never cuts without it: %.2f mm, %s, %s" % (bad, m.state, r[:60]))
+    m.done()
+
+    m, sim, do, out, cut, clear = go("rest_door2", False, 300, True, None)
+    cut()
+    m.pin(15, True)
+    time.sleep(6)
+    m.pin(15, False)
+    time.sleep(0.5)
+    m.send("~")
+    time.sleep(0.8)
+    z = m.mpos[2]
+    m.pin(15, True)  # opened again on the way back
+    seen = 0
+    for _ in range(100):
+        time.sleep(0.05)
+        seen |= out()
+    check(-17.5 < z < -2.1 and not seen & 12 and m.state == "Door" and m.mpos[2] > -17.5, "door opened again on the way back: spindle and coolant stay off: %x Z%.1f->%.1f %s" % (seen, z, m.mpos[2], m.state))
+    m.pin(15, False)
+    time.sleep(0.5)
+    m.send("~")
+    time.sleep(7)
+    check(m.state == "Run" and out() & 8 and abs(m.mpos[2] + 20) < 0.05, "closed, Start: cuts on at depth: %s %x Z%.2f" % (m.state, out(), m.mpos[2]))
     m.done()
 
 

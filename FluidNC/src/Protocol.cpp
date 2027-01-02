@@ -1295,6 +1295,27 @@ static void protocol_door_resume() {
     protocol_do_initiate_cycle();
 }
 
+// Hold or door, and the E-stop loop of an IO16 is open: its spindle, coolant or
+// vacuum stays off. The job must not cut on without them (T-r3-043 a).
+static bool io16_open() {
+    const std::string open = UartChannel::openLoop();
+    if (open.empty()) {
+        return false;
+    }
+    log_error("Not resumed: the E-stop loop of the IO16 (" << open << ") is open, its outputs stay off. Close it (E-STOP 24V IN), then Start");
+    return true;
+}
+
+// The same, when it opened just before the "on". The caller switches off again.
+bool protocol_kept_back() {
+    const std::string what = UartChannel::takeHeldBack();
+    if (what.empty()) {
+        return false;
+    }
+    log_error("Not switched on: " << what << ". The E-stop loop of the IO16 is open (E-STOP 24V IN)");
+    return true;
+}
+
 static void protocol_do_cycle_start() {
     // log_debug("protocol_do_cycle_start " << state_name());
     // Execute a cycle start by starting the stepper interrupt to begin executing the blocks in queue.
@@ -1302,7 +1323,7 @@ static void protocol_do_cycle_start() {
     // Resume door state when parking motion has retracted and door has been closed.
     switch (sys.state()) {
         case State::SafetyDoor:
-            if (!sys.suspend().bit.safetyDoorAjar) {
+            if (!sys.suspend().bit.safetyDoorAjar && !(sys.suspend().bit.retractComplete && io16_open())) {
                 if (sys.suspend().bit.restoreComplete) {
                     protocol_door_resume();
                 } else if (sys.suspend().bit.retractComplete) {
@@ -1321,6 +1342,14 @@ static void protocol_do_cycle_start() {
         case State::Hold:
             if (Spindles::VFD::VFDProtocol::lost()) {
                 log_error("Not resumed: the spindle drive does not answer. Check the RS485 cable, or Stop");
+                break;
+            }
+            if (io16_open()) {
+                break;
+            }
+            // Rewound with the spindle stopped by hand: it comes back first
+            if (rewind_active() && spindle_stop_ovr.value) {
+                spindle_stop_ovr.bit.restoreCycle = true;
                 break;
             }
             if (rewind_cycle_start()) {  // rewound: cycle start = Continue (re-cut to the hold point, then resume)
@@ -1539,6 +1568,7 @@ static void protocol_manage_spindle() {
             }
             // Handles restoring of spindle state
         } else if (spindle_stop_ovr.bit.restore || spindle_stop_ovr.bit.restoreCycle) {
+            UartChannel::takeHeldBack();
             if (gc_state.modal.spindle != SpindleState::Disable) {
                 report_feedback_message(Message::SpindleRestore);
                 if (spindle->isRateAdjusted()) {
@@ -1547,6 +1577,12 @@ static void protocol_manage_spindle() {
                 } else {
                     config->_parking->restore_spindle();
                     gc_ovr_changed();
+                    if (protocol_kept_back()) {
+                        spindle->offNow();
+                        spindle_stop_ovr.value       = 0;
+                        spindle_stop_ovr.bit.enabled = true;  // still stopped, still in the hold
+                        return;
+                    }
                 }
             }
             if (spindle_stop_ovr.bit.restoreCycle) {
@@ -1627,7 +1663,12 @@ static void protocol_exec_rt_suspend() {
                         sys.set_suspend(suspend);
                     }
                     if (sys.suspend().bit.initiateRestore) {
-                        config->_parking->unpark(sys.suspend().bit.restartRetract);
+                        if (!config->_parking->unpark()) {
+                            auto suspend                = sys.suspend();
+                            suspend.bit.initiateRestore = false;  // waits for the next Start
+                            sys.set_suspend(suspend);
+                            continue;
+                        }
 
                         if (!sys.suspend().bit.restartRetract && state_is(State::SafetyDoor) && !sys.suspend().bit.safetyDoorAjar) {
                             if (rewind_active()) {
@@ -1698,8 +1739,11 @@ static void protocol_do_spindle_override(void* incrementvp) {
         gc_ovr_changed();
 
         // If spindle is on, tell it the RPM has been overridden
-        // When moving, the override is handled by the stepping code
-        if (gc_state.modal.spindle != SpindleState::Disable && !inMotionState()) {
+        // When moving, the override is handled by the stepping code.
+        // Not when it was stopped in a hold, by the door or by sleep: a new speed
+        // started it, also with the door open. It counts from the next Start on.
+        const bool stopped = (state_is(State::Hold) && spindle_stop_ovr.value) || state_is(State::SafetyDoor) || state_is(State::Sleep);
+        if (gc_state.modal.spindle != SpindleState::Disable && !inMotionState() && !stopped) {
             spindle->setState(gc_state.modal.spindle, gc_state.spindle_speed);
             gc_ovr_changed();
         }
@@ -1723,15 +1767,25 @@ static void protocol_do_accessory_override(void* type) {
             // NOTE: Since coolant state always performs a planner sync whenever it changes, the current
             // run state can be determined by checking the parser state.
             if (config->_coolant->hasFlood() && (state_is(State::Idle) || state_is(State::Cycle) || state_is(State::Hold))) {
+                UartChannel::takeHeldBack();
                 gc_state.modal.coolant.Flood = !gc_state.modal.coolant.Flood;
                 config->_coolant->set_state(gc_state.modal.coolant);
+                if (protocol_kept_back()) {
+                    gc_state.modal.coolant.Flood = 0;
+                    config->_coolant->set_state(gc_state.modal.coolant);
+                }
                 gc_ovr_changed();
             }
             break;
         case AccessoryOverride::MistToggle:
             if (config->_coolant->hasMist() && (state_is(State::Idle) || state_is(State::Cycle) || state_is(State::Hold))) {
+                UartChannel::takeHeldBack();
                 gc_state.modal.coolant.Mist = !gc_state.modal.coolant.Mist;
                 config->_coolant->set_state(gc_state.modal.coolant);
+                if (protocol_kept_back()) {
+                    gc_state.modal.coolant.Mist = 0;
+                    config->_coolant->set_state(gc_state.modal.coolant);
+                }
                 gc_ovr_changed();
             }
             break;

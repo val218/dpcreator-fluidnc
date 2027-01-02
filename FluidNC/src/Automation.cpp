@@ -134,6 +134,7 @@ namespace {
         }
         bool     stopped() override { return sys.abort() || protocol_outputs_locked(); }
         bool     keepsOn(int n) override { return config->_userOutputs && n >= 0 && config->_userOutputs->keepsOn(n); }
+        uint32_t allOffs() override { return config->_userOutputs ? config->_userOutputs->_allOffs.load() : 0; }
         uint32_t stops() override { return protocol_stops(); }
         // Protocol task, in a job line. Returns when the job is stopped.
         void stop(const std::string& text) override {

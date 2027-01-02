@@ -103,6 +103,7 @@ namespace Machine {
                 Modbus::Bus::analog_out(int(io_num), 0);  // a Modbus module's analog output (aoutN: index)
             }
         }
+        _allOffs++;  // the follow rules look again: a light must come back (T-r3-043 b)
     }
 
     bool UserOutputs::setDigital(size_t io_num, bool isOn) {

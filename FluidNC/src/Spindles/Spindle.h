@@ -72,6 +72,14 @@ namespace Spindles {
         // does not wait, and takes no other command, before everything is off.
         void offNow();
 
+        // Switched off by setState() or offNow() and not on again. The step ISR
+        // leaves it alone then: it wrote the enable pin and speed from the
+        // program's M3 with every motion, so the lift of parking: and the
+        // handwheel rewind started a spindle that the door or the operator had
+        // stopped. Not for a laser, its power comes from the ISR.
+        static std::atomic<bool> isr_hands_off;
+        void setHandsOff(bool off);
+
     protected:
         // What the spindle type does for setState()
         virtual void applyState(SpindleState state, uint32_t speed) = 0;

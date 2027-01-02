@@ -23,15 +23,26 @@ namespace Spindles {
 
     bool Spindle::_no_wait = false;
 
+    std::atomic<bool> Spindle::isr_hands_off { false };
+
+    void Spindle::setHandsOff(bool off) {
+        if (spindle_isr.load() == this) {  // another spindle's pins are not the ISR's
+            isr_hands_off = off && !isRateAdjusted();
+        }
+    }
+
     void Spindle::setState(SpindleState state, uint32_t speed) {
         if (state != SpindleState::Disable && protocol_outputs_locked()) {
             log_debug(name() << ": stays off, alarm or E-stop");
             return;
         }
+        // before the pins: a step in between must not write them back
+        setHandsOff(state == SpindleState::Disable);
         applyState(state, speed);
     }
 
     void Spindle::offNow() {
+        setHandsOff(true);
         _no_wait = true;
         applyState(SpindleState::Disable, 0);
         _no_wait = false;
@@ -56,6 +67,7 @@ namespace Spindles {
 
     void Spindle::publishToIsr(Spindle* s) {
         s->_isr_fn = s->isr_speed_fn();
+        isr_hands_off = false;  // that was the other one's
         spindle_isr.store(s, std::memory_order_release);
     }
 

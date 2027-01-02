@@ -85,6 +85,7 @@ namespace Automation {
         // After output(n, true): an I/O expander did not take it. Says so, stops a
         // job and forgets the "on".
         virtual bool     kept_back(int n) { return false; }
+        virtual uint32_t allOffs() { return 0; }           // outputs switched off by a reset or an alarm, so far
         virtual uint32_t stops() { return 0; }             // alarms and resets so far
         virtual bool     sleep(uint32_t ms) { return false; }    // inline (M-code) waits; false = reset
     };
@@ -122,6 +123,7 @@ namespace Automation {
         uint32_t raw_since  = 0;
         bool     cond_last  = false;
         uint32_t cond_since = 0;
+        uint32_t offs_seen  = 0;      // env.allOffs() when its output was set
         uint32_t stops_on   = 0;      // env.stops() while its condition was last true
         bool     kept       = false;  // a keep_on output: stopped, not ended, so it stays on
         int      out_state  = -1;

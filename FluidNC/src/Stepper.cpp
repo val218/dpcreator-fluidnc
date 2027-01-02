@@ -497,6 +497,9 @@ static volatile uint32_t isr_calls = 0;
 // Defined here, not as an inline in Spindle.h: an inline IRAM_ATTR function
 // from a header fails to link on Xtensa ("l32r: literal placed after use").
 static void IRAM_ATTR spindle_isr_set_speed(uint32_t dev_speed) {
+    if (Spindles::Spindle::isr_hands_off.load(std::memory_order_relaxed)) {
+        return;  // switched off: no motion starts it again
+    }
     Spindles::Spindle* s = spindle_isr.load(std::memory_order_acquire);
     if (s && s->_isr_fn) {
         s->_isr_fn(s, dev_speed);

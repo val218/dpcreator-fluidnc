@@ -519,7 +519,7 @@ bool rewind_command(const char* line, Channel& channel) {
         return true;
     }
     if (strcasecmp(c, "/Continue") == 0) {
-        _contReq = true;
+        protocol_send_event(&cycleStartEvent);  // the same checks as Start: drive, IO16, spindle stopped by hand
         return true;
     }
     if (strcasecmp(c, "/Cancel") == 0) {

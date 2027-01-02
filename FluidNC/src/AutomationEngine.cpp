@@ -664,6 +664,9 @@ namespace Automation {
                             r.out_state = -1;
                             continue;
                         }
+                    } else if (const uint32_t offs = env.allOffs(); offs != r.offs_seen) {
+                        r.offs_seen = offs;
+                        r.out_state = -1;  // switched off behind this rule's back
                     }
                     if (c != r.cond_last || r.out_state < 0) {
                         if (c != r.cond_last) {
