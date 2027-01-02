@@ -36,6 +36,10 @@ namespace Spindles {
             log_debug(name() << ": stays off, alarm or E-stop");
             return;
         }
+        if (state != SpindleState::Disable && _spinup_missing) {
+            log_error(name() << ": not started, spinup_ms is missing in config.yaml");
+            return;  // G-code and Prepare refuse it before; nobody else may either
+        }
         // before the pins: a step in between must not write them back
         setHandsOff(state == SpindleState::Disable);
         applyState(state, speed);
@@ -204,13 +208,14 @@ namespace Spindles {
     void Spindle::check_spinup() {
         const bool missing = !_delays_read || _spinup_ms == SPINUP_MISSING;
         if (missing) {
-            _spinup_ms = SPINUP_DEFAULT;
+            _spinup_ms = 0;
         }
         if (measuresSpeed()) {
             return;
         }
+        _spinup_missing = missing;
         if (missing) {
-            log_warn(name() << ": spinup_ms is missing, waiting " << SPINUP_DEFAULT << " ms at full speed. Set the time your spindle needs");
+            log_warn(name() << ": spinup_ms is missing, M3 and M4 are refused. Write the ms your spindle needs to come up to speed, or 0 for a laser");
         } else if (!_spinup_ms) {
             log_warn(name() << ": spinup_ms is 0, a job cuts without waiting for the spindle");
         }

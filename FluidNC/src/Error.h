@@ -80,6 +80,7 @@ enum class Error : uint8_t {
     JogCancelled                 = 130,
     PositionLost                 = 140,  // dpCREATOR: a job while the position is not trusted (DpcPosition.h)
     JobNotReady                  = 141,  // dpCREATOR R3.1: Run before Prepare is ready, or a check failed
+    SpinupMissing                = 142,  // dpCREATOR: M3/M4 on a spindle without spinup_ms in config.yaml
     BadPinSpecification          = 150,
     BadRuntimeConfigSetting      = 151,
     ConfigurationInvalid         = 152,

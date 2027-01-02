@@ -14,6 +14,7 @@ drive, the output pins, the position):
   D  after Hold nothing in X or Y moves until Start
   E  the tool never leaves the path of the job, never cuts at a wrong depth
   F  it always answers
+  J  no spindle alarm with a drive that is fine
   I  no job goes on without its IO16
   H  nothing moves in an alarm or after a reset
   G  afterwards: released and reset it works again, and a job runs to its end
@@ -56,7 +57,7 @@ class Run:
         self.log, self.bad, self.t0 = [], [], time.time()
         self.estop = self.door = self.held = self.quiet = None  # since when
         self.k1_since = None
-        self.trip = 0
+        self.trip = self.cause = 0
         self.age = time.time()
         m.on()
         time.sleep(1.2)
@@ -84,7 +85,7 @@ class Run:
     def watch(self):
         m = self.m
         last, k, age, standing = list(m.mpos), len(m.zs), time.time(), 0
-        still = 0
+        still, seen = 0, len(m.lines)
         while not self.stop:
             time.sleep(0.01)
             t = time.time()
@@ -124,6 +125,11 @@ class Run:
             # D
             if self.held and t - self.held > 1.2 and d > 0.005:
                 self.fault("D", "Hold pressed %.1f s ago and X/Y move" % (t - self.held))
+            # J
+            new = m.lines[seen:]
+            seen += len(new)
+            if any(l.startswith("ALARM:10") for l in new) and t - self.cause > 15:
+                self.fault("J", "spindle alarm, and the drive was fine")
             # I
             for since, why in ((self.gone, "the IO16 is silent"), (self.loop, "the IO16's E-stop loop is open")):
                 if since and t - since > 5 and st in ("Run", "Jog") and d > 0.005:
@@ -209,9 +215,9 @@ class Run:
             self.say("flood"); self.rt(b"\xa0")
         elif a == "cable":
             s = r.random() * 4
-            self.say("cable off %.1f s" % s); self.hy.connected = False; time.sleep(s); self.hy.connected = True; self.say("  on")
+            self.say("cable off %.1f s" % s); self.hy.connected = False; time.sleep(s); self.hy.connected = True; self.cause = time.time(); self.say("  on")
         elif a == "trip":
-            self.say("drive trips"); self.trip = time.time(); self.hy.running = False
+            self.say("drive trips"); self.trip = self.cause = time.time(); self.hy.running = False
         elif a == "silent":
             n = r.random() * 7
             self.say("IO16 silent %.1f s" % n); self.io("silent 1"); self.gone = time.time(); time.sleep(n); self.io("silent 0"); self.gone = None

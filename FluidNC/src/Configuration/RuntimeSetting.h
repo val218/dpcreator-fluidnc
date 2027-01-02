@@ -48,6 +48,8 @@ namespace Configuration {
         void item(const char* name, uint32_t& value, const EnumItem* e) override;
         void item(const char* name, axis_t& value) override;
 
+        bool writes(const char* name) override { return is(name) && !newValue_.empty(); }
+
         std::string setting_prefix();
 
         HandlerType handlerType() override { return HandlerType::Runtime; }

@@ -77,6 +77,7 @@ const std::map<Error, const char*> ErrorNames = {
     { Error::JogCancelled, "Jog Cancelled" },
     { Error::PositionLost, "Position lost - home or set the zero" },
     { Error::JobNotReady, "Job not prepared - Prepare, wait for ready, then Run" },
+    { Error::SpinupMissing, "Spindle not started - spinup_ms is missing in config.yaml" },
     { Error::ConfigurationInvalid, "Configuration is invalid. Check boot messages for ERR's." },
     { Error::UploadFailed, "File Upload Failed" },
     { Error::DownloadFailed, "File Download Failed" },

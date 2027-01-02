@@ -2463,7 +2463,8 @@ PWM:
     type: integer
     min: 0
     max: 60000
-    default: '5000'
+    default: '0'
+    default_note: 'must be written: without it M3 is refused (error:142). 0 for a laser on PWM:'
     tuning: typical
     description: |
       Time given for the spindle to reach the commanded RPM (per the speed map) before the following GCode line executes. Proportional to the RPM change -- a half-scale speed change only waits half of this value.
@@ -2679,7 +2680,8 @@ Laser:
     type: integer
     min: 0
     max: 60000
-    default: '5000'
+    default: '0'
+    default_note: 'must be written: without it M3 is refused (error:142). 0 for a laser on PWM:'
     tuning: typical
     description: |
       Time given for the spindle to reach the commanded RPM (per the speed map) before the following GCode line executes. Proportional to the RPM change -- a half-scale speed change only waits half of this value.
@@ -2813,7 +2815,8 @@ BESC:
     type: integer
     min: 0
     max: 60000
-    default: '5000'
+    default: '0'
+    default_note: 'must be written: without it M3 is refused (error:142). 0 for a laser on PWM:'
     tuning: typical
     description: |
       Time given for the spindle to reach the commanded RPM (per the speed map) before the following GCode line executes. Proportional to the RPM change -- a half-scale speed change only waits half of this value.
@@ -2951,7 +2954,8 @@ HBridge:
     type: integer
     min: 0
     max: 60000
-    default: '5000'
+    default: '0'
+    default_note: 'must be written: without it M3 is refused (error:142). 0 for a laser on PWM:'
     tuning: typical
     description: |
       Time given for the spindle to reach the commanded RPM (per the speed map) before the following GCode line executes. Proportional to the RPM change -- a half-scale speed change only waits half of this value.
@@ -3072,7 +3076,8 @@ OnOff:
     type: integer
     min: 0
     max: 60000
-    default: '5000'
+    default: '0'
+    default_note: 'must be written: without it M3 is refused (error:142). 0 for a laser on PWM:'
     tuning: typical
     description: |
       Time given for the spindle to reach the commanded RPM (per the speed map) before the following GCode line executes. Proportional to the RPM change -- a half-scale speed change only waits half of this value.
@@ -3184,7 +3189,8 @@ Relay:
     type: integer
     min: 0
     max: 60000
-    default: '5000'
+    default: '0'
+    default_note: 'must be written: without it M3 is refused (error:142). 0 for a laser on PWM:'
     tuning: typical
     description: |
       Time given for the spindle to reach the commanded RPM (per the speed map) before the following GCode line executes. Proportional to the RPM change -- a half-scale speed change only waits half of this value.
@@ -3296,7 +3302,8 @@ DAC:
     type: integer
     min: 0
     max: 60000
-    default: '5000'
+    default: '0'
+    default_note: 'must be written: without it M3 is refused (error:142). 0 for a laser on PWM:'
     tuning: typical
     description: |
       Time given for the spindle to reach the commanded RPM (per the speed map) before the following GCode line executes. Proportional to the RPM change -- a half-scale speed change only waits half of this value.
@@ -3506,7 +3513,8 @@ ModbusVFD:
     type: integer
     min: 0
     max: 60000
-    default: '5000'
+    default: '0'
+    default_note: 'must be written: without it M3 is refused (error:142). 0 for a laser on PWM:'
     tuning: typical
     description: |
       Time given for the spindle to reach the commanded RPM (per the speed map) before the following GCode line executes. Proportional to the RPM change -- a half-scale speed change only waits half of this value.

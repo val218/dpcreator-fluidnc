@@ -66,6 +66,9 @@ namespace Configuration {
 
         virtual void item(const char* name, std::string& value, const int minLength = 0, const int maxLength = 255) = 0;
 
+        // dpCREATOR: $/<path>=<value> writes this item now
+        virtual bool writes(const char* name) { return false; }
+
         virtual HandlerType handlerType() = 0;
 
         template <typename T, typename... U>

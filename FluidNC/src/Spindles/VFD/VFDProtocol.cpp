@@ -96,6 +96,8 @@ namespace Spindles {
                    last_rpm.load() < want_speed.load() / 2;
         }
 
+        bool VFDProtocol::coming_up() { return active && active == spindle && active->_syncing; }
+
         bool VFDProtocol::lost() {
             if (!active || active != spindle || SpindleState(want_mode.load()) == SpindleState::Disable) {
                 return false;

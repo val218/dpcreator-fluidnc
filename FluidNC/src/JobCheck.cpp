@@ -631,6 +631,12 @@ namespace JobCheck {
             check = "tool", text = "the spindle drive (" + h.name + ") does not answer";
             return false;
         }
+        for (auto s : Spindles::SpindleFactory::objects()) {
+            if (s->_spinup_missing && job_uses_spindle(s->name())) {
+                check = "tool", text = std::string("spinup_ms of ") + s->name() + " is missing in config.yaml - set the time the spindle needs (0 for a laser)";
+                return false;
+            }
+        }
         // A spindle start before any M6: with the tool that is in - there is none
         if (_s.spin_before_m6 && ToolMemory::tool_in(spindle) == ToolMemory::EMPTY) {
             check = "tool", text = std::string("the spindle (") + spindle->label() + ") is empty - put a tool in and select it";

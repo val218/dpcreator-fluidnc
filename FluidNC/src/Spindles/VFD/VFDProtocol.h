@@ -120,6 +120,7 @@ namespace Spindles {
             static void watch();
             static bool lost();        // it runs and does not answer: no resume
             static bool stands();      // it should turn and reports less than half the speed
+            static bool coming_up();   // somebody waits for its speed right now
 
             // A protocol's speed parser hands the drive's speed here. The
             // spindle's speed sync gets it only while it waits for it, so

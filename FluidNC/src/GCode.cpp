@@ -2119,6 +2119,10 @@ Error gc_execute_line(const char* input_line, Channel& channel) {
         // Update spindle control and apply spindle speed when enabling it in this block.
         // NOTE: All spindle state changes are synced, even in laser mode. Also, pl_data,
         // rather than gc_state, is used to manage laser state for non-laser motions.
+        if (gc_block.modal.spindle != SpindleState::Disable && spindle->_spinup_missing) {
+            log_error(spindle->name() << ": not started, spinup_ms is missing in config.yaml. 0 for a laser");
+            return deferred_err(Error::SpinupMissing);
+        }
         if (!state_is(State::CheckMode)) {
             if (!protocol_sync_ok()) {
                 return stopped();

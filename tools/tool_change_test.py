@@ -68,7 +68,7 @@ def check(ok, what):
 
 
 def no_wait(cfg):
-    """A spindle section without spinup_ms: 0, as before it got a safe default (a 5 s wait in every test)"""
+    """A spindle section without spinup_ms: 0: without the value M3 is refused"""
     return re.sub(r"(?m)^(PWM|Relay|OnOff|10V|Huanyang|H2A|H100|YL620|ModbusVFD):\n((?:  .*\n?)*)",
                   lambda m: m.group(0) if "spinup_ms" in m.group(2) else m.group(1) + ":\n  spinup_ms: 0\n" + m.group(2), cfg)
 
@@ -3274,8 +3274,6 @@ def t_spinup():
     from huanyang_sim import Huanyang
 
     for name, cfg, warn, cases in (
-        ("missing", "#keep\nPWM:\n  output_pin: gpio.21\n  tool_num: 0\n  speed_map: 0=0% 24000=100%\n", "missing", (("M3 S24000", 5.0), ("M3 S12000", 2.5))),
-        ("empty", "#keep\nRelay:\n  output_pin: gpio.21\n", "missing", (("M3 S1000", 5.0), ("M3 S1", 5.0))),
         ("given", "#keep\nPWM:\n  output_pin: gpio.21\n  spinup_ms: 1500\n  speed_map: 0=0% 24000=100%\n", "", (("M3 S24000", 1.5),)),
         ("zero", "#keep\nPWM:\n  output_pin: gpio.21\n  spinup_ms: 0\n", "is 0", (("M3 S10000", 0.0),)),
         ("relay", "#keep\nRelay:\n  output_pin: gpio.21\n  spinup_ms: 2000\n  speed_map: 0=0% 24000=100%\n", "", (("M3 S3000", 2.0),)),
@@ -3337,7 +3335,7 @@ def t_spinup():
                 check(hy.rpm < 400, "a move behind M5 waits for the stop: %d rpm" % hy.rpm)
             check(want - 0.05 < dt < want * 1.15 + 0.4, "%s, %s: the cut starts after %.2f s (%.1f)" % (name, line, dt, want))
         m.done()
-    m = M("spin_m0", "#keep\nPWM:\n  output_pin: gpio.21\n  enable_pin: gpio.38\n  speed_map: 0=0% 24000=100%\n", files={"m0.nc": "G21 G90\nM3 S24000\nG1 X10 F2000\nM0\nG1 X40\nM30\n"})
+    m = M("spin_m0", "#keep\nPWM:\n  output_pin: gpio.21\n  enable_pin: gpio.38\n  spinup_ms: 5000\n  speed_map: 0=0% 24000=100%\n", files={"m0.nc": "G21 G90\nM3 S24000\nG1 X10 F2000\nM0\nG1 X40\nM30\n"})
     m.start("m0.nc")
     m.wait_state("Hold", 15)
     time.sleep(0.5)
@@ -3347,6 +3345,53 @@ def t_spinup():
         time.sleep(0.005)
     check(4.9 < time.time() - t < 6.2, "M0, Start: waits for the spin-up again: %.2f s" % (time.time() - t))
     m.done()
+
+
+def t_no_spinup():
+    """spinup_ms missing: M3, M4 and a job are refused and the output stays off, on every type; a laser that stands still must not burn"""
+    job = "G21 G90\nM3 S800\nG1 X10 F900\nM5\nM30\n"
+    for name, cfg, free in (
+        ("PWM", "PWM:\n  output_pin: gpio.21\n  enable_pin: gpio.38\n  speed_map: 0=0% 1000=100%\n", False),
+        ("Relay", "Relay:\n  output_pin: gpio.38\n", False),
+        ("10V", "10V:\n  output_pin: gpio.21\n  forward_pin: gpio.38\n", False),
+        ("ModbusVFD", re.sub(r"  spin(up|down)_ms: .*\n", "", NOFB), False),
+        ("Laser", "Laser:\n  output_pin: gpio.21\n  enable_pin: gpio.38\n", True),
+        ("NoSpindle", "", True),
+    ):
+        m = M("nospin", "#keep\n" + cfg, files={"a.nc": job}, start=False)
+        os.makedirs(m.d + "/native_out", exist_ok=True)
+        m.on()
+        w = [l for l in m.lines if "spinup_ms is missing" in l]
+        check(bool(w) != free, "%s: %s" % (name, w[:1] or "no warning"))
+        for line in ("M3 S1000", "M4 S500", "S700 M3", "G1 X1 F500 M3 S900"):
+            n, on, t = len(m.lines), set(), time.time()
+            x = m.mpos[0]
+            m.send(line + "\n")
+            while time.time() - t < 0.7:
+                on.update(outs(m))
+                time.sleep(0.005)
+            a = [l for l in m.lines[n:] if l == "ok" or l.startswith("error")]
+            no_ccw = line == "M4 S500" and a == ["error:20"]  # no direction output: M4 is unknown there
+            check((a == ["ok"] or no_ccw) if free else ((a == ["error:142"] or no_ccw) and not on and "M5" in m.g() and abs(m.mpos[0] - x) < 0.001), "%s, %s: %s, on: %s" % (name, line, a, sorted(on)))
+            m.cmd("M5")
+        m.cmd("G0 X0")
+        m.idle()
+        n = len(m.lines)
+        a = m.start("a.nc")
+        check((a == "started") == free, "%s: a job: %s" % (name, str(a)[-140:]))
+        if free:
+            check(m.finish(n, 20), name + ": and runs")
+        elif name == "PWM":
+            m.cmd("$CD=saved.yaml")
+            time.sleep(0.5)
+            f = m.d + "/native_localfs/saved.yaml"
+            t = open(f).read() if os.path.exists(f) else ""
+            check("PWM:" in t and "spinup_ms" not in t, "saving the configuration does not make a 0 of it: " + str(re.findall("spinup_ms.*", t)))
+            m.cmd("$/PWM/spinup_ms=0")
+            n = len(m.lines)
+            check("ok" in m.cmd("M3 S500") and "M3" in m.g(), "a 0 written by hand counts: " + str(m.lines[n:])[:120])
+            m.cmd("M5")
+        m.done()
 
 
 NOFB = """#keep
@@ -3561,6 +3606,97 @@ def t_reset_lines():
             m.cmd("G90 G0 X0", 5)
             m.idle(8)
     m.done()
+
+
+def t_start_early():
+    """Hold and Start while the spindle comes up: the job goes on, no alarm, no cut before the speed"""
+    from huanyang_sim import Huanyang
+
+    m = M("early", FB, files={"a.nc": "G21 G90\nM3 S24000\nG1 X20 F1500\nM5\nG0 X0\nM30\n"}, start=False)
+    hy = Huanyang(m.d, uart=1)
+    m.on()
+    time.sleep(1)
+    for rpm in (0, 500, 4000, 11000, 13000, 20000):
+        for keys in ("!~", "!~!~", "~"):
+            n = len(m.lines)
+            m.start("a.nc")
+            t = time.time()
+            while (not hy.running or hy.rpm < rpm) and time.time() - t < 8:
+                time.sleep(0.002)
+            a = hy.rpm
+            for c in keys:
+                m.send(c)
+                time.sleep(0.06)
+            t = time.time()
+            while m.mpos[0] < 0.05 and time.time() - t < 8:
+                time.sleep(0.003)
+            at = hy.rpm
+            ok = m.finish(n, 20)
+            bad = [l for l in m.lines[n:] if "ALARM" in l or "ERR" in l or "stands still" in l]
+            check(ok and at > 23000 and not bad, "%s at %d rpm: cuts at %d rpm, finishes: %s %s" % (keys, a, at, ok, bad[:2]))
+    m.done()
+
+
+def t_alarm10():
+    """A drive that does not turn any more, in every kind of hold: nothing cuts, ALARM:10, the drive off, $X answers, and no S starts it again"""
+    from huanyang_sim import Huanyang
+
+    job = "G21 G90\nM3 S24000\nG1 X4 F900\n%sG1 X90 F900\nM5\nM30\n"
+    for what in ("Hold", "spindle stop", "override", "M0", "door", "tripped in the cut", "rewind"):
+        m = M("a10", FB, files={"a.nc": job % ("M0\n" if what == "M0" else "")}, extra="control:\n  safety_door_pin: gpio.16\n", start=False)
+        hy = Huanyang(m.d, uart=1)
+        m.on()
+        time.sleep(1)
+        m.start("a.nc")
+        m.wait_state("Run", 8)
+        time.sleep(2)
+        if what not in ("M0", "door", "tripped in the cut"):
+            m.send("!")
+            time.sleep(1)
+        if what == "door":
+            m.pin(16, True)
+            time.sleep(3)
+            m.pin(16, False)
+            time.sleep(0.5)
+        if what == "spindle stop":
+            m.p.stdin.write(b"\x9e")
+            time.sleep(2)
+        if what == "rewind":
+            m.send("$Rewind/Start\n")
+            time.sleep(0.4)
+            m.send("$Rewind/Move=-1\n")
+            time.sleep(1)
+        hy.limit, hy.running = 0, False  # dead from now on
+        if what == "tripped in the cut":
+            m.wait_state("Hold", 12)
+        time.sleep(3)
+        x = m.mpos[0]
+        if what == "override":
+            m.p.stdin.write(b"\x9b")
+            time.sleep(0.3)
+        t, far = time.time(), 0
+        m.send("~")
+        while time.time() - t < 12 and not m.state.startswith("Alarm"):
+            far = max(far, abs(m.mpos[0] - x))
+            time.sleep(0.005)
+        time.sleep(1)
+        check(m.state.startswith("Alarm") and far < 0.02, "%s: alarm, moved %.2f mm: %s" % (what, far, m.state))
+        check(not hy.running, what + ": the drive has no run command any more")
+        hy.limit = 1e9  # its fault is reset
+        n = len(m.lines)
+        r = m.cmd("$X", 5)
+        check("ok" in r and m.wait_state("Idle", 3), "%s: $X answers: %s %s" % (what, r[-60:], m.state))
+        m.cmd("S9000")
+        m.cmd("G0 X%.2f" % (m.mpos[0] + 1))
+        m.p.stdin.write(b"\x9a")
+        time.sleep(1.5)
+        check(not hy.running and hy.rpm < 100 and "M5" in m.g(), "%s: no S, move or override starts it again: %d rpm" % (what, hy.rpm))
+        m.send("\x18")
+        time.sleep(1.5)
+        m.cmd("$X")
+        n = len(m.lines)
+        check("ok" in m.cmd("M3 S24000", 15) and hy.rpm > 23000, what + ": after a reset M3 starts it")
+        m.done()
 
 
 def t_lift_start():

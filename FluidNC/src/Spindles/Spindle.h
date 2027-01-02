@@ -135,9 +135,9 @@ namespace Spindles {
         // The computation is deltaRPM * scaler >> 16
         uint32_t _spinup_ms   = 0;
 
-        static constexpr uint32_t SPINUP_MISSING = UINT32_MAX;  // only while config.yaml is read
-        static constexpr uint32_t SPINUP_DEFAULT = 5000;
-        bool                      _delays_read   = false;
+        static constexpr uint32_t SPINUP_MISSING  = UINT32_MAX;  // only while config.yaml is read
+        bool                      _delays_read    = false;
+        bool                      _spinup_missing = false;  // refused to start, see check_spinup()
         void                      check_spinup();
         // Runs up to one speed whatever S says: a relay. Its start always takes
         // the whole time. With an enable pin it also turns at S0 (M3 without S).
@@ -273,9 +273,11 @@ namespace Spindles {
         // want these fields call this explicitly (OnOff::group(), HBridge::group(),
         // VFDSpindle::group()); Laser/PlasmaSpindle simply never call it.
         void groupDelaySettings(Configuration::HandlerBase& handler) {
-            // dpCREATOR: a missing spinup_ms was 0, and the job cut at once with
-            // a spindle that did not turn yet (Val, 2 Jan 2027). 0 is only what
-            // the owner writes himself.
+            // dpCREATOR: no default. With 0 the job cuts at once with a spindle
+            // that does not turn yet; with 5 s a laser on PWM: burns that long
+            // in one place (review of 72f49d78, 2 Jan 2027). Without the value
+            // M3 and M4 are refused. Laser: and a drive that reports its speed
+            // don't need it.
             const auto type = handler.handlerType();
             if (type == Configuration::HandlerType::Parser && !_delays_read) {
                 _delays_read = true;
@@ -283,12 +285,18 @@ namespace Spindles {
             }
 
             // @config spinup_ms
-            // @default 5000
+            // @default 0
+            // @default_note must be written: without it M3 is refused (error:142). 0 for a laser on PWM:
             // @tuning typical
             // Time given for the spindle to reach the commanded RPM (per the speed
             // map) before the following GCode line executes. Proportional to the RPM
             // change -- a half-scale speed change only waits half of this value.
-            handler.item("spinup_ms", _spinup_ms, 0, 60000);
+            if (_spinup_missing && type == Configuration::HandlerType::Generator) {
+                // not written as 0: it would count as set after a save
+            } else {
+                _spinup_missing = _spinup_missing && !handler.writes("spinup_ms");
+                handler.item("spinup_ms", _spinup_ms, 0, 60000);
+            }
 
             // @config spindown_ms
             // @default 0

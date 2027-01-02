@@ -1035,7 +1035,10 @@ static void protocol_do_alarm(void* alarmVoid) {
     const bool estop = lastAlarm == ExecAlarm::HardStop;
     // A laser or a torch standing still burns through: off in every alarm,
     // whatever its off_on_alarm says (T-r3-040 b).
-    if (spindle && (estop || spindle->_off_on_alarm || spindle->burns())) {
+    // And after "the drive does not turn" (review of 72f49d78): with its run command still
+    // on it starts by itself when its fault is reset, and the parser's M3 let a
+    // typed S start it after $X.
+    if (spindle && (estop || lastAlarm == ExecAlarm::SpindleControl || spindle->_off_on_alarm || spindle->burns())) {
         spindle->offNow();
         // What the parser remembers too: after an unlock an override or the
         // next move would switch it on again.
@@ -1432,9 +1435,19 @@ static void protocol_do_cycle_start() {
             // The drive tripped just before or in the hold: start it again and
             // wait for it, as after a spindle stop
             if (!spindle_stop_ovr.value && Spindles::VFD::VFDProtocol::stands()) {
-                log_warn("The spindle stands still: started again first");
-                spindle->offNow();
-                spindle_stop_ovr.bit.enabled = true;
+                if (!Spindles::VFD::VFDProtocol::coming_up()) {
+                    log_warn("The spindle stands still: started again first");
+                    spindle->offNow();
+                    spindle_stop_ovr.bit.enabled = true;
+                } else if (plan_get_current_block()) {
+                    // An override in the hold waits for the speed. That wait ends at
+                    // speed or in an alarm; the waiting moves must not go before it.
+                    log_warn("Not resumed: the spindle is not at its speed yet. Press Start again");
+                    break;
+                }
+                // else the M3 of the job: it waits for the speed itself, and no
+                // move is behind it yet. Switched off here, it waited for 0 rpm
+                // and ended in ALARM:10 (review of 72f49d78).
             }
             // Rewound with the spindle stopped by hand: it comes back first
             if (rewind_active() && spindle_stop_ovr.value) {
